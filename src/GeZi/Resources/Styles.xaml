@@ -64,11 +64,10 @@
         <Setter Property="Foreground" Value="{DynamicResource TextTertiaryBrush}"/>
     </Style>
 
-
     <!-- ============================================================
          卡片
          ============================================================
-         【2026-10-02 改造】从"1px 描边"改为"极淡阴影 + 更淡的描边"。
+         从"1px 描边"改为"极淡阴影 + 更淡的描边"。
          为什么：纯描边卡片在浅底上会有"线框感"，是"生硬"的主要来源之一。
          氛围阴影的参数经验（Fluent / Material 的实际做法）：
            BlurRadius 大（16~28）、ShadowDepth 小（0~2）、Opacity 极低（0.05~0.08）。
@@ -115,17 +114,27 @@
         <Setter Property="SnapsToDevicePixels" Value="True"/>
     </Style>
 
-
     <!-- 徽章（提取码、状态标签等） -->
 
     <!-- ============================================================
          按钮：主色实心
          ============================================================ -->
+    <!-- 主按钮从实心靛蓝改成**深灰底白字**。
+         参考 Motrix：全站几乎零彩色，主操作用深色而非品牌蓝。
+         保留"唯一实心"的层级（与描边/幽灵按钮区分），只是把颜色从蓝换成中性深灰。
+         🚨
+            旧话是「TextOnPrimaryBrush 在深色主题下仍是白字，正好复用，不用新增画笔」，
+            这句在去蓝改造后**不再成立**：
+              · 亮色主题：SolidBtnBg=#1F2430（深底） + SolidBtnFg=#FFFFFF（白字）
+              · 深色主题：SolidBtnBg=#E8EAF0（浅底） + SolidBtnFg=#1A1D23（深字）  ← 反过来
+            ⇒ 按钮内的图标/文字**一律用 SolidBtnFgBrush**（它就是 Foreground 用的画笔）；
+            ⛔ 绝不能写 TextOnPrimaryBrush —— 那个两个主题恒为纯白，画在深色主题的浅灰底上会直接消失
+              （用户反馈「下载选中」「获取二维码」的图标看不见，就是这个原因）。 -->
     <Style x:Key="PrimaryButton" TargetType="Button">
         <Setter Property="FontFamily" Value="{StaticResource AppFontFamily}"/>
         <Setter Property="FontSize" Value="13"/>
-        <Setter Property="Foreground" Value="{DynamicResource TextOnPrimaryBrush}"/>
-        <Setter Property="Background" Value="{DynamicResource PrimaryBrush}"/>
+        <Setter Property="Foreground" Value="{DynamicResource SolidBtnFgBrush}"/>
+        <Setter Property="Background" Value="{DynamicResource SolidBtnBgBrush}"/>
         <Setter Property="Padding" Value="16,7"/>
         <Setter Property="Cursor" Value="Hand"/>
         <Setter Property="SnapsToDevicePixels" Value="True"/>
@@ -134,8 +143,8 @@
                 <ControlTemplate TargetType="Button">
                     <Grid>
                         <!-- 焦点环：默认隐藏，键盘聚焦时才出现（不改变按钮本体几何） -->
-                        <Border x:Name="FocusRing" Margin="-3" CornerRadius="11"
-                                BorderBrush="{DynamicResource PrimarySoftBrush}"
+                        <Border x:Name="FocusRing" Margin="-3" CornerRadius="12"
+                                BorderBrush="{DynamicResource BorderBrushStrong}"
                                 BorderThickness="2" Visibility="Collapsed"/>
                         <Border x:Name="Bd"
                                 Background="{TemplateBinding Background}"
@@ -146,13 +155,18 @@
                         </Border>
                     </Grid>
                     <ControlTemplate.Triggers>
+                        <!-- 悬停/按下用中性灰的明暗变化（不再用蓝色系）。
+                             BorderStrong 比 TextPrimary 略亮 = 悬停提亮；
+                             TextSecondary 更深 = 按下压暗。深浅主题下都是灰阶，不引入彩色。 -->
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="Bd" Property="Background"
-                                    Value="{DynamicResource PrimaryHoverBrush}"/>
+                                    Value="{DynamicResource SolidBtnBgBrush}"/>
+                                    <Setter TargetName="Bd" Property="Opacity" Value="0.85"/>
                         </Trigger>
                         <Trigger Property="IsPressed" Value="True">
                             <Setter TargetName="Bd" Property="Background"
-                                    Value="{DynamicResource PrimaryPressedBrush}"/>
+                                    Value="{DynamicResource SolidBtnBgBrush}"/>
+                                    <Setter TargetName="Bd" Property="Opacity" Value="0.72"/>
                         </Trigger>
                         <!--
                             Focus 态：此前完全缺失 —— 用键盘 Tab 走一遍，界面上
@@ -195,8 +209,8 @@
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
                     <Grid>
-                        <Border x:Name="FocusRing" Margin="-3" CornerRadius="11"
-                                BorderBrush="{DynamicResource PrimarySoftBrush}"
+                        <Border x:Name="FocusRing" Margin="-3" CornerRadius="12"
+                                BorderBrush="{DynamicResource BorderBrushStrong}"
                                 BorderThickness="2" Visibility="Collapsed"/>
                         <Border x:Name="Bd"
                                 Background="{TemplateBinding Background}"
@@ -213,11 +227,11 @@
                             <Setter TargetName="Bd" Property="Background"
                                     Value="{DynamicResource SurfaceAltBrush}"/>
                             <Setter TargetName="Bd" Property="BorderBrush"
-                                    Value="{DynamicResource PrimaryBrush}"/>
+                                    Value="{DynamicResource TextPrimaryBrush}"/>
                         </Trigger>
                         <Trigger Property="IsPressed" Value="True">
                             <Setter TargetName="Bd" Property="Background"
-                                    Value="{DynamicResource PrimaryLightBrush}"/>
+                                    Value="{DynamicResource SurfaceSunkenBrush}"/>
                         </Trigger>
                         <Trigger Property="IsKeyboardFocused" Value="True">
                             <Setter TargetName="FocusRing" Property="Visibility" Value="Visible"/>
@@ -250,7 +264,7 @@
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
                     <Grid>
-                        <Border x:Name="FocusRing" Margin="-3" CornerRadius="11"
+                        <Border x:Name="FocusRing" Margin="-3" CornerRadius="12"
                                 BorderBrush="{DynamicResource DangerLightBrush}"
                                 BorderThickness="2" Visibility="Collapsed"/>
                         <Border x:Name="Bd"
@@ -294,8 +308,8 @@
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
                     <Grid>
-                        <Border x:Name="FocusRing" Margin="-3" CornerRadius="11"
-                                BorderBrush="{DynamicResource PrimarySoftBrush}"
+                        <Border x:Name="FocusRing" Margin="-3" CornerRadius="12"
+                                BorderBrush="{DynamicResource BorderBrushStrong}"
                                 BorderThickness="2" Visibility="Collapsed"/>
                         <Border x:Name="Bd"
                                 Background="{TemplateBinding Background}"
@@ -309,11 +323,11 @@
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="Bd" Property="Background"
                                     Value="{DynamicResource SurfaceAltBrush}"/>
-                            <Setter Property="Foreground" Value="{DynamicResource PrimaryBrush}"/>
+                            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
                         </Trigger>
                         <Trigger Property="IsPressed" Value="True">
                             <Setter TargetName="Bd" Property="Background"
-                                    Value="{DynamicResource PrimaryLightBrush}"/>
+                                    Value="{DynamicResource SurfaceSunkenBrush}"/>
                         </Trigger>
                         <Trigger Property="IsKeyboardFocused" Value="True">
                             <Setter TargetName="FocusRing" Property="Visibility" Value="Visible"/>
@@ -331,10 +345,186 @@
     <!-- ============================================================
          按钮：工具条小按钮（暂停/恢复/取消等一排）
          ============================================================ -->
-    <Style x:Key="ToolButton" TargetType="Button" BasedOn="{StaticResource SecondaryButton}">
-        <Setter Property="Padding" Value="12,5"/>
+    <!-- 工具栏按钮：从"白底描边胶囊"改为**无边框幽灵按钮**。
+         改前问题（用户反馈「这几个按钮感觉突兀」）：5 个白底描边按钮排一排，
+         **视觉重量完全一样** —— 像 5 个同等重要的操作堆在一起；而实际上
+         「暂停全部」是主操作、「打开下载目录」是次要，不该同等对待。
+         改后：透明底无边框，**悬停才浮出淡灰圆角块** —— 与面包屑按钮
+         （BreadcrumbButton）同一套语言。这也是 Linear / Motrix 的做法：
+         工具类操作靠"图标+文字+悬停反馈"表达，不靠常驻边框。 -->
+    <Style x:Key="ToolButton" TargetType="Button">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}"/>
+        <Setter Property="FontFamily" Value="{StaticResource AppFontFamily}"/>
         <Setter Property="FontSize" Value="12"/>
-        <Setter Property="Margin" Value="0,0,8,0"/>
+        <Setter Property="Padding" Value="10,6"/>
+        <Setter Property="Margin" Value="0,0,4,0"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="Bd" CornerRadius="6"
+                            Background="{TemplateBinding Background}"
+                            Padding="{TemplateBinding Padding}"
+                            SnapsToDevicePixels="True">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                                          RecognizesAccessKey="True"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Bd" Property="Background"
+                                    Value="{DynamicResource SurfaceAltBrush}"/>
+                            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Bd" Property="Background"
+                                    Value="{DynamicResource SurfaceSunkenBrush}"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.45"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- ============================================================
+         面包屑（目录路径条）里**可点击的一节**。
+         静止时完全透明 —— 平时看起来就是一段普通文字，不抢视线；
+         悬停才浮出一个淡色圆角块、文字转主色。
+         与侧栏导航项（NavListItem）的悬停语言一致：同样是
+         SurfaceAltBrush 圆角块 + 主色文字，只是更紧凑（12px / 6,2 内边距）。
+         ============================================================ -->
+    <Style x:Key="BreadcrumbButton" TargetType="Button">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}"/>
+        <Setter Property="FontFamily" Value="{StaticResource AppFontFamily}"/>
+        <Setter Property="FontSize" Value="12"/>
+        <Setter Property="Padding" Value="6,2"/>
+        <Setter Property="Margin" Value="0"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <!-- 点完会拿到键盘焦点，不清掉的话会留下一个虚线焦点框（NavListItem 同理） -->
+        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="Bd" CornerRadius="6"
+                            Background="{TemplateBinding Background}"
+                            Padding="{TemplateBinding Padding}"
+                            SnapsToDevicePixels="True">
+                        <ContentPresenter VerticalAlignment="Center"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Bd" Property="Background"
+                                    Value="{DynamicResource SurfaceAltBrush}"/>
+                            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Bd" Property="Background"
+                                    Value="{DynamicResource SurfaceSunkenBrush}"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 面包屑的「当前层」：不可点，主色 + 半粗 —— 与侧栏导航的选中项是同一套语言，
+         一眼能看出"你在这里"。内边距与 BreadcrumbButton 对齐，免得整条路径高低不齐。 -->
+    <Style x:Key="BreadcrumbCurrent" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource AppFontFamily}"/>
+        <Setter Property="FontSize" Value="12"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+        <Setter Property="Padding" Value="6,2"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+
+    <!-- ============================================================
+         解析历史面板里的一行（整行可点）。
+         与 BreadcrumbButton 同一套悬停语言（SurfaceAlt 圆角块 + 主色文字），
+         但这里是**整行**：左侧内容自适应拉伸，右侧「打开 →」预留好位置、
+         只在悬停时浮出来。用 Opacity 而不是 Visibility —— 否则悬停那一下
+         名字会因为可用宽度变化而重新裁剪，看着像闪了一下。
+         ============================================================ -->
+    <Style x:Key="HistoryRowButton" TargetType="Button">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+        <Setter Property="Margin" Value="0,1,0,1"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="Bd" CornerRadius="8" Padding="10,8"
+                            Background="{TemplateBinding Background}"
+                            SnapsToDevicePixels="True">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <ContentPresenter Grid.Column="0" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="Go" Grid.Column="1" Text="開啟 →"
+                                       Margin="10,0,2,0" VerticalAlignment="Center"
+                                       FontSize="11" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextPrimaryBrush}"
+                                       Opacity="0"/>
+                        </Grid>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Bd" Property="Background"
+                                    Value="{DynamicResource SurfaceAltBrush}"/>
+                            <Setter TargetName="Go" Property="Opacity" Value="1"/>
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Bd" Property="Background"
+                                    Value="{DynamicResource SurfaceSunkenBrush}"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 解析历史面板里的文字层级：分组标题 / 条目名 / 条目副行 / 空状态 -->
+    <Style x:Key="HistoryGroupLabel" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource AppFontFamily}"/>
+        <Setter Property="FontSize" Value="11"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextTertiaryBrush}"/>
+        <Setter Property="Margin" Value="10,12,0,6"/>
+    </Style>
+
+    <Style x:Key="HistoryNameText" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource AppFontFamily}"/>
+        <Setter Property="FontSize" Value="13"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+        <!-- 名称普遍很长（如「行尸走肉 (1-11季全) 附带全系列衍生剧」），必须截断 -->
+        <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+    </Style>
+
+    <Style x:Key="HistoryMetaText" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource AppFontFamily}"/>
+        <Setter Property="FontSize" Value="11"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextTertiaryBrush}"/>
+        <Setter Property="Margin" Value="0,3,0,0"/>
+        <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+    </Style>
+
+    <Style x:Key="HistoryEmptyText" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource AppFontFamily}"/>
+        <Setter Property="FontSize" Value="12"/>
+        <Setter Property="LineHeight" Value="20"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextTertiaryBrush}"/>
+        <Setter Property="TextAlignment" Value="Center"/>
+        <Setter Property="TextWrapping" Value="Wrap"/>
+        <Setter Property="Margin" Value="10,22,10,26"/>
     </Style>
 
     <!-- ============================================================
@@ -347,6 +537,12 @@
         <Setter Property="Width" Value="24"/>
         <Setter Property="Height" Value="24"/>
         <Setter Property="Background" Value="Transparent"/>
+        <!-- 以前这里没有 Foreground ⇒ 取到默认的深色文字色。
+             而 UiBusy.MakeSpinner() 造的加载转圈会**绑定到按钮的 Foreground**，
+             于是出现「图标是浅灰、转圈却是深色」的割裂 ——
+             用户反馈「左下角那个刷新按钮的转圈和它不是同个颜色」。
+             统一给成 TextSecondaryBrush：与 ToolButton 的文字/图标同档。 -->
+        <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}"/>
         <Setter Property="Cursor" Value="Hand"/>
         <Setter Property="Template">
             <Setter.Value>
@@ -362,7 +558,7 @@
                         </Trigger>
                         <Trigger Property="IsPressed" Value="True">
                             <Setter TargetName="Bd" Property="Background"
-                                    Value="{DynamicResource PrimaryLightBrush}"/>
+                                    Value="{DynamicResource SurfaceSunkenBrush}"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -406,7 +602,7 @@
                          尺寸由使用方给（主窗口 46×36，对话框 30×30），
                          Margin 让圆角块在两种尺寸下都不贴边。 -->
                     <Border x:Name="Bd" Background="{TemplateBinding Background}"
-                            CornerRadius="7" Margin="3,3,3,3">
+                            CornerRadius="8" Margin="3,3,3,3">
                         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     </Border>
                     <ControlTemplate.Triggers>
@@ -432,8 +628,8 @@
         <Setter Property="BorderBrush" Value="{DynamicResource BorderBrushStrong}"/>
         <Setter Property="BorderThickness" Value="1"/>
         <Setter Property="Padding" Value="10,7"/>
-        <Setter Property="CaretBrush" Value="{DynamicResource PrimaryBrush}"/>
-        <Setter Property="SelectionBrush" Value="{DynamicResource PrimarySoftBrush}"/>
+        <Setter Property="CaretBrush" Value="{DynamicResource TextPrimaryBrush}"/>
+        <Setter Property="SelectionBrush" Value="{DynamicResource SurfaceSunkenBrush}"/>
         <Setter Property="VerticalContentAlignment" Value="Center"/>
         <!--
             ⚠️ 单行输入框必须显式写 Disabled，不能沿用 WPF 默认的 Hidden。
@@ -472,7 +668,7 @@
                         <!-- 聚焦：边框变主色 + 外发光 -->
                         <Trigger Property="IsKeyboardFocused" Value="True">
                             <Setter TargetName="Bd" Property="BorderBrush"
-                                    Value="{DynamicResource PrimaryBrush}"/>
+                                    Value="{DynamicResource TextPrimaryBrush}"/>
                             <Setter TargetName="Bd" Property="Effect">
                                 <Setter.Value>
                                     <DropShadowEffect Color="#4F6BED" BlurRadius="10"
@@ -600,7 +796,7 @@
                         </Trigger>
                         <Trigger Property="IsDropDownOpen" Value="True">
                             <Setter TargetName="Bd" Property="BorderBrush"
-                                    Value="{DynamicResource PrimaryBrush}"/>
+                                    Value="{DynamicResource TextPrimaryBrush}"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -624,12 +820,12 @@
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsHighlighted" Value="True">
                             <Setter TargetName="Bd" Property="Background"
-                                    Value="{DynamicResource PrimaryLightBrush}"/>
+                                    Value="{DynamicResource SurfaceSunkenBrush}"/>
                         </Trigger>
                         <Trigger Property="IsSelected" Value="True">
                             <Setter TargetName="Bd" Property="Background"
-                                    Value="{DynamicResource PrimaryLightBrush}"/>
-                            <Setter Property="Foreground" Value="{DynamicResource PrimaryBrush}"/>
+                                    Value="{DynamicResource SurfaceSunkenBrush}"/>
+                            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -650,12 +846,17 @@
             <Setter.Value>
                 <ControlTemplate TargetType="CheckBox">
                     <StackPanel Orientation="Horizontal" Background="Transparent">
-                        <Border x:Name="Box" Width="18" Height="18" CornerRadius="5"
+                        <Border x:Name="Box" Width="18" Height="18" CornerRadius="6"
                                 Background="{DynamicResource SurfaceBrush}"
                                 BorderBrush="{DynamicResource BorderBrushStrong}"
                                 BorderThickness="1.5" VerticalAlignment="Center">
+                            <!-- 暗色模式下对勾"根本看不见"：
+                                 原来勾写死 Stroke="White"，而选中底色是 TextPrimaryBrush ——
+                                 暗色下它是**浅色**（#E8EAF0）→ 白勾画在浅底上直接消失。
+                                 改成 SolidBtnFgBrush（与实心按钮前景同一套）：
+                                 亮色=白勾配深底、暗色=深勾配浅底，两边都有对比度。 -->
                             <Path x:Name="Tick" Data="{StaticResource IconCheck}"
-                                  Stroke="White" StrokeThickness="2.2"
+                                  Stroke="{DynamicResource SolidBtnFgBrush}" StrokeThickness="2.2"
                                   StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                                   Stretch="Uniform" Margin="3" Visibility="Collapsed"/>
                         </Border>
@@ -665,14 +866,14 @@
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsChecked" Value="True">
                             <Setter TargetName="Box" Property="Background"
-                                    Value="{DynamicResource PrimaryBrush}"/>
+                                    Value="{DynamicResource TextPrimaryBrush}"/>
                             <Setter TargetName="Box" Property="BorderBrush"
-                                    Value="{DynamicResource PrimaryBrush}"/>
+                                    Value="{DynamicResource TextPrimaryBrush}"/>
                             <Setter TargetName="Tick" Property="Visibility" Value="Visible"/>
                         </Trigger>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="Box" Property="BorderBrush"
-                                    Value="{DynamicResource PrimaryBrush}"/>
+                                    Value="{DynamicResource TextPrimaryBrush}"/>
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Opacity" Value="0.5"/>
@@ -690,7 +891,7 @@
         <Setter Property="Height" Value="6"/>
         <Setter Property="Minimum" Value="0"/>
         <Setter Property="Maximum" Value="100"/>
-        <Setter Property="Background" Value="{DynamicResource PrimaryLightBrush}"/>
+        <Setter Property="Background" Value="{DynamicResource SurfaceSunkenBrush}"/>
         <Setter Property="Foreground" Value="{DynamicResource SuccessBrush}"/>
         <Setter Property="Template">
             <Setter.Value>
@@ -752,9 +953,9 @@
                         </Trigger>
                         <Trigger Property="IsSelected" Value="True">
                             <Setter TargetName="Bd" Property="Background"
-                                    Value="{DynamicResource PrimaryLightBrush}"/>
+                                    Value="{DynamicResource SurfaceSunkenBrush}"/>
                             <Setter TargetName="Bd" Property="BorderBrush"
-                                    Value="{DynamicResource PrimaryBrush}"/>
+                                    Value="{DynamicResource TextPrimaryBrush}"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -837,10 +1038,10 @@
                             <Setter TargetName="Bd" Property="Background"
                                     Value="{DynamicResource SurfaceBrush}"/>
                             <Setter TargetName="Bd" Property="BorderBrush"
-                                    Value="{DynamicResource PrimaryBrush}"/>
+                                    Value="{DynamicResource TextPrimaryBrush}"/>
                             <Setter TargetName="Bd" Property="Margin" Value="0,0,0,-1"/>
                             <Setter Property="Foreground"
-                                    Value="{DynamicResource PrimaryBrush}"/>
+                                    Value="{DynamicResource TextPrimaryBrush}"/>
                             <Setter Property="FontWeight" Value="SemiBold"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
@@ -881,7 +1082,7 @@
                         </Trigger>
                         <Trigger Property="IsSelected" Value="True">
                             <Setter TargetName="Bd" Property="Background"
-                                    Value="{DynamicResource PrimaryLightBrush}"/>
+                                    Value="{DynamicResource SurfaceSunkenBrush}"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -890,9 +1091,39 @@
     </Style>
 
     <!--
+        无装饰的列表行容器 —— `PlainListBox` 的默认 ItemContainerStyle。
+
+        WPF 默认的 ListBoxItem 模板自带两条「系统蓝」：
+          · IsSelected  → 蓝底 + 白字（SystemColors.HighlightBrush）
+          · IsKeyboardFocusWithin → **1px 浅蓝描边**（ListBoxItemKeyboardFocusVisualBrushKey）
+        在这套自绘界面里非常突兀 —— 用户截图反馈「这个选定窗口的蓝边太丑了」，
+        而且那圈蓝框是**矩形**，套在圆角行卡片外面，边缘还是错开的。
+
+        行内容自己就是一张完整卡片（背景/描边/圆角/内边距全在行里画），
+        所以容器只需要原样呈现内容：纯 ContentPresenter，选中/焦点一律不给任何视觉。
+        ⚠️ 别在这里加 Border/Padding —— 行卡片的留白由行自己控制，加了会双重内缩。
+    -->
+    <Style x:Key="PlainListRow" TargetType="ListBoxItem">
+        <Setter Property="Padding" Value="0"/>
+        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+        <Setter Property="SnapsToDevicePixels" Value="True"/>
+        <!-- 去掉键盘焦点那圈虚线/蓝框 -->
+        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ListBoxItem">
+                    <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                      VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                      SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}"/>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!--
         任务行上的「播放 / 暂停」图标按钮（无文字，图标随状态互换）。
 
-        【控制什么】控制**这个下载任务**的暂停 / 恢复 —— 与右键菜单的「暂停 / 恢复」同一套逻辑。
+        控制**这个下载任务**的暂停 / 恢复 —— 与右键菜单的「暂停 / 恢复」同一套逻辑。
         ⚠️ **不是"控制播放器"**：GeZi 是把文件交给 VLC 等**外部播放器**打开的，
         控制不了外部播放器的播放/暂停；要做那个就得内置播放器，是另一个量级的功能。
 
@@ -904,7 +1135,7 @@
         <Setter Property="Height" Value="28"/>
         <Setter Property="Cursor" Value="Hand"/>
         <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
-        <Setter Property="ToolTip" Value="暂停这个任务"/>
+        <Setter Property="ToolTip" Value="暫停這個工作"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
@@ -922,7 +1153,7 @@
                             <Setter TargetName="Bd" Property="Background"
                                     Value="{DynamicResource SurfaceAltBrush}"/>
                             <Setter TargetName="Ico" Property="Stroke"
-                                    Value="{DynamicResource PrimaryBrush}"/>
+                                    Value="{DynamicResource TextPrimaryBrush}"/>
                         </Trigger>
                         <!-- 已暂停 → 换成播放三角，并染成警示色，一眼看出"点它能继续" -->
                         <DataTrigger Binding="{Binding State}" Value="Paused">
@@ -930,7 +1161,7 @@
                                     Value="{StaticResource IconPlay}"/>
                             <Setter TargetName="Ico" Property="Stroke"
                                     Value="{DynamicResource WarningBrush}"/>
-                            <Setter Property="ToolTip" Value="继续这个任务"/>
+                            <Setter Property="ToolTip" Value="繼續這個工作"/>
                         </DataTrigger>
                         <!-- 终态：没有暂停/恢复的意义，收起按钮（Collapsed 不占位） -->
                         <DataTrigger Binding="{Binding State}" Value="Completed">
@@ -967,13 +1198,13 @@
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="Bd" Property="BorderBrush"
-                                    Value="{DynamicResource PrimarySoftBrush}"/>
+                                    Value="{DynamicResource BorderBrushStrong}"/>
                         </Trigger>
                         <Trigger Property="IsSelected" Value="True">
                             <Setter TargetName="Bd" Property="BorderBrush"
-                                    Value="{DynamicResource PrimaryBrush}"/>
+                                    Value="{DynamicResource TextPrimaryBrush}"/>
                             <Setter TargetName="Bd" Property="Background"
-                                    Value="{DynamicResource PrimaryLightBrush}"/>
+                                    Value="{DynamicResource SurfaceSunkenBrush}"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -1068,7 +1299,7 @@
                 <Setter Property="Background" Value="{DynamicResource SurfaceAltBrush}"/>
             </Trigger>
             <Trigger Property="IsSelected" Value="True">
-                <Setter Property="Background" Value="{DynamicResource PrimaryLightBrush}"/>
+                <Setter Property="Background" Value="{DynamicResource SurfaceSunkenBrush}"/>
             </Trigger>
         </Style.Triggers>
     </Style>
@@ -1104,6 +1335,41 @@
         </Setter>
     </Style>
 
+    <!-- ============================================================
+         托盘右键菜单专用：紧凑版 MenuItem
+         ============================================================
+
+         ⚠️ 不能复用下面那个隐式 MenuItem 样式：它带一个**固定 22px 的图标列**
+            （右键任务行 / 文件列表时用来对齐图标），而托盘菜单四项**都没有图标** ——
+            那 22px 图标列 + 8px Margin 就变成左侧一大块空白；
+            再加上 Header 列是 `*`（填满），右侧又留一截，菜单看起来"左右都空"。
+         托盘菜单只有纯文字，用这个不带图标列的紧凑模板。 -->
+    <Style x:Key="TrayMenuItem" TargetType="MenuItem">
+        <Setter Property="FontFamily" Value="{StaticResource AppFontFamily}"/>
+        <Setter Property="FontSize" Value="13"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+        <Setter Property="Padding" Value="14,7"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="MenuItem">
+                    <Border x:Name="Bd" Background="Transparent" CornerRadius="6"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter ContentSource="Header" VerticalAlignment="Center"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsHighlighted" Value="True">
+                            <Setter TargetName="Bd" Property="Background"
+                                    Value="{DynamicResource SurfaceSunkenBrush}"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.45"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <Style TargetType="MenuItem">
         <Setter Property="FontFamily" Value="{StaticResource AppFontFamily}"/>
         <Setter Property="FontSize" Value="13"/>
@@ -1116,19 +1382,25 @@
                             Padding="{TemplateBinding Padding}">
                         <Grid>
                             <Grid.ColumnDefinitions>
+                                <!-- 新增图标列（固定 22px，保证各菜单项文字左对齐） -->
+                                <ColumnDefinition Width="22"/>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <ContentPresenter ContentSource="Header" VerticalAlignment="Center"/>
-                            <TextBlock Grid.Column="1" Text="{TemplateBinding InputGestureText}"
+                            <!-- 图标：14px 线性图标；未设 Icon 的项该列留空，文字仍对齐 -->
+                            <ContentPresenter Grid.Column="0" ContentSource="Icon"
+                                              VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                            <ContentPresenter Grid.Column="1" ContentSource="Header"
+                                              VerticalAlignment="Center" Margin="8,0,0,0"/>
+                            <TextBlock Grid.Column="2" Text="{TemplateBinding InputGestureText}"
                                        Foreground="{DynamicResource TextTertiaryBrush}"
-                                       Margin="16,0,0,0" VerticalAlignment="Center" FontSize="12"/>
+                                       Margin="20,0,0,0" VerticalAlignment="Center" FontSize="12"/>
                         </Grid>
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsHighlighted" Value="True">
                             <Setter TargetName="Bd" Property="Background"
-                                    Value="{DynamicResource PrimaryLightBrush}"/>
+                                    Value="{DynamicResource SurfaceSunkenBrush}"/>
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Opacity" Value="0.45"/>
@@ -1294,10 +1566,30 @@
                         <Border x:Name="Bd" CornerRadius="8" Background="Transparent"
                                 BorderThickness="1" BorderBrush="Transparent">
                             <Grid>
-                                <!-- 选中：左侧 3px 主色竖条 -->
+                                <!--
+                                     三层叠加替代原来的"整块换底色"：
+                                     ① SelBg   选中底色（SurfaceSunken 浅灰）
+                                     ② HoverBg 悬停底色（SurfaceAlt，叠在选中层之上，
+                                                所以选中项悬停时显示的是悬停色）
+                                     ③ RippleHost 波纹画布（RippleEffect.cs 动态加椭圆，
+                                                裁到圆角；必须位于底色之上、内容之下）
+                                     两层底色平时 Opacity=0，由触发器做透明度过渡 ——
+                                     硬切底色是"生硬感"的根源，150ms 淡入淡出即可消掉。 -->
+                                <Border x:Name="SelBg" CornerRadius="8" Opacity="0"
+                                        Background="{DynamicResource SurfaceSunkenBrush}"
+                                        IsHitTestVisible="False"/>
+                                <Border x:Name="HoverBg" CornerRadius="8" Opacity="0"
+                                        Background="{DynamicResource SurfaceAltBrush}"
+                                        IsHitTestVisible="False"/>
+                                <Canvas x:Name="RippleHost" ClipToBounds="True"
+                                        IsHitTestVisible="False"/>
+                                <!-- 选中：左侧 3px 指示竖条（淡入淡出，不再硬弹）。
+                                     从主色蓝改成 TextPrimary（深灰/黑）——
+                                     蓝色只留给 Logo。指示性靠这条深色竖线 + 底色 + 粗体共同表达。 -->
                                 <Border x:Name="SelBar" Width="3" CornerRadius="2"
                                         HorizontalAlignment="Left" Margin="2,7"
-                                        Background="{DynamicResource PrimaryBrush}"
+                                        Opacity="0"
+                                        Background="{DynamicResource TextPrimaryBrush}"
                                         Visibility="Collapsed"/>
                                 <ContentPresenter Margin="14,10" VerticalAlignment="Center"/>
                             </Grid>
@@ -1305,20 +1597,89 @@
                         <!-- 焦点环：与 Bd 同几何（不设 Margin），只用描边区分，
                              避免出现"外面套一圈更大的框" -->
                         <Border x:Name="FocusRing" CornerRadius="8"
-                                BorderBrush="{DynamicResource PrimaryBrush}"
+                                BorderBrush="{DynamicResource TextPrimaryBrush}"
                                 BorderThickness="1.5" Visibility="Collapsed"
                                 IsHitTestVisible="False"/>
                     </Grid>
                     <ControlTemplate.Triggers>
+                        <!-- 悬停：底色淡入 150ms（先快后慢）/ 淡出 120ms。
+                             文字色与字重不参与过渡 —— 纯文字的瞬间切换反而利落，
+                             且 Foreground 在触发器和内容绑定上同时生效，动画它容易打架。 -->
                         <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="Bd" Property="Background"
-                                    Value="{DynamicResource SurfaceAltBrush}"/>
+                            <Trigger.EnterActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="HoverBg"
+                                                         Storyboard.TargetProperty="Opacity"
+                                                         To="1" Duration="0:0:0.15">
+                                            <DoubleAnimation.EasingFunction>
+                                                <CubicEase EasingMode="EaseOut"/>
+                                            </DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.EnterActions>
+                            <Trigger.ExitActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="HoverBg"
+                                                         Storyboard.TargetProperty="Opacity"
+                                                         To="0" Duration="0:0:0.12"/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.ExitActions>
                         </Trigger>
+                        <!-- 选中：底色平滑过渡 180ms + 竖条淡入；文字加粗瞬间（见上）。
+                             选中底色从 PrimaryLightBrush（淡蓝块）
+                             改成 SurfaceSunkenBrush（中性浅灰）。
+                             为什么：白底 + 淡蓝选中块 + 蓝色图标是"模板化 UI"的典型配方，
+                             用户一眼就认出"模板感"。改成中性灰后，蓝色只出现在左侧那条
+                             3px 竖线上 —— 克制、有指示性、不抢戏（VSCode / Linear 的做法）。
+                             文字用 TextPrimary + SemiBold 表达"被选中"，不再靠变蓝。 -->
                         <Trigger Property="IsSelected" Value="True">
-                            <Setter TargetName="Bd" Property="Background"
-                                    Value="{DynamicResource PrimaryLightBrush}"/>
-                            <Setter TargetName="SelBar" Property="Visibility" Value="Visible"/>
-                            <Setter Property="Foreground" Value="{DynamicResource PrimaryBrush}"/>
+                            <Trigger.EnterActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="SelBg"
+                                                         Storyboard.TargetProperty="Opacity"
+                                                         To="1" Duration="0:0:0.18">
+                                            <DoubleAnimation.EasingFunction>
+                                                <CubicEase EasingMode="EaseOut"/>
+                                            </DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                        <ObjectAnimationUsingKeyFrames Storyboard.TargetName="SelBar"
+                                                                       Storyboard.TargetProperty="Visibility">
+                                            <DiscreteObjectKeyFrame KeyTime="0:0:0"
+                                                Value="{x:Static Visibility.Visible}"/>
+                                        </ObjectAnimationUsingKeyFrames>
+                                        <DoubleAnimation Storyboard.TargetName="SelBar"
+                                                         Storyboard.TargetProperty="Opacity"
+                                                         To="1" Duration="0:0:0.15">
+                                            <DoubleAnimation.EasingFunction>
+                                                <CubicEase EasingMode="EaseOut"/>
+                                            </DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.EnterActions>
+                            <Trigger.ExitActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="SelBg"
+                                                         Storyboard.TargetProperty="Opacity"
+                                                         To="0" Duration="0:0:0.15"/>
+                                        <ObjectAnimationUsingKeyFrames Storyboard.TargetName="SelBar"
+                                                                       Storyboard.TargetProperty="Visibility">
+                                            <DiscreteObjectKeyFrame KeyTime="0:0:0"
+                                                Value="{x:Static Visibility.Collapsed}"/>
+                                        </ObjectAnimationUsingKeyFrames>
+                                        <DoubleAnimation Storyboard.TargetName="SelBar"
+                                                         Storyboard.TargetProperty="Opacity"
+                                                         To="0" Duration="0:0:0.12"/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.ExitActions>
+                            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
                             <Setter Property="FontWeight" Value="SemiBold"/>
                         </Trigger>
                         <!--
@@ -1387,17 +1748,25 @@
          固定放在侧栏底部；容量用进度条而不是一串数字 —— 数字要读，
          进度条一眼就知道。占用率越高颜色越警示（状态色编码）。
          ============================================================ -->
+    <!-- 头像底色从 PrimaryBrush（实心蓝圆）改成
+         SurfaceSunkenBrush（中性浅灰圆）+ 文字 TextPrimary。
+         为什么：左下角一个实心蓝圆是整页最抢眼的色块，但账号卡的重要性排不上号
+         （"AI味"诊断里指出"控件比例失调"）。改成中性后蓝色彻底从侧栏区域消失，
+         只留在该用的地方（主按钮、聚焦态、选中竖线）。 -->
     <Style x:Key="AvatarBorder" TargetType="Border">
-        <Setter Property="Width" Value="34"/>
-        <Setter Property="Height" Value="34"/>
-        <Setter Property="CornerRadius" Value="17"/>
-        <Setter Property="Background" Value="{DynamicResource PrimaryBrush}"/>
+        <Setter Property="Width" Value="28"/>
+        <Setter Property="Height" Value="28"/>
+        <Setter Property="CornerRadius" Value="14"/>
+        <Setter Property="Background" Value="{DynamicResource SurfaceSunkenBrush}"/>
         <Setter Property="SnapsToDevicePixels" Value="True"/>
     </Style>
 
-    <!-- 容量条：极细（4px），底色凹陷，填充色由 code-behind 按占用率给 -->
+    <!-- 容量条：极细（2px），底色凹陷，填充色由 code-behind 按占用率给
+         4px → 2px：账号卡是全页最不该抢戏的元素，进度条做成一条细线。
+         ⚠️ **填充色保留三色语义编码**（CapacityLow/Mid/High = 绿/黄/红，越满越警示），
+         这里 Foreground 只是默认值，实际由 code-behind 覆盖 —— 别改成固定绿。 -->
     <Style x:Key="CapacityBar" TargetType="ProgressBar">
-        <Setter Property="Height" Value="4"/>
+        <Setter Property="Height" Value="2"/>
         <Setter Property="Minimum" Value="0"/>
         <Setter Property="Maximum" Value="100"/>
         <Setter Property="Background" Value="{DynamicResource SurfaceSunkenBrush}"/>
@@ -1406,7 +1775,7 @@
             <Setter.Value>
                 <ControlTemplate TargetType="ProgressBar">
                     <Grid>
-                        <Border Background="{TemplateBinding Background}" CornerRadius="2"/>
+                        <Border Background="{TemplateBinding Background}" CornerRadius="1"/>
                         <Border x:Name="PART_Track" Background="Transparent"/>
                         <Border x:Name="PART_Indicator"
                                 Background="{TemplateBinding Foreground}"
@@ -1431,7 +1800,7 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
-                    <Border x:Name="Bd" CornerRadius="7" Background="Transparent"
+                    <Border x:Name="Bd" CornerRadius="8" Background="Transparent"
                             Padding="{TemplateBinding Padding}"
                             SnapsToDevicePixels="True">
                         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
@@ -1441,9 +1810,10 @@
                             <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
                         </Trigger>
                         <Trigger Property="IsChecked" Value="True">
-                            <Setter TargetName="Bd" Property="Background"
-                                    Value="{DynamicResource SurfaceBrush}"/>
-                            <Setter Property="Foreground" Value="{DynamicResource PrimaryBrush}"/>
+                            <!-- 选中 = 深色粗体字。**底色不再由 RadioButton 自绘**——
+                                 2026-10-17 改走 SegmentedSlider 滑块（整段面板共用一个滑块滑到选中项），
+                                 这里只负责文字态，避免滑块滑到后选中态"双重背景"。 -->
+                            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
                             <Setter Property="FontWeight" Value="SemiBold"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
@@ -1452,33 +1822,40 @@
         </Setter>
     </Style>
 
-    <!-- 卡片式单选（设置页「分片写入方式」用）：
-         整个方块就是一个 RadioButton，点哪儿都能选 —— 取代原来那个下拉框。
-         选中态用**主色描边加粗**表示（比换底色更轻，也不跟卡片里的文字抢注意力）。
-         ⚠️ 边框从 1 → 2 时要同步把 Padding 减 1，否则选中瞬间卡片会长大 2px（会抖）。 -->
-    <Style x:Key="WriteModeCard" TargetType="RadioButton">
+    <!-- ============================================================
+         任务页顶部筛选（全部 / 进行中 / 已完成）
+         ============================================================
+
+         ⚠️ 用 RadioButton 而不是 TabItem：4 个分类**共用同一个任务列表**
+            （只切换过滤器），用 TabItem 就得放 4 份列表副本 —— 状态会不同步。
+         视觉与设置页的 Tab 保持一致（下划线式、深灰而非蓝）。 -->
+    <Style x:Key="FilterTabRadio" TargetType="RadioButton">
+        <Setter Property="FontFamily" Value="{StaticResource AppFontFamily}"/>
+        <Setter Property="FontSize" Value="13"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}"/>
         <Setter Property="Cursor" Value="Hand"/>
-        <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+        <Setter Property="Padding" Value="0,0,0,7"/>
+        <Setter Property="Margin" Value="0,0,24,0"/>
+        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
-                    <Border x:Name="Bd" CornerRadius="8" Padding="11,9"
-                            Background="{DynamicResource SurfaceBrush}"
-                            BorderBrush="{DynamicResource BorderBrushSoft}"
-                            BorderThickness="1"
+                    <Border x:Name="Bd" Background="Transparent"
+                            BorderThickness="0,0,0,2" BorderBrush="Transparent"
+                            Padding="{TemplateBinding Padding}"
                             SnapsToDevicePixels="True">
-                        <ContentPresenter/>
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="Bd" Property="BorderBrush"
-                                    Value="{DynamicResource BorderBrushStrong}"/>
+                            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
                         </Trigger>
                         <Trigger Property="IsChecked" Value="True">
-                            <Setter TargetName="Bd" Property="BorderBrush"
-                                    Value="{DynamicResource PrimaryBrush}"/>
-                            <Setter TargetName="Bd" Property="BorderThickness" Value="2"/>
-                            <Setter TargetName="Bd" Property="Padding" Value="10,8"/>
+                            <!-- 选中 = 深色粗体字。**下划线不再由 RadioButton 自绘**——
+                                 2026-10-17 改走 SegmentedSlider 滑块（Height=2 的指示条在筛选项间滑动），
+                                 模板上保留透明底边框占位保证布局高度不跳。 -->
+                            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+                            <Setter Property="FontWeight" Value="SemiBold"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -1489,15 +1866,13 @@
     <!-- ============================================================
          提示条
          ============================================================ -->
+
     <Style x:Key="InfoBanner" TargetType="Border">
-        <Setter Property="Background" Value="{DynamicResource PrimaryLightBrush}"/>
+        <Setter Property="Background" Value="{DynamicResource SurfaceSunkenBrush}"/>
         <Setter Property="CornerRadius" Value="10"/>
         <Setter Property="Padding" Value="12,10"/>
         <Setter Property="SnapsToDevicePixels" Value="True"/>
     </Style>
-
-
-
 
     <!-- ============================================================
          加载态（2026-10-02 新增）
@@ -1511,7 +1886,7 @@
         <Setter Property="Width" Value="22"/>
         <Setter Property="Height" Value="22"/>
         <Setter Property="Stretch" Value="Uniform"/>
-        <Setter Property="Stroke" Value="{DynamicResource PrimaryBrush}"/>
+        <Setter Property="Stroke" Value="{DynamicResource TextPrimaryBrush}"/>
         <Setter Property="StrokeThickness" Value="2"/>
         <Setter Property="StrokeStartLineCap" Value="Round"/>
         <Setter Property="StrokeEndLineCap" Value="Round"/>

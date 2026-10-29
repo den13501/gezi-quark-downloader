@@ -18,22 +18,33 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
-    <!-- ────────── 背景 / 表面 -->
-    <Color x:Key="AppBgColor">#FFF5F6FA</Color>
+    <!-- ────────── 背景 / 表面 ──────────
+        AppBg 从 #F5F6FA 加深到 #EBEEF5。
+        为什么：原值对白卡片只有 1.02:1 的对比度 —— 白侧栏、白内容底、白卡片
+        三者在屏幕上几乎同色，整页"糊成一片白"，这是"没有结构感"的技术根因。
+        （实测：卡片左边缘在底色上扫不出边界，Δ 只有 10。）
+        加深后侧栏(白) / 内容底(灰) / 卡片(白) 形成**三种可辨的材质**，
+        不靠加装饰就有了层次。
+        ⚠️ 不要再往回调浅：低于 #EFF1F7 就又会糊回去。 -->
+    <Color x:Key="AppBgColor">#FFEBEEF5</Color>
     <Color x:Key="SurfaceColor">#FFFFFFFF</Color>
     <Color x:Key="SurfaceAltColor">#FFF9FAFC</Color>
     <Color x:Key="SurfaceSunkenColor">#FFF1F3F8</Color>
 
+    <!-- ────────── 实心主按钮（2026-10-14 去蓝新增）
+         浅色主题：深灰底 + 白字。刻意用中性深灰而非品牌蓝（参考 Motrix：全站零彩色）。
+         ⚠️ 不能用 TextPrimaryColor 当按钮底 —— 深色主题下它是浅色，配白字会"看不见"。
+            所以这里单独开一对**主题安全**的令牌：两套主题各自给出合适的底/字。 -->
+    <Color x:Key="SolidBtnBgColor">#FF1F2430</Color>
+    <Color x:Key="SolidBtnFgColor">#FFFFFFFF</Color>
+
     <!-- ────────── 主色（靛蓝，全应用唯一强调色） -->
     <Color x:Key="PrimaryColor">#FF4F6BED</Color>
-    <Color x:Key="PrimaryHoverColor">#FF3D57D6</Color>
-    <Color x:Key="PrimaryPressedColor">#FF3348B8</Color>
     <Color x:Key="PrimaryLightColor">#FFEEF1FE</Color>
     <Color x:Key="PrimarySoftColor">#FFDDE3FB</Color>
 
     <!-- ────────── 语义色 -->
     <Color x:Key="SuccessColor">#FF10B981</Color>
-    <Color x:Key="SuccessLightColor">#FFE6F7F1</Color>
     <Color x:Key="WarningColor">#FFF59E0B</Color>
     <Color x:Key="WarningLightColor">#FFFEF3E0</Color>
     <Color x:Key="DangerColor">#FFEF4444</Color>
@@ -56,6 +67,12 @@
     <!-- 悬浮层（下拉/菜单）用稍重的阴影，表达"浮在内容之上" -->
     <Color x:Key="ShadowStrongColor">#FF1F2430</Color>
 
+    <!-- ────────── 波纹（选项栏点击反馈，2026-10-17 新增）
+         Material 手感：按下点扩散一圈渐隐圆。颜色 = TextPrimary 的 12% 淡版
+         （深色波纹配浅色底）——刻意不用品牌蓝：界面里蓝色只留给 Logo，
+         波纹是中性交互反馈，抢戏就显得模板化了。深浅两版必须同键名。 -->
+    <Color x:Key="RippleColor">#1F1F2430</Color>
+
     <!-- ────────── 头像底色（无头像时用昵称首字生成，按名字散列取一个） -->
     <Color x:Key="AvatarTint1Color">#FF4F6BED</Color>
     <Color x:Key="AvatarTint2Color">#FF7C5CE0</Color>
@@ -68,17 +85,29 @@
     <Color x:Key="CapacityMidColor">#FFF59E0B</Color>
     <Color x:Key="CapacityHighColor">#FFEF4444</Color>
 
-    <!-- ────────── 描边 / 分隔 -->
-    <Color x:Key="BorderColor">#FFE8EAF0</Color>
-    <Color x:Key="BorderStrongColor">#FFD5D9E4</Color>
+    <!-- ────────── 描边 / 分隔 ──────────
+        Border 从 #E8EAF0 加深到 #DDE1EA。
+        为什么：原值对白卡片只有 1.19:1 —— 卡片的 1px 描边实际上"看不见"，
+        卡片边界只靠阴影撑，于是所有卡片都像"纸上的一块白"。
+        加深到 #DDE1EA（对白约 1.32:1）让描边成为**一条能看见的线**，
+        配合上面更深的页面底色，卡片的"实体感"才立得住。
+        ⚠️ 不要加深到超过 #D0D5E0 —— 会变成"线框感"，那是另一种生硬。
+        注意：这里**刻意不采纳**"卡片不要边框、只用极淡阴影"的方案 ——
+        浅色界面下 1px 阴影几乎不可见，去掉描边会让卡片重新糊进背景。 -->
+    <Color x:Key="BorderColor">#FFDDE1EA</Color>
+    <Color x:Key="BorderStrongColor">#FFC8CEDC</Color>
 
-    <!-- ────────── 滚动条 -->
-    <Color x:Key="ScrollThumbColor">#FFCFD4E2</Color>
-    <Color x:Key="ScrollThumbHoverColor">#FFA9B0C4</Color>
+    <!-- ────────── 滚动条（建议规范：6px 圆角 3px，滑块 #C7CDD6 / 悬停 #9CA3AF） -->
+    <Color x:Key="ScrollThumbColor">#FFC7CDD6</Color>
+    <Color x:Key="ScrollThumbHoverColor">#FF9CA3AF</Color>
 
     <!-- ────────── 标题栏 -->
     <Color x:Key="TitleBarColor">#FFFAFBFD</Color>
     <Color x:Key="TitleBarHoverColor">#FFEDEFF5</Color>
     <Color x:Key="TitleBarCloseHoverColor">#FFE81123</Color>
+
+    <!-- ────────── 模态遮罩（居中浮层背后的压暗层，如解析历史面板）
+         浅色界面下不能用纯黑 65%（会显得脏），改用偏蓝的深色 + 更低不透明度。 -->
+    <Color x:Key="OverlayColor">#5C0F141E</Color>
 
 </ResourceDictionary>

@@ -1,4 +1,4 @@
-<Window x:Class="GeZi.AppDialog"
+﻿<Window x:Class="GeZi.AppDialog"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="{DynamicResource String.AppDialog.Window.Title.ab3656a9}"
@@ -19,7 +19,7 @@
         方形按钮、左上角大图标），跟本项目自绘的圆角卡片 UI 完全两个世界。
         这里按同一套设计令牌重画：圆角 14、淡阴影、主色按钮。
     -->
-    <Border x:Name="RootCard" Margin="16" CornerRadius="14"
+    <Border x:Name="RootCard" Margin="16" CornerRadius="12"
             Background="{DynamicResource SurfaceBrush}"
             BorderBrush="{DynamicResource BorderBrushSoft}"
             BorderThickness="1">
@@ -43,7 +43,7 @@
                   MouseLeftButtonDown="OnTitleBarDown">
                 <TextBlock x:Name="TitleText" Text="{DynamicResource String.AppDialog.TitleText.Text.ab3656a9}"
                            Margin="20,0,44,0" VerticalAlignment="Center"
-                           FontSize="13.5" FontWeight="SemiBold"
+                           FontSize="13" FontWeight="SemiBold"
                            Foreground="{DynamicResource TextPrimaryBrush}"
                            TextTrimming="CharacterEllipsis"/>
                 <Button x:Name="CloseBtn" Click="OnCancel"
@@ -64,13 +64,16 @@
                     <ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
 
+                <!-- 图标圆：38×38 容器，CornerRadius=19（= 宽高一半）才是**正圆**。
+                     曾被圆角收敛脚本误改成 12（会变方角），已改回。
+                     ⚠️ 教训：圆角收敛**不能无脑映射** —— 圆形容器的圆角 = 尺寸/2，不参与档位。 -->
                 <Border x:Name="IconBox" Grid.Column="0" Width="38" Height="38"
                         CornerRadius="19" VerticalAlignment="Top" Margin="0,1,14,0"
-                        Background="{DynamicResource PrimaryLightBrush}">
+                        Background="{DynamicResource SurfaceSunkenBrush}">
                     <Path x:Name="IconPath" Data="{StaticResource IconInfo}" Stretch="Uniform"
                           Width="20" Height="20" HorizontalAlignment="Center"
                           VerticalAlignment="Center"
-                          Stroke="{DynamicResource PrimaryBrush}" StrokeThickness="1.8"
+                          Stroke="{DynamicResource TextSecondaryBrush}" StrokeThickness="1.8"
                           StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                           StrokeLineJoin="Round"/>
                 </Border>
@@ -91,13 +94,15 @@
                       Style="{StaticResource AppCheckBox}"/>
 
             <!-- 按钮区 -->
+            <!-- 小窗口按钮全部背景透明（GhostButton）。
+                 AppDialog 也是小窗口（消息框），一并透明化。 -->
             <StackPanel x:Name="ButtonRow" Grid.Row="3" Orientation="Horizontal"
                         HorizontalAlignment="Right" Margin="20,20,20,18">
-                <Button x:Name="Btn3" Click="OnButton3" Style="{StaticResource SecondaryButton}"
+                <Button x:Name="Btn3" Click="OnButton3" Style="{StaticResource GhostButton}"
                         Margin="0,0,8,0" MinWidth="84" Visibility="Collapsed"/>
-                <Button x:Name="Btn2" Click="OnButton2" Style="{StaticResource SecondaryButton}"
+                <Button x:Name="Btn2" Click="OnButton2" Style="{StaticResource GhostButton}"
                         Margin="0,0,8,0" MinWidth="84"/>
-                <Button x:Name="Btn1" Click="OnButton1" Style="{StaticResource PrimaryButton}"
+                <Button x:Name="Btn1" Click="OnButton1" Style="{StaticResource GhostButton}"
                         MinWidth="84"/>
             </StackPanel>
         </Grid>

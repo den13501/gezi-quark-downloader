@@ -1,16 +1,13 @@
-// GeZi —— 夸克网盘下载器 (Quark netdisk downloader)
+﻿// GeZi —— 夸克网盘下载器 (Quark netdisk downloader)
 // Copyright (C) 2026  Yi Yuan
-//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
-//
 // This program is distributed in the hope that it will be useful,
 // but WITHOUT ANY WARRANTY; without even the implied warranty of
 // MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 // GNU General Public License for more details.
-//
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
@@ -50,19 +47,6 @@ namespace GeZi.Core.Api
 
         /// <summary>实时汇总的 Cookie 串（含服务端 Set-Cookie 更新后的最新值）。</summary>
         public string CookieStr => _session.BuildCookieString();
-
-        /// <summary>登录态是否仍然存在（关键 Cookie __puus 是否在 jar 中）。</summary>
-        public bool IsLoggedIn => _session.HasCookie(QuarkConstants.LoginCookieKey);
-
-        public static Dictionary<string, string> ParseCookieDict(string s)
-            => QuarkSession.ParseCookies(s);
-
-        private static readonly string[] CookieDomains =
-        {
-            "https://pan.quark.cn", "https://drive-pc.quark.cn", "https://drive-m.quark.cn",
-            "https://drive.quark.cn", "https://drive-h.quark.cn", "https://uop.quark.cn",
-            "https://su.quark.cn", "https://quark.cn",
-        };
 
         // ---------------- 底层请求 ----------------
 
@@ -216,7 +200,6 @@ namespace GeZi.Core.Api
 
         /// <summary>
         /// 判断一条接口消息是否为「网盘容量不足」。
-        ///
         /// 对齐 Python 版 `_is_capacity_error`（匹配「容量」/「capacity」），
         /// 并额外补上夸克实际会返回的英文表述 —— 只匹配中文会漏掉一批。
         /// </summary>
@@ -239,8 +222,12 @@ namespace GeZi.Core.Api
         private static bool IsCapacityCode(object code)
         {
             long c = AsLong(code);
-            // 23017 / 23018 是夸克"转存空间不足"族错误码（社区与同类项目常见取值）
-            return c == 23017 || c == 23018;
+            // 一律引用常量类，别在这里写裸数字（见 QuarkErrorCode 的说明）：
+            //   23017 / 23018 = 转存接口**同步响应**里的空间不足族；
+            //   32003         = 转存任务**异步轮询结果**里的容量不足码。
+            return c == QuarkErrorCode.ShareSaveCapacityInsufficient
+                || c == QuarkErrorCode.ShareSaveCapacityInsufficientAlt
+                || c == QuarkErrorCode.CapacityInsufficient;
         }
 
         // ---------------- 账号 ----------------
@@ -254,7 +241,7 @@ namespace GeZi.Core.Api
         /// 外部（Python 桥）拿到头像地址后回填。
         /// </summary>
         /// <remarks>
-        /// 【为什么需要】`account/info` 挂在 `pan.quark.cn`，**.NET 连不上**（WAF 按
+        /// `account/info` 挂在 `pan.quark.cn`，**.NET 连不上**（WAF 按
         /// ClientHello 指纹过滤），所以 <see cref="ValidateAsync"/> 永远走不到解析分支，
         /// 头像只能由 Python 桥取回后从外部塞进来。
         /// </remarks>
@@ -430,6 +417,87 @@ namespace GeZi.Core.Api
             return merged;
         }
 
+        /// <summary>目录的**一页**：条目 + 接口那边还有没有下一页。</summary>
+        public sealed class DirPage
+        {
+            public readonly List<QuarkFileEntry> Items = new List<QuarkFileEntry>();
+            public bool HasMore;
+        }
+
+        /// <summary>一次向接口要多少条。与原循环里写死的 50 一致。</summary>
+        private const int DirPageSize = 50;
+
+        /// <summary>
+        /// 取分享目录的**一页**（page 从 1 开始）。
+        /// <see cref="ShareDetailAsync"/> 是"从第 1 页循环到第 200 页、
+        /// 把整个目录攒完再返回"—— 一个几千项的分享点进去要等十几秒（用户实测反馈
+        /// 「一开始点击加载会很卡顿」）。这个只取一页，由上层按需一页页地取。
+        /// </summary>
+        public async Task<DirPage> ShareDetailPageAsync(string pwdId, string stoken,
+            string pdirFid, int page)
+        {
+            var query = new Dictionary<string, string>
+            {
+                { "pr", "ucpro" }, { "fr", "pc" },
+                { "pwd_id", pwdId }, { "stoken", stoken }, { "pdir_fid", pdirFid },
+                { "force", "0" }, { "_page", page.ToString() }, { "_size", DirPageSize.ToString() },
+                { "_fetch_banner", "0" }, { "_fetch_share", "0" }, { "_fetch_total", "1" },
+                { "_sort", "file_type:asc,updated_at:desc" },
+                { "ver", "2" }, { "fetch_share_full_path", "0" },
+            };
+            var res = await RequestAsync(HttpMethod.Get,
+                QuarkConstants.ApiBase + "/1/clouddrive/share/sharepage/detail", query);
+            Check(res, "读取分享列表");
+            var one = new DirPage();
+            var list = AsArray(Get(AsDict(Get(AsDict(res), "data")), "list"));
+            if (list != null)
+            {
+                foreach (var it in list)
+                    one.Items.Add(Normalize(it, share: true));
+            }
+            one.HasMore = PageHasMore(AsLong(Get(AsDict(Get(AsDict(res), "metadata")), "_total")),
+                page, one.Items.Count);
+            return one;
+        }
+
+        /// <summary>取自己网盘目录的一页（对应 <see cref="ListDirAsync"/> 的第 page 页）。</summary>
+        public async Task<DirPage> ListDirPageAsync(string pdirFid, int page)
+        {
+            var query = new Dictionary<string, string>
+            {
+                { "pr", "ucpro" }, { "fr", "pc" }, { "uc_param_str", "" },
+                { "pdir_fid", pdirFid }, { "_page", page.ToString() }, { "_size", DirPageSize.ToString() },
+                { "_fetch_total", "1" }, { "_fetch_sub_dirs", "0" },
+                { "_sort", "file_type:asc,updated_at:desc" },
+                { "_fetch_full_path", "0" }, { "fetch_all_file", "1" },
+                { "fetch_risk_file_name", "1" },
+            };
+            var res = await RequestAsync(HttpMethod.Get,
+                QuarkConstants.ApiBase + "/1/clouddrive/file/sort", query);
+            Check(res, "读取网盘列表");
+            var one = new DirPage();
+            var list = AsArray(Get(AsDict(Get(AsDict(res), "data")), "list"));
+            if (list != null)
+            {
+                foreach (var it in list)
+                    one.Items.Add(Normalize(it, share: false));
+            }
+            one.HasMore = PageHasMore(AsLong(Get(AsDict(Get(AsDict(res), "metadata")), "_total")),
+                page, one.Items.Count);
+            return one;
+        }
+
+        /// <summary>
+        /// 这一页之后还有没有：空页肯定没有；接口给了 _total 就按它判
+        /// （已取条数 + 本页条数 是否达到总数）；没给 _total 时退化成"整页取满就当还有"。
+        /// </summary>
+        private static bool PageHasMore(long total, int page, int added)
+        {
+            if (added <= 0) return false;
+            if (total > 0) return (long)(page - 1) * DirPageSize + added < total;
+            return added >= DirPageSize;
+        }
+
         public async Task<string> SaveShareAsync(IList<string> fidList, IList<string> tokenList,
             string toPdirFid, string pwdId, string stoken)
         {
@@ -457,12 +525,18 @@ namespace GeZi.Core.Api
             return taskId;
         }
 
-        public async Task<object> QueryTaskAsync(string taskId, int timeoutSeconds = 300)
+        /// <param name="ct">
+        /// 可选取消令牌。转存确认最长要轮询 300 秒，用户点了「终止入队」
+        /// 应当能立刻停下，而不是干等完 —— 这个 token 由上层（MainWindow 的入队流程）传入。
+        /// </param>
+        public async Task<object> QueryTaskAsync(string taskId, int timeoutSeconds = 300,
+            CancellationToken ct = default(CancellationToken))
         {
             int retry = 0;
             var deadline = DateTime.UtcNow.AddSeconds(timeoutSeconds);
             while (DateTime.UtcNow < deadline)
             {
+                ct.ThrowIfCancellationRequested();
                 var query = new Dictionary<string, string>
                 {
                     { "pr", "ucpro" }, { "fr", "pc" }, { "uc_param_str", "" },
@@ -473,20 +547,48 @@ namespace GeZi.Core.Api
                 var res = await RequestAsync(HttpMethod.Get, QuarkConstants.ApiBase + "/1/clouddrive/task", query);
                 Check(res, "查询转存任务");
                 var data = AsDict(Get(AsDict(res), "data"));
-                if (AsLong(Get(data, "status")) == 2)
+                long status = AsLong(Get(data, "status"));
+
+                // 成功：转存完成（status == 2）
+                if (status == QuarkErrorCode.TaskStatusSuccess)
                     return data;
+
+                // 终态失败检测。
+                // 转存任务可能因「网盘容量不足」(业务码 32003) 等原因以失败收场，
+                // 不能傻等满 timeoutSeconds 才报"转存任务超时"—— 那样用户要干等很久。
+                // 一旦识别到失败终态就立即抛出，上层（SaveAndGetItemsAsync / 更新流程）
+                // 据此降级为免转存或如实提示。
+                // 判据（保守，绝不误判正常轮询）：
+                //   · failed_code 非零 = 任务明确失败；
+                //   · status 为负 = 失败（0=排队 1=进行中 2=成功，负数即失败）。
+                long failedCode = AsLong(Get(data, "failed_code"));
+                if (failedCode != 0 || status < 0)
+                {
+                    if (failedCode == QuarkErrorCode.CapacityInsufficient
+                        || IsCapacityCode(failedCode)
+                        || IsCapacityMessage(AsString(Get(data, "message"))))
+                    {
+                        throw new QuarkApiException(
+                            "网盘容量不足，无法完成转存（请清理网盘空间或减少选择文件）",
+                            failedCode, status);
+                    }
+                    throw new QuarkApiException(
+                        string.Format("转存任务失败（code={0}, status={1}）", failedCode, status),
+                        failedCode, status);
+                }
+
                 retry++;
-                await Task.Delay(TimeSpan.FromMilliseconds(600)).ConfigureAwait(false);
+                await Task.Delay(TimeSpan.FromMilliseconds(600), ct).ConfigureAwait(false);
             }
             throw new QuarkApiException("转存任务超时");
         }
 
         /// <summary>转存一批分享文件到网盘并等待完成，返回转存后得到的新 fid 列表（顺序与输入一致）。</summary>
         public async Task<List<string>> SaveShareAndGetFidsAsync(IList<string> fidList, IList<string> tokenList,
-            string toPdirFid, string pwdId, string stoken)
+            string toPdirFid, string pwdId, string stoken, CancellationToken ct = default(CancellationToken))
         {
             string taskId = await SaveShareAsync(fidList, tokenList, toPdirFid, pwdId, stoken).ConfigureAwait(false);
-            var data = await QueryTaskAsync(taskId).ConfigureAwait(false);
+            var data = await QueryTaskAsync(taskId, ct: ct).ConfigureAwait(false);
             var fids = new List<string>();
             var saveAs = AsDict(Get(AsDict(data), "save_as"));
             var arr = AsArray(Get(saveAs, "save_as_top_fids"));
@@ -977,11 +1079,9 @@ namespace GeZi.Core.Api
 
         /// <summary>
         /// 保活心跳**连续失败**到阈值时触发一次 —— 登录态很可能已经失效。
-        ///
-        /// 【为什么现在要通知 UI】用户问「账号状态多久刷新一次」时发现：原来这里
+        /// 用户问「账号状态多久刷新一次」时发现：原来这里
         /// 失败**只静默记录**，于是登录真的过期了，界面还显示着昵称和绿色容量条，
         /// 用户完全不知道，直到某个操作撞到 401。现在会通知 UI 明确提示。
-        ///
         /// ⚠️ 在**后台线程**上触发，订阅方必须自己切回 UI 线程。
         /// ⚠️ 只触发一次（随后停掉心跳），避免每 5 分钟骚扰一次。
         /// </summary>

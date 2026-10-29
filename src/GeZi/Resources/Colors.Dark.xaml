@@ -3,7 +3,6 @@
     ============================================================
     与 Colors.Light.xaml **逐键对应**（键名集合必须完全相同，见 Light 文件头说明）。
 
-    【设计原则】
     1. **不是简单反色**。深色界面靠「明度层次」表达层级，而不是靠描边：
        底色最暗 → 卡片提亮 → 悬停再提亮。硬加白描边会很脏。
     2. **"浅色底"类令牌必须反转语义**：亮色下 PrimaryLight(#EEF1FE) 是"淡蓝色块"，
@@ -30,17 +29,20 @@
     <!-- Sunken = 比 AppBg 更暗（凹槽感），亮色版它是"比底色略深" → 这里更深 -->
     <Color x:Key="SurfaceSunkenColor">#FF15181D</Color>
 
+    <!-- ────────── 实心主按钮（2026-10-14 去蓝新增）
+         深色主题：**浅灰底 + 深字**（与浅色主题反向，保证对比度）。
+         ⚠️ 两份色源的键名必须逐一对齐，缺一个深色下就会出现刺眼白块。 -->
+    <Color x:Key="SolidBtnBgColor">#FFE8EAF0</Color>
+    <Color x:Key="SolidBtnFgColor">#FF1A1D23</Color>
+
     <!-- ────────── 主色（靛蓝，全应用唯一强调色；深底上提亮约 6%） -->
     <Color x:Key="PrimaryColor">#FF5B74F0</Color>
-    <Color x:Key="PrimaryHoverColor">#FF6D83F3</Color>
-    <Color x:Key="PrimaryPressedColor">#FF4A61D9</Color>
     <!-- ⚠️ 浅色底 → 深色底（语义反转）：亮色版是淡蓝色块，这里必须是深蓝色块 -->
     <Color x:Key="PrimaryLightColor">#FF232A47</Color>
     <Color x:Key="PrimarySoftColor">#FF2C3556</Color>
 
     <!-- ────────── 语义色（主色值沿用；Light 变体反转为深底） -->
     <Color x:Key="SuccessColor">#FF10B981</Color>
-    <Color x:Key="SuccessLightColor">#FF13312A</Color>
     <Color x:Key="WarningColor">#FFF59E0B</Color>
     <Color x:Key="WarningLightColor">#FF33280F</Color>
     <Color x:Key="DangerColor">#FFEF4444</Color>
@@ -60,6 +62,9 @@
     <!-- ────────── 阴影（深色界面里偏蓝的深灰几乎不可见 → 用纯黑） -->
     <Color x:Key="ShadowColor">#FF000000</Color>
     <Color x:Key="ShadowStrongColor">#FF000000</Color>
+
+    <!-- ────────── 波纹（与亮色版同键名；浅色波纹配深色底） -->
+    <Color x:Key="RippleColor">#1FE8EAF0</Color>
 
     <!-- ────────── 头像底色（深底上略降饱和，避免过于跳脱） -->
     <Color x:Key="AvatarTint1Color">#FF5B74F0</Color>
@@ -86,5 +91,8 @@
     <Color x:Key="TitleBarHoverColor">#FF2C313B</Color>
     <!-- 关闭按钮悬停红：深色下略降亮度，避免刺眼 -->
     <Color x:Key="TitleBarCloseHoverColor">#FFD62E3D</Color>
+
+    <!-- ────────── 模态遮罩（居中浮层背后的压暗层，如解析历史面板） -->
+    <Color x:Key="OverlayColor">#A6000000</Color>
 
 </ResourceDictionary>

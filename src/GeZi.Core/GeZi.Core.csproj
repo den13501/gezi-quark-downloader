@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net48</TargetFramework>
@@ -8,9 +8,10 @@
     <RootNamespace>GeZi.Core</RootNamespace>
     <Product>鴿子下載</Product>
     <AssemblyTitle>鴿子下載</AssemblyTitle>
-    <Version>2.2.0</Version>
+    <!-- 前三段 = 上游版本；第 4 段 = 繁中版修訂號（對應 tag v2.3.1-zh-Hant.1） -->
+    <Version>2.3.1.1</Version>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
-    <!-- 【2026-10-04】PathMap：别让编译机的绝对路径（含用户名）进产物。
+    <!-- PathMap：别让编译机的绝对路径（含用户名）进产物。
          不加 → `C:\Users\<用户名>\Desktop\GeZi\src\...\GeZi.Core.pdb` 被写进 dll
          → 打包发给别人时泄漏本机用户名/目录（本轮实测发现）。详见 GeZi.csproj 里的说明。 -->
     <PathMap>$(MSBuildProjectDirectory)=/_/</PathMap>
@@ -28,11 +29,11 @@
     <!--
       ★ 二维码解码：ZXing.Net（Apache-2.0）
       ==================================================================
-      【为什么需要】夸克分享有时只给一张二维码图片、不给文本链接，
+      夸克分享有时只给一张二维码图片、不给文本链接，
       用户需要把图里的链接抠出来。解码要处理透视校正 + Reed-Solomon 纠错，
       自己写成本远高于编码（QrEncoder 那种），所以用成熟库。
 
-      【为什么不是 PackageReference】本项目约定「零 NuGet、离线可构建」。
+      本项目约定「零 NuGet、离线可构建」。
       因此把 net48 版 zxing.dll（532KB，单文件零依赖）固化进 lib/ZXing/，
       用普通 Reference 引用 —— 任何机器 clone 下来直接 build，不需联网还原。
       详见 lib/ZXing/README.md（含版本 / 许可 / 重新获取方式）。
@@ -41,7 +42,7 @@
          （SkiaSharp / Windows.Compatibility 那些只对 .NET 5+ 必要）。
       ⚠️ Private=true 确保 zxing.dll 被复制到输出目录（跟 GeZi.Core.dll 同级）。
       ⚠️ 这里的文件名**刻意用小写 zxing.dll**（与 <AssemblyName>ZXing</AssemblyName> 的大小写不同）：
-         GeZi.exe 通过 ProjectReference 拿到它时，MSBuild 会按程序集名规范化成小写 —— 
+         GeZi.exe 通过 ProjectReference 拿到它时，MSBuild 会按程序集名规范化成小写 ——
          源码这边跟着写小写，最终产物名才在各平台/打包工具下**完全一致**，
          不会出现"源码是大写、输出是小写"这种大小写不敏感文件系统上才看不出来的坑。
     -->
@@ -52,34 +53,35 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!--
-      换 Cookie 辅助脚本：以嵌入资源随程序集分发，运行时释放到 %TEMP% 再调用本机 Python。
-      之所以要走 Python，是因为夸克 pan.quark.cn 的 ALB 按 TLS ClientHello 指纹过滤，
-      .NET Framework 的 SChannel 必然被 RST，只有足够新的 OpenSSL 才放行。
-      嵌入资源不增加部署文件数量；脚本仅用标准库，体积可忽略。
-    -->
-    <EmbeddedResource Include="Api\quark_cookie_helper.py">
-      <LogicalName>GeZi.Core.Api.quark_cookie_helper.py</LogicalName>
-    </EmbeddedResource>
+    <!-- （2026-10-11）原「换 Cookie 辅助脚本 + 内置 CPython」已整体移除 ——
+         改用 P/Invoke 直调固化的 OpenSSL 3.5.7（见 lib/OpenSSL 与 Support/OpenSslTls.cs），
+         指纹与原来完全一致，但不再需要解释器/脚本/子进程。 -->
   </ItemGroup>
 
   <ItemGroup>
-    <!--
-      ★ 内置 Python 运行时（win-x64，约 20MB）
-      ==================================================================
-      为什么要内置：pan.quark.cn 的 ALB 按 TLS ClientHello 的 supported_groups
-      扩展大小过滤（阈值约 1600 字节）。.NET SChannel 只声明 X25519+P-256+P-384
-      （约 300 到 350B），必被 TCP RST；且 OpenSSL 3.0.x 也不行（约 1500B 仍被拒），
-      因此随程序携带已通过实际 TLS 自检的 OpenSSL 运行时；具体版本以
-      Python helper 的 TLS 自检输出为准，不在这里硬编码。
 
-      运行时来源：官方 CPython 3.13 精简运行时，去掉 site-packages/test/
-      tkinter/ensurepip 等，标准库压成 python313.zip（2.4MB），核心约 20MB。
+    <!-- ============================================================
+         OpenSSL 3.5.7（2026-10-11 新增）—— 取代内置 CPython 的通道
+         ============================================================
+         用途：P/Invoke 发**唯一一个**必须过 pan.quark.cn 那道墙的请求
+              （扫码登录换登录态 + 取账号昵称/头像）。见 Support/OpenSslTls.cs
+              与 Api/PanAccountBridge.cs。
 
-      分发策略：随主程序复制到输出目录，用户机器上即使没有 Python 也能扫码登录。
+         ⚠️ 为什么必须是这一份、不能换：
+             pan.quark.cn 的 ALB 按 TLS ClientHello 的 **supported_groups 扩展大小**
+             过滤（阈值约 1600 字节）。实测（2026-10-11，均强制直连）：
+               SChannel（.NET / Windows curl）      ❌ RST
+               OpenSSL 3.0.18（系统 Python 3.14）    ❌ 连接被强制关闭（约 1500B）
+               BouncyCastle 2.7（纯托管 TLS）        ❌
+               OpenSSL 3.5.7（本目录这份）           ✅ HTTP 200
+             3.5.7 默认启用后量子混合密钥交换（X25519MLKEM768），扩展才够大。
+
+         ⚠️ 必须复制到**输出根目录**：DllImport("libssl-3-x64.dll") 只在 exe 同目录找。
+         ⚠️ 是 x64 DLL → 进程必须 64 位（AnyCPU 在 64 位系统上即为 x64）。
+         ⚠️ 打包白名单（GeZiTest/package.py 的 KEEP_FILES / deploy.py）要同步这两个文件名！
     -->
-    <None Include="Runtime\win-x64\**\*">
-      <Link>Runtime\win-x64\%(RecursiveDir)%(Filename)%(Extension)</Link>
+    <None Include="lib\OpenSSL\*.dll">
+      <Link>%(Filename)%(Extension)</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
   </ItemGroup>

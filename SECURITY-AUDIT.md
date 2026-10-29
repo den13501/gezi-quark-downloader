@@ -71,6 +71,56 @@
 5. 分片清理會依使用者設定的根目錄掃描符合命名規則的舊檔；使用 reparse point／junction 的特殊環境仍需額外小心。
 6. 本次未使用真實夸克帳號登入，也未下載受版權保護內容；登入與大型檔案續傳僅能由使用者在合法授權前提下做整合測試。
 
+## v2.3.1 繁體中文版整合審查（2026-10-29）
+
+整合上游 v2.3.1（含其後的 `f9a6c31`）時，針對上游改動重新檢視了本分支既有的安全強化。
+
+### 保留並確認仍有效
+
+- `SecretProtector`：DPAPI 加密失敗仍會擲出 `CryptographicException`，不降級為明文。
+- `ShellLaunch.OpenUrl`：仍只接受 HTTP／HTTPS，並拒絕含 user-info 的 URL。
+- `AccountStore`：仍使用含 SHA-256 前 12 碼的檔名與 `AtomicFile` 原子寫入。
+- `Settings`、`HistoryStore`：上游改回「刪除舊檔再搬移」的寫法，已重新套用 `AtomicFile`（同目錄暫存、`Flush(true)`、`File.Replace`、保留 `.bak`），讀取主檔失敗時改讀備份。
+
+### 新發現並修正：OpenSSL 登入通道未驗證伺服器憑證（高）
+
+上游以 P/Invoke 直接呼叫內建 OpenSSL 3.5.7 取代 CPython，但 `OpenSslTls` 以 `SSL_VERIFY_NONE` 連線，Cookie 與 `service_ticket` 會送往未經驗證的對象，攻擊者若能攔截連線即可取得登入資料。本分支原有的 Python helper 使用 `ssl.create_default_context()`，會驗證憑證，因此照單全收上游會是安全性倒退。
+
+修正方式：握手完成後、**送出任何請求之前**執行 `VerifyServerCertificate`：
+
+1. 以 OpenSSL `X509_check_host` 比對憑證的 SAN／CN 與目標主機名稱。
+2. 將伺服器憑證轉為 DER，交給 .NET `X509Chain` 以 Windows 憑證庫驗證到受信任的根憑證，並要求 serverAuth 用途；伺服器送來的中繼憑證僅作為候選。
+3. 任一步驟失敗即擲出例外並中斷，不送出 Cookie。
+
+為了保持上游設計的 TLS ClientHello 特徵（用於通過 `pan.quark.cn` 的前置過濾），OpenSSL 的 ClientHello 設定未變動，驗證完全發生在握手之後。
+
+不做線上撤銷查詢（`X509RevocationMode.NoCheck`），以避免額外連線與延遲。
+
+### 驗證結果
+
+- `pan.quark.cn`：連線成功（HTTP 200），確認未破壞原本能通過前置過濾的行為。
+- 自簽憑證（`self-signed.badssl.com`）：拒絕，`UntrustedRoot`。
+- 過期憑證（`expired.badssl.com`）：拒絕，`NotTimeValid`。
+- 不受信任的根（`untrusted-root.badssl.com`）：拒絕，`UntrustedRoot`。
+- 主機名稱不符（`wrong.host.badssl.com`）：拒絕。
+- 以 IP 位址連線 `pan.quark.cn`：拒絕（憑證與主機名稱不符）。
+
+### 因上游改動而失效或變更的項目
+
+- 「Cookie／ticket 僅經 stdin 傳給 Python helper」：Python helper 已被上游移除，改由行程內呼叫，不再有子程序命令列暴露問題；此項由上述 TLS 驗證取代。
+- 內建 CPython 已移除，供應鏈上少了一整組 Python 執行環境與標準庫。OpenSSL DLL 與 VC++ 執行階段 DLL 仍為固化的二進位檔，未經 Authenticode 簽章，風險同前。
+
+### 新增功能的審查
+
+- **檢查更新**：只對 `api.github.com` 發出唯讀請求，來源已改為本分支（`den13501/gezi-quark-downloader`），不再指向上游簡體版。不會自動下載、覆蓋或重新啟動；「前往下載」透過已限制 scheme 的 `OpenUrl` 開啟瀏覽器。請求遵循「跟隨系統代理」設定（預設直連）。
+- **版本比較**：解析器只接受純數字版本與 `-zh-Hant.N` 後綴，其他後綴一律視為無法解析，避免誤報；修訂號納入比較，使繁中版修正版也能被通知。
+
+### 尚存風險與限制（新增）
+
+1. 本次未使用真實夸克帳號登入，也未實測大型檔案下載；上游宣稱的下載引擎修正僅經建置與啟動驗證。
+2. 憑證驗證依賴 Windows 根憑證庫；若使用者環境的根憑證庫被竄改，驗證也會受影響。
+3. 部分來自 `GeZi.Core` 的錯誤訊息仍為簡體字，屬於後續在地化盤點範圍，不影響安全性。
+
 ## 使用提醒
 
 - 僅從可信來源取得建置包，並核對隨附 SHA-256。

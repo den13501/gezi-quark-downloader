@@ -26,6 +26,7 @@ XAML_FILES = [
     UI_ROOT / "MiniWindow.xaml",
     UI_ROOT / "AboutWindow.xaml",
     UI_ROOT / "AppDialog.xaml",
+    UI_ROOT / "UpdatePromptWindow.xaml",
 ]
 
 CS_FILES = [
@@ -38,6 +39,8 @@ CS_FILES = [
     UI_ROOT / "ShareFileItem.cs",
     UI_ROOT / "TaskItem.cs",
     UI_ROOT / "TrayIcon.cs",
+    UI_ROOT / "UpdatePromptWindow.xaml.cs",
+    UI_ROOT / "UpdateService.cs",
 ]
 
 VISIBLE_ATTRIBUTES = (
@@ -517,7 +520,17 @@ def write_resources(resources: dict[str, str]) -> None:
 def referenced_resource_keys() -> set[str]:
     """Return localized string keys referenced by the migrated UI sources."""
     keys: set[str] = set()
-    for path in XAML_FILES + CS_FILES:
+    # 掃描整個 UI 資料夾，而不只是轉換清單內的檔案：像 SleepGuard.cs 這種
+    # 手寫 UiText.Get("...") 的檔案不需要轉換，但它引用的鍵不能被當成未使用而清掉。
+    scanned = {p.resolve() for p in XAML_FILES + CS_FILES}
+    for path in UI_ROOT.glob("*.xaml"):
+        scanned.add(path.resolve())
+    for path in UI_ROOT.glob("*.cs"):
+        scanned.add(path.resolve())
+    for path in UI_ROOT.joinpath("Resources").glob("*.xaml"):
+        if path.resolve() != RESOURCE_PATH.resolve():
+            scanned.add(path.resolve())
+    for path in sorted(scanned):
         text, _ = read_text(path)
         keys.update(re.findall(r'UiText\.Get\("([^"]+)"\)', text))
         keys.update(re.findall(

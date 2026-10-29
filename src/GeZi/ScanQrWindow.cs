@@ -1,16 +1,13 @@
-// GeZi —— 夸克网盘下载器 (Quark netdisk downloader)
+﻿// GeZi —— 夸克网盘下载器 (Quark netdisk downloader)
 // Copyright (C) 2026  Yi Yuan
-//
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
-//
 // This program is distributed in the hope that it will be useful,
 // but WITHOUT ANY WARRANTY; without even the implied warranty of
 // MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 // GNU General Public License for more details.
-//
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
@@ -31,12 +28,10 @@ namespace GeZi
 {
     /// <summary>
     /// 「识别二维码」对话框（2026-10-04 新增）。
-    ///
-    /// 【为什么需要】夸克分享有时只给一张二维码图片、不给文本链接（用户原话：
+    /// 夸克分享有时只给一张二维码图片、不给文本链接（用户原话：
     /// 「有些时候夸克的分享链接不是一点点形式而是二维码」）。原来只能手动
     /// 把图存下来、再找第三方工具扫，很断。这里做进软件里。
-    ///
-    /// 【三种取图方式】按"顺手程度"排：
+    /// 按"顺手程度"排：
     ///   1. Ctrl+V 直接粘贴剪贴板里的截图 ← 默认，最快（截图后不用存盘）
     ///   2. 「选择图片…」从磁盘挑
     ///   3. 直接把图片文件拖到窗口上
@@ -53,6 +48,7 @@ namespace GeZi
         // ⚠️ 这里的 Image 是 WPF 的 System.Windows.Controls.Image（下方 using 了别名 WpfImage），
         //    不能直接写 Image —— 会跟 System.Drawing.Image 撞名（CS0104）。
         private WpfImage _imgPreviewBox;
+        private StackPanel _emptyPanel;   // 空态（图标+提示），出图后隐藏
         private TextBlock _statusText;
         private Button _decodeBtn;
 
@@ -66,7 +62,10 @@ namespace GeZi
 
             Title = UiText.Get("String.Code.ScanQrWindow.7931357c9d");
             ResizeMode = ResizeMode.NoResize;
-            DialogChrome.StyleWindow(this, 520, 560);
+            // 520×560 → 440×440：
+            //   原来预览卡是 Star 行拉伸占满整个窗口（白框巨大），
+            //   现在预览卡固定 220 高、居中，窗口跟着收小。
+            DialogChrome.StyleWindow(this, 440, 440);
             DialogChrome.ApplyRoundedCorners(this);
         }
 
@@ -104,16 +103,29 @@ namespace GeZi
             Grid.SetRow(title, 0);
             root.Children.Add(title);
 
-            var hint = DialogChrome.Hint(
-                UiText.Get("String.Code.ScanQrWindow.3850b90cc8")
-                + UiText.Get("String.Code.ScanQrWindow.dd4aba0b2b")
-                + UiText.Get("String.Code.ScanQrWindow.6aa18f51dc")
-                + UiText.Get("String.Code.ScanQrWindow.f83293a368"),
-                0, 12);
-            Grid.SetRow(hint, 1);
-            root.Children.Add(hint);
+            // 原本这里有一段三行的操作说明文字
+            //（"把夸克分享二维码图片识别成链接。支持三种方式：…"），已**删除**。
+            // 理由：三种方式在界面上本就一目了然（拖放区有提示、下方有「选择图片…」按钮），
+            // 再堆三行文字是"加噪音"。Row 1 保留为空 Auto 行（高度 0）。
 
             // 预览区：一个虚线框感的卡片，里面放拖放提示或已选图片
+            // 空态时中间显示二维码图标（IconQr 是描边几何，只能 Stroke）：
+            var qrIcon = new System.Windows.Shapes.Path
+            {
+                Data = TryFindResource("IconQr") as System.Windows.Media.Geometry,
+                Stretch = System.Windows.Media.Stretch.Uniform,
+                Width = 44,
+                Height = 44,
+                StrokeThickness = 1.5,
+                StrokeStartLineCap = System.Windows.Media.PenLineCap.Round,
+                StrokeEndLineCap = System.Windows.Media.PenLineCap.Round,
+                HorizontalAlignment = HorizontalAlignment.Center,
+            };
+            {
+                var b = TryFindResource("TextTertiaryBrush") as System.Windows.Media.Brush;
+                if (b != null) qrIcon.Stroke = b;
+            }
+
             var dropHint = new TextBlock
             {
                 Text = UiText.Get("String.Code.ScanQrWindow.cf8f60ce24"),
@@ -122,11 +134,21 @@ namespace GeZi
                 FontSize = 12.5,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 12, 0, 0),
             };
             {
                 var b = TryFindResource("TextTertiaryBrush") as System.Windows.Media.Brush;
                 if (b != null) dropHint.Foreground = b;
             }
+
+            _emptyPanel = new StackPanel
+            {
+                Orientation = Orientation.Vertical,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            _emptyPanel.Children.Add(qrIcon);
+            _emptyPanel.Children.Add(dropHint);
 
             var preview = new WpfImage
             {
@@ -137,12 +159,14 @@ namespace GeZi
                 preview, System.Windows.Media.BitmapScalingMode.HighQuality);
 
             var previewHost = new Grid();
-            previewHost.Children.Add(dropHint);
+            previewHost.Children.Add(_emptyPanel);
             previewHost.Children.Add(preview);
             _imgPreviewBox = preview;
 
             var previewCard = DialogChrome.Card(previewHost);
-            previewCard.VerticalAlignment = VerticalAlignment.Stretch;
+            // 固定高度 + 居中，不再吃 Star 行撑满窗口（原来 560 高的窗口大半是这块白）
+            previewCard.Height = 220;
+            previewCard.VerticalAlignment = VerticalAlignment.Center;
             Grid.SetRow(previewCard, 2);
             root.Children.Add(previewCard);
 
@@ -317,10 +341,13 @@ namespace GeZi
                     bi.Freeze();
                 }
                 _imgPreviewBox.Source = bi;
+                // 图出来了 → 收起空态提示（图标+文字），只留图片
+                if (_emptyPanel != null) _emptyPanel.Visibility = Visibility.Collapsed;
             }
             catch
             {
-                // 预览失败不影响解码
+                // 预览失败不影响解码；图没出来 → 空态提示保持可见
+                if (_emptyPanel != null) _emptyPanel.Visibility = Visibility.Visible;
             }
         }
 
