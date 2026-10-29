@@ -121,6 +121,36 @@
 2. 憑證驗證依賴 Windows 根憑證庫；若使用者環境的根憑證庫被竄改，驗證也會受影響。
 3. 部分來自 `GeZi.Core` 的錯誤訊息仍為簡體字，屬於後續在地化盤點範圍，不影響安全性。
 
+## 防毒軟體偵測事件記錄（2026-10-29）
+
+v2.3.1-zh-Hant.1 發布當天，有使用者回報 Windows Defender 在下載時封鎖了發布包。以下僅記錄已觀察到的事實與已做的比對，**結論尚未確定**。
+
+### 觀察到的事實
+
+- **Microsoft Defender**：偵測名稱 `Trojan:Script/Wacatac.H!ml`，被標記對象為 `GeZi-v2.3.1-zh-Hant.1-win64.zip`，動作為「已移除」，時間為 2026-10-29 11:35（使用者本機時間）。名稱結尾 `!ml` 一般代表機器學習／雲端啟發式判定，而非已知惡意程式的特徵碼比對。
+- **VirusTotal**：發布包 ZIP（SHA-256 `cc841b5419e7578fa175406f6edf171e643964fd404c9fe75377de9ec317ec4d`）為 13／68 家標記，該雜湊於 2026-10-29 03:05 UTC 首次提交。標記名稱皆為泛用類型（如 `Gen:Variant.Yogi.93433`、`Win32:MalwareX-gen [Misc]`、`TR/W32.Agent`）。多家廠商共用同一引擎，實際獨立判定數少於 13。ZIP 內 10 個檔案逐一查詢，僅 `GeZi.exe`（SHA-256 `56c973dd202182bc03e3b4bc7092b73e27bf1af60b609e286cb72771f4e04eca`）被標記。
+- **沙箱行為報告**（VirusTotal 上的 CAPE Sandbox、Zenbox）：Detections 與 IDS Rules 皆為 NOT FOUND；Mitre 簽章最高為 Medium；Sigma 規則有 3 條 Medium：`Rundll32 Spawned Via Explorer.EXE`、`Unsigned DLL Loaded by Windows Utility`、`New Root or CA or AuthRoot Certificate to Store`。網路活動僅 1 筆 HTTP、1 筆 DNS、1 個 IP。
+- **完整性**：本機發布包 ZIP 的 SHA-256 與 GitHub Release 附件的 digest 一致；ZIP 內 10 個檔案與 VirusTotal Relations 列出的 10 個雜湊一一對應，沒有多出或缺少的檔案。ZIP 內不含任何腳本檔（`.ps1`、`.js`、`.vbs`、`.bat`），與偵測名稱的 `Script` 前綴不符。
+- **簽章**：`GeZi.exe`、`GeZi.Core.dll`、`zxing.dll` 與兩個 OpenSSL DLL 皆未經 Authenticode 簽章；`vcruntime140.dll`、`vcruntime140_1.dll` 為有效的 Microsoft 簽章。
+- **處理**：已於 2026-10-29 向 Microsoft 提交誤判申訴（類別：Incorrectly detected as malware），結果待定。
+
+### 原始碼比對（關鍵字搜尋，非完整審查）
+
+- 未發現處理序注入相關呼叫（`VirtualAllocEx`、`WriteProcessMemory`、`CreateRemoteThread`、`SetWindowsHookEx`）、`Assembly.Load`，也未發現修改 Defender 設定或排除清單的程式碼。
+- `app.manifest` 要求層級為 `asInvoker`，不要求系統管理員權限。
+- 原始碼中的登錄檔存取只有讀取：`PlayerLocator` 讀取 `LocalMachine` 以尋找 VLC，`ThemeManager` 讀取 `CurrentUser` 以判斷主題。未找到寫入登錄檔或註冊開機自動啟動的程式碼。
+- `ShellLaunch.OpenUrl` 先以 `ShellExecute` 開啟網址，**僅在失敗時**才以 `rundll32.exe url.dll,FileProtocolHandler` 作為備援。推測這與沙箱的 `Rundll32 Spawned Via Explorer.EXE` 規則有關，但尚未驗證。
+- `OpenSslTls.VerifyServerCertificate` 以 `X509Chain` 驗證憑證鏈，原始碼中沒有任何新增根憑證到系統憑證庫的呼叫。`New Root or CA or AuthRoot Certificate to Store` 的成因尚未查明。
+- `GeZi.exe` 的型別與成員名稱可讀，建置檔中也沒有混淆工具。
+
+### 已知限制與未解事項
+
+1. 本節的原始碼比對是關鍵字搜尋加局部閱讀，**不等同完整審查**，也不能保證不存在未被搜尋到的行為。
+2. 沙箱標籤 `calls-wmi`、`checks-network-adapters`、`detect-debug-environment`、`long-sleeps`、`obfuscated`，以及 Process Injection、Process Discovery 等項目，在原始碼中找不到對應的呼叫，成因尚未查明（可能與 .NET／WPF 執行環境或沙箱判定方式有關，目前沒有證據確認）。
+3. `Unsigned DLL Loaded by Windows Utility` 所指的 DLL 與載入程序尚未確認。
+4. Microsoft 及其他廠商的申訴結果尚未出爐，**不得將此事件記為「已確認誤報」**。
+5. 在取得簽章或累積下載信譽前，新發布且未簽章的執行檔仍可能再次被啟發式規則攔截。
+
 ## 使用提醒
 
 - 僅從可信來源取得建置包，並核對隨附 SHA-256。
