@@ -99,6 +99,21 @@ DOC_FILES = [
     "README.md",
 ]
 
+# ---------------------------------------------------------------------------
+# 🚨🚨 zip 内的顶层目录名（2026-11-15 用户拍板，**从今往后所有发布包都用这个结构**）。
+#
+# 用户原话：「写一下记忆你要记住从今以后的打包文件都要是这个结构」。
+#
+# 结构：解压出来是一个 **GeZi/** 文件夹，exe / dll / LICENSE 等全部在它里面。
+# 之前是「散文件直接铺在 zip 根目录」—— 用户解压时会满地散开、还容易和
+# 用户自己别的文件混在一起；带一层文件夹更干净、也更像正经软件包。
+#
+# ⚠️ 注意：**只有 zip 内部路径带前缀**，落到 out 目录的 SHA256SUMS.txt 里
+#    仍然是**裸文件名**（不带 GeZi/）。这样用户进到 GeZi/ 目录后可以直接
+#    `sha256sum -c SHA256SUMS.txt` 校验，与用户已经验收过的那份包保持一致。
+# ---------------------------------------------------------------------------
+TOP_LEVEL_DIR = "GeZi"
+
 
 def log(msg: str) -> None:
     print(msg, flush=True)
@@ -260,15 +275,19 @@ def main() -> int:
         return 0
 
     # 3) zip（先写临时文件再改名，避免中断留下半个包）
+    #    🚨 2026-11-15：所有文件都放进顶层目录 GeZi/（用户拍板的包结构）。
     zip_path = os.path.join(out_dir, package_name + ".zip")
     tmp_zip = zip_path + ".tmp"
+    prefix = TOP_LEVEL_DIR + "/"
     with zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_DEFLATED) as z:
+        # 先写一条显式的目录条目，让包内结构与用户验收过的那份完全一致
+        z.writestr(prefix, b"")
         for name in ordered:
-            z.write(stage_files[name], arcname=name)
+            z.write(stage_files[name], arcname=prefix + name)
         for extra in ("SHA256SUMS.txt", "sbom.json"):
             full = os.path.join(out_dir, extra)
             if os.path.isfile(full):
-                z.write(full, arcname=extra)
+                z.write(full, arcname=prefix + extra)
     shutil.move(tmp_zip, zip_path)
     log("写出 " + zip_path)
 
