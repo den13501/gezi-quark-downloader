@@ -98,7 +98,12 @@ def main() -> int:
     ap.add_argument("--check", action="store_true")
     args = ap.parse_args()
 
-    dirty = run("status", "--porcelain")
+    # 本文件自己每轮都会被重新生成，算进"未提交"会让状态永远显示脏
+    dirty_lines = [
+        line for line in run("status", "--porcelain").splitlines()
+        if "docs/handoff/STATE.md" not in line
+    ]
+    dirty = "\n".join(dirty_lines)
     if args.check and dirty:
         print("工作区不干净，先提交或备份再继续：")
         print(dirty)
@@ -128,6 +133,7 @@ def main() -> int:
         "",
         f"> 生成时间：{now}　|　仓库：`{os.path.basename(run('rev-parse', '--show-toplevel')) or os.path.basename(REPO_ROOT)}`",
         "> 手写内容只放在 `ROUNDS.md`（每轮追加 15 行）与 `REDLINES.md`（红线）；本文件只放机器能判定的事实。",
+        "> ⚠️ 本文件描述的是**生成时刻**的状态，可能比 HEAD 落后一个提交（它自己在提交里）。以 `git log -1` 为准。",
         "",
         "## 版本与提交",
         "",

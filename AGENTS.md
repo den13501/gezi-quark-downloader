@@ -42,7 +42,7 @@ Set-Location 'C:\Users\dove\Desktop\测试\review\repo'
 dotnet build ./GeZi.slnx -c Release -t:Rebuild -nodeReuse:false -m:1 `
   -p:UseSharedCompilation=false -p:TreatWarningsAsErrors=true
 
-# 2. 自检（零依赖控制台断言，607 个 Check，末行必须是 SELFTEST_OK）
+# 2. 自检（零依赖控制台断言，606 个 Check，末行必须是 SELFTEST_OK）
 .\tests\GeZi.SelfTest\bin\Release\net48\GeZi.SelfTest.exe
 
 # 3. 部署（白名单 + 拉黑用户 config/state + Cookie 自检；绝不整目录覆盖）
