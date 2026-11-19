@@ -1,0 +1,81 @@
+# 红线 —— 违反就会出事故或返工
+
+> 只收「按字面执行否则会坏事」的条目，不收风格建议。
+> 每条给出位置、为什么、以及哪天定的。新加条目请补日期；条目被推翻请标 ~~删除线~~ 并写明被哪条取代，**不要静默删掉**。
+> 最后更新：2026-11-19（接手整理，来源：30,000 行开发记忆 + 当前源码核对）
+
+---
+
+## 一、交付与部署
+
+**1. 绝不整目录覆盖部署。**
+只能用 `python C:/Users/dove/GeZiTest/deploy.py Release`（白名单复制 + 拉黑 `GeZi.config.xml` / `GeZi.state.json` + 复制后断言 Cookie 非空）。
+`cp -rf bin/Release/net48/. <测试目录>/GeZiRelease/` 会用一个空默认 config 覆盖用户配置，把 DPAPI Cookie 清空 —— 用户被登出，且**不可恢复**。**真发生过。**
+位置：`C:\Users\dove\GeZiTest\deploy.py`（不在仓库内，见 `STATE.md`）。
+
+**2. `deploy.py` 从 `repo\src\GeZi\bin` 取产物。**
+在外副本（`buildcheck\` 之类）编译**不会回写**到这个目录 → 部署出去的是上一次的旧 exe，界面看起来"改了没生效"。
+判断方法：`md5sum GeZiRelease/GeZi-download.exe repo/src/GeZi/bin/Release/net48/GeZi-download.exe` 必须一致。
+
+**3. 编译必须走 pwsh / powershell.exe，不能在 bash 里 `dotnet build`。**
+bash（MSYS）下恒定 `MSB3883: 意外的异常` + `拒绝访问`，根因是 `.tmpbuild\tmp` 上的 DENY ACE 让 Roslyn 起不来 `csc`。增量"所有项目都是最新的"时会伪装成功，极易误判成代码问题。
+
+**4. 发布包结构：zip 内必须带顶层 `GeZi/` 目录**（用户 2026-11-15 拍板"永久生效"）。
+落地在 `tools/package_release.py` 的 `TOP_LEVEL_DIR` + 显式 `writestr("GeZi/", b"")`（`zipfile` 默认不写目录条目，只改 arcname 会少一条）。
+
+**5. 目录里只允许白名单文件。** 每加一个 `Private=true` 的本地 `Reference`，必须同步 `tools/package_release.py` 的 `REQUIRED_BINARIES` / `OPTIONAL_BINARIES`，否则别人的机器启动即 `FileNotFoundException`（`zxing.dll` 漏过）。
+
+## 二、环境
+
+**6. 工作区内不要跑 exe。** 项目目录带 `Low Mandatory Level:(OI)(CI)(NW)` 标签，区内的 exe 是低完整性进程：`ShellExecute(目录)`→5、`Process.Start`→拒绝访问、explorer 子进程→`0xC0000142`。验证一律复制到工作区外的 `GeZiTest\GeZiRelease\`。自查：`whoami /groups | findstr /i Mandatory`（Medium 正常、Low 降权）。
+
+**7. 本机 .NET Framework 的 TLS 不可用**（沙盒无 SChannel 凭据）。协议/API 验证一律用 Python，不要用 .NET 探针下"接口不可用"的结论。
+
+**8. `%TEMP%` 在沙盒内不可写**，自检与探针的临时目录用 `AppDomain.CurrentDomain.BaseDirectory` 或工作区内路径。
+
+## 三、数据与配置
+
+**9. `Settings` 用 `XmlSerializer`，字段与枚举成员只能"架空"、不能物理删除。**
+老配置里存的是枚举**名字**（如 `<StorageMode>SharedFile</StorageMode>`），删掉枚举成员会让反序列化抛异常 → 用户的设置与全部登录凭证一起归零。做法：保留成员、移除入口、代码恒定走新路径。
+
+**10. 用户数据只有两个文件**：`GeZi.config.xml`（登录态 + 设置）与 `GeZi.state.json`（历史 + 未完成任务）。任何测试脚本必须先备份、测完还原。
+
+**11. 转存副本只能在任务终态删除**（`CleanupStoredAsync`）。取链后立刻删源会造成 503 洪泛，16 连接只剩 1 MB/s。
+
+## 四、下载引擎
+
+**12. 分片合并按区间覆盖定位：`S <= target && target <= E`。**
+严格 `S == target` 是 2026-10-13 引入的回归：边下边合时 target 落在分片中间 → 找不到片 → 合并线程静默退出，进度停在 96~98%、目标文件只有几十 KB。
+
+**13. 进度、长度、完成与否都不能用内存计数冒充磁盘事实。** 完成判据是实际字节 + 校验；长度相等不代表内容正确（顺序写下网络收满 ≠ 已落盘）。
+
+**14. 失败永不判死**（用户红线）：任何失败都要有后续路径（重试 / 续传 / 重开软件）。`ChunkStalledException` 之类不得升级成 Fatal。
+
+**15. 五层解耦：`GeZi.DownloadEngine` 与 `GeZi.Providers` 零引用。** 代理开关之类需要引擎内自带静态配置、由上层写入，不许反向 using。
+
+## 五、网盘协议
+
+**16. `pan.quark.cn` 只能走固化的 OpenSSL 3.5.7 桥**（`src/GeZi.Core/lib/OpenSSL/*.dll`，P/Invoke 在 `Support/OpenSslTls.cs`）。SChannel / OpenSSL 3.0.x / BouncyCastle 全被 WAF 按 ClientHello 的 supported_groups 大小 RST。别再穷举 TLS 方案。
+
+**17. 账号与分享是两件事**：`_activeKind`（当前登录账号）≠ `_panKind`（当前分享）。UC 走 `PanKind==2||3`（`UsesProvider`），**不能写成"不是夸克"** —— 写成后者会让 UC 用错客户端取链，CDN 直接 403。
+
+**18. 免转存只对夸克 / UC 成立**（用户原话：linkswift 只有夸克和 uc 可以免转存）。阿里 / 迅雷内部就是转存→取链→删副本。
+
+**19. 夸克 `share_fid_token` 必须与列目录时的 `stoken` 整组传递**，换一个 stoken 配旧 token → HTTP 403 / code 41020。
+
+## 六、界面
+
+**20. 布局三件套**：占剩余空间的行必须 `Height="*"`（`Auto` 行里放 `*` 子行会测量不收敛、CPU 飙满）；写了 `Grid.Row="N"` 就必须有 N+1 个 `RowDefinition`；`StackPanel` 不会填满父容器（要 `Stretch`）。
+
+**21. `AppTextBox` 模板里 Padding 只交给 `PART_ContentHost` 的 TextBoxView。** 模板再绑一次 `Margin="{TemplateBinding Padding}"` 会让 Padding 算两遍，文字被裁。
+
+**22. 绝不用 `DeferRefresh()` 包数据源增删**（只适合改 Filter/Sort/Group），也不要给 `ObservableCollection` 加"一次通知带多个 NewItems"的 AddRange —— `ListCollectionView` 会抛 `NotSupportedException`，且元素已进集合，兜底重插会变重复行。
+
+## 七、协作规矩（用户的，违反会被中止会话）
+
+**23. 全程中文、用人话汇报。**
+**24. 改任何源码前先问用户**，哪怕一行注释或临时测试钩子。
+**25. 区分「实测通过」与「未实测」**，没跑过的不能说成通过；每轮汇报必须有"未验证"段。
+**26. 某个操作很绕/做起来很难时立刻停下来交给用户手动做**，不要自己空耗（信号：模拟点击点不中、只能靠坐标猜、交互链超过 3~4 步、反复抓拍失败）。
+**27. 不擅自推送 GitHub**；只有用户明确说推才碰远端。改代码前先做本地 git 备份（tag + `git bundle`）。
+**28. 源码 / 提交说明 / 发布说明 / Release body 一律不出现「AI」字眼。**

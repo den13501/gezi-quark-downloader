@@ -22,7 +22,8 @@ docs/*
 !docs/RELEASE-CHECKLIST.md
 !docs/OPTIMIZATION-STATUS.md
 !docs/MULTI-PAN.md
-AGENTS.md
+# 交接手携包：下一个接手的人/AI 只靠这几份文件，必须随仓库走
+!docs/handoff/
 
 # ---------- 根目录临时脚本（实际源码在 src/ 下，不受影响） ----------
 /*.py
