@@ -5,6 +5,29 @@
 
 ---
 
+## 2026-11-19 · 内存治理第二步 + 顺序写重新启用（已构建并部署）
+
+**改了什么**
+- `DownloadSizing.MemoryBufferBytes`：从「每任务 512 MB（机械）/ 256 MB（固态）」改成**全局 128 MB 按任务切分**，机械单任务上限 64 MB、固态 32 MB、下限 16 MB。默认 3 任务时机械盘从 1.5 GB 上限降到 ~43 MB/任务。
+- `ConcurrentPacketBuffer` 背压改用**真实排队字节**（原来用 `本包大小 × 队列个数`，包大小不等时虚高十几倍），并暴露 `QueuedBytes`。
+- **顺序写重新启用**：`NormalizeStorageMode` 改三态（0 顺序 / 1 共写 / 2 自动），先前把 0 一律归一成 1 的一刀切作废；`DownloadScheduler.ResolveStorageMode` 在未显式指定时**按介质自动选**（机械盘→顺序写，固态→共写）；`MainWindow.Misc.cs` 原来硬编码 `FusionStorageMode = Shared`（比归一化更狠，直接让顺序写不可能生效）改为按设置三态走。
+- 顺序写**不参与边下边看**（用户明确要求）：`DownloadService` 跳过 moov 优先；`TaskItem.CanPlay` 在顺序写且未完成时返回 false。
+- 用户配置 `GeZiRelease\GeZi.config.xml` 的 `<StorageMode>` 由 1 改为 **2（自动）**，原文件备份在 `GeZiTestackups\GeZi.config.20261119.xml`。
+
+**验证到哪**
+- `buildcheck` 副本：0 警告 0 错误；`GeZi.SelfTest.exe` → **SELFTEST_OK**，653 条 PASS，新增 13 条 `sizing.*` 断言（三态归一、按介质选路、预算切分与下限）。
+- 原地构建 → `deploy.py Release` → `GeZiRelease`：31 文件、跳过 config/state、Cookie 自检通过；exe 哈希 bin 与部署区一致（`3ab76b3c…`）；`GeZi.state.json` 未被动。
+
+**什么没验证**
+- **机械盘顺序写路径本机无法实测**（本机只有一块 SSD），只能证明「选路正确 + 编译自检通过」。
+- 内存实际下降幅度未测（需要用户跑一次下载并导诊断包对比）。
+- 固态上边下边看是否仍正常，未做 UI 真机验证。
+- 本轮**未做**读缓冲复用与合并段池化：共写模式下 `ConcurrentStream` 的 Packet **直接引用** worker 的读缓冲，worker 复用会写出错位数据；正确做法是写完后归还池，属于独立一步。
+
+**下一步**
+- 缓冲池化（Packet 写完归还）+ 顺序写路径的读缓冲复用。
+- 拿一份真实诊断包校准预算数字（128 MB 是否够）。
+
 ## 2026-11-19 · 内存治理第一步：诊断包加内存分项（只读，不改行为）
 
 **改了什么**

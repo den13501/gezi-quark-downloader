@@ -334,8 +334,12 @@ public class DownloadService : AbstractDownloadService
             //     5.5 MB 的 moov 要 113 秒，期间一个分片都没开始、文件长度 0、日志空，
             //     用户看到的就是「点了下载一直没反应」。
             // 现在：主下载开始前、连接池空闲时，16 路并行把 5.5 MB 拉满带宽 ≈ 2 秒。
-            if (resume == null)
+            if (resume == null && Options.StorageMode != StorageMode.Sequential)
             {
+                // 2026-11-19：顺序写不参与边下边看。
+                // moov 优先是把文件尾的索引块提前抓下来写到正确偏移，本质是乱序写；
+                // 在机械盘上这等于给顺序写塞进一次远距离寻道，而且用户已明确
+                // 「顺序写不需要边下边看」。所以顺序写任务直接跳过这一段。
                 SchedulePhase("正在准备边下边看…");
                 await TryFetchMoovFirstAsync(_globalCancellationTokenSource.Token).ConfigureAwait(false);
                 CancelScheduledPhase();

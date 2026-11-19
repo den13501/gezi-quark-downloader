@@ -21,6 +21,18 @@ internal class ConcurrentPacketBuffer<T> : IReadOnlyCollection<T>, IDisposable w
 {
     private volatile bool _disposed = false;
     private long _bufferSize = long.MaxValue;
+
+    /// <summary>
+    /// 队列里当前排队的字节数（2026-11-19 新增）。
+    ///
+    /// <para>
+    /// 原来的背压判据是 <c>packetSize * Count</c> —— 用「刚入队这一包的大小 × 队列元素个数」，
+    /// 包大小不等时算出来的数没有意义（前一批 4 KB、这一批 64 KB 就会虚高 16 倍），
+    /// 结果是该背压时不背压、不该背压时突然卡住。这里改成真实的字节累加，
+    /// 同时给诊断提供「写队列到底堆了多少」这个关键数字。
+    /// </para>
+    /// </summary>
+    private long _queuedBytes;
     protected readonly ILogger _logger;
     protected readonly SemaphoreSlim _queueConsumeLocker = new SemaphoreSlim(0);
     protected readonly PauseTokenSource _addingBlocker = new PauseTokenSource();
@@ -58,6 +70,9 @@ internal class ConcurrentPacketBuffer<T> : IReadOnlyCollection<T>, IDisposable w
     }
 
     public int Count => _queue.Count;
+
+    /// <summary>当前排队字节数（只读快照，O(1)）。</summary>
+    public long QueuedBytes => Interlocked.Read(ref _queuedBytes);
     public bool IsAddingCompleted => _addingBlocker.IsPaused;
     public bool IsEmpty => _queue.Count == 0;
 
@@ -73,8 +88,9 @@ internal class ConcurrentPacketBuffer<T> : IReadOnlyCollection<T>, IDisposable w
             await _addingBlocker.WaitWhilePausedAsync().ConfigureAwait(false);
             _flushBlocker.Pause();
             _queue.Enqueue(item);
+            Interlocked.Add(ref _queuedBytes, item.Length);
             _queueConsumeLocker.Release();
-            StopAddingIfLimitationExceeded(item.Length);
+            StopAddingIfLimitationExceeded();
             return true;
         }
         catch (OperationCanceledException)
@@ -96,6 +112,7 @@ internal class ConcurrentPacketBuffer<T> : IReadOnlyCollection<T>, IDisposable w
             await _queueConsumeLocker.WaitAsync(cancellation).ConfigureAwait(false);
             if (_queue.TryDequeue(out var item) && item != null)
             {
+                Interlocked.Add(ref _queuedBytes, -item.Length);
                 await callbackTask(item).ConfigureAwait(false);
             }
         }
@@ -173,6 +190,7 @@ internal class ConcurrentPacketBuffer<T> : IReadOnlyCollection<T>, IDisposable w
             return false;
 
         output.Add(first);
+        Interlocked.Add(ref _queuedBytes, -first.Length);
         long bytes = first.Length;
 
         while (output.Count < maxCount && bytes < maxBytes)
@@ -180,6 +198,7 @@ internal class ConcurrentPacketBuffer<T> : IReadOnlyCollection<T>, IDisposable w
             if (!_queue.TryDequeue(out var item) || item == null)
                 break;
             output.Add(item);
+            Interlocked.Add(ref _queuedBytes, -item.Length);
             bytes += item.Length;
         }
 
@@ -199,13 +218,13 @@ internal class ConcurrentPacketBuffer<T> : IReadOnlyCollection<T>, IDisposable w
         }
     }
 
-    private void StopAddingIfLimitationExceeded(long packetSize)
+    private void StopAddingIfLimitationExceeded()
     {
-        if (BufferSize < packetSize * Count)
-        {
-            _logger?.LogDebug($"写缓冲已达 {packetSize * Count} 字节，暂停入队等待内存释放");
-            StopAdding();
-        }
+        long queued = Interlocked.Read(ref _queuedBytes);
+        if (queued <= BufferSize) return;
+
+        _logger?.LogDebug($"写缓冲已达 {queued} 字节（上限 {BufferSize}），暂停入队等待写盘腾出空间");
+        StopAdding();
     }
 
     private void ResumeAddingIfEmpty()

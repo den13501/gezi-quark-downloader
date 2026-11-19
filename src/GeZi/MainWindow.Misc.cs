@@ -585,7 +585,21 @@ namespace GeZi
             //   （hdd 时 512/64MB 写合并批次 + HddMaxConcurrency 降并发）。
             //   ⇒ 落盘方式恒定共写；枚举与 SequentialFileStorage 实现保留作兼容兜底，不删除
             //   （老 GeZi.config.xml 存过 0/Sequential，删了会让反序列化炸掉、登录态全丢）。
-            _scheduler.FusionStorageMode = GeZi.DownloadEngine.Storage.StorageMode.Shared;
+            // 2026-11-19：这一行原来是硬编码 Shared —— 它比「归一化」更狠，
+            // 不管设置里写什么，调度器永远被告知走共写，于是顺序写根本不可能生效。
+            // 现在按设置的三态走：
+            //   · 2（自动，推荐）：不设置 → 引擎按介质选，机械盘顺序写、固态共写；
+            //   · 0 / 1：用户显式指定，照办。
+            int storageSetting = _settings.StorageMode;
+            if (storageSetting == 2)
+            {
+                _scheduler.FusionStorageMode = null;   // null = 由 DownloadScheduler 按介质自动判定
+            }
+            else
+            {
+                _scheduler.FusionStorageMode =
+                    (GeZi.DownloadEngine.Storage.StorageMode)storageSetting;
+            }
             // 0 = 用 SequentialFileStorage 的默认窗口（32 MB）。
             _scheduler.FusionSequentialWindowBytes = 0;
             // 机械盘连接上限：用户可以自己调（设置页「机械盘连接上限」）。

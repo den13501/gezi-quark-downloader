@@ -214,6 +214,14 @@ namespace GeZi
             get
             {
                 if (Job == null) return false;
+
+                // 2026-11-19：顺序写（机械盘）只有下完才能播。
+                // 「未下完就能播」必须靠 moov 优先 + 按播放位置抢占分片，而这两件事
+                // 都会把顺序写变成乱序写 —— 在机械盘上等于把顺序写的好处赔光。
+                // 所以顺序写任务在完成前不暴露播放入口，避免出现「点了播不动」的新 bug。
+                if (Job.ResolvedStorageMode == 0 && State != JobState.Completed)
+                    return false;
+
                 return true;
             }
         }

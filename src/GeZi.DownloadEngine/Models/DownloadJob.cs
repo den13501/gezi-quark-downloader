@@ -28,6 +28,14 @@ namespace GeZi.DownloadEngine
         public string Name { get; set; } = "";
         public string Url { get; set; } = "";
         public string Dest { get; set; } = "";
+
+        /// <summary>
+        /// 本次任务实际采用的落盘方式：0 = 顺序写，1 = 共写，-1 = 还没决定。
+        /// <para>由 <c>DownloadScheduler.ResolveStorageMode</c> 在开跑前写入。
+        /// UI 用它决定「下载中能不能播放」：顺序写在机械盘上不做 moov 优先与播放抢占，
+        /// 所以完成前不暴露播放入口。</para>
+        /// </summary>
+        public int ResolvedStorageMode { get; set; } = -1;
         public string Cookie { get; set; } = "";
 
         /// <summary>

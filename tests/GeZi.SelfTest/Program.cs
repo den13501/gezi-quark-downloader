@@ -113,6 +113,7 @@ namespace GeZi.SelfTest
                 Run("mp4_moov_probe", TestMp4MoovProbe);
                 Run("write_merge", TestWriteMerge);
         Run("disk_media", TestDiskMedia);
+        Run("storage_policy", TestStoragePolicy);
         Run("chunk_queue", TestChunkQueue);
         Run("resume_gaps", TestResumeGaps);
         Run("resume_source_key", TestResumeSourceKey);
@@ -2295,16 +2296,18 @@ namespace GeZi.SelfTest
                 "UC(1) / 阿里(2) / 迅雷(3) / 未知值必须保持信任，否则会漏掉真正的损坏");
 
             // ⑨ 内存写缓冲必须有限：以前是 0（=不限）⇒ 写盘跟不上时队列无限增长。
+            // 2026-11-19：从「每任务固定 512 / 256 MB」改成「全局 128 MB 按任务切分」。
+            // 这里断言的是区间：不超上限（省内存），不低于下限（否则频繁背压、吞吐塌）。
+            long hddBuf = GeZi.Core.Support.DownloadSizing.MemoryBufferBytes(true);
             Check("membuffer.hdd_bounded",
-                GeZi.Core.Support.DownloadSizing.MemoryBufferBytes(true) == 512L * 1024 * 1024,
-                "机械盘内存缓冲上限必须是 512MB，实="
-                + GeZi.Core.Support.DownloadSizing.MemoryBufferBytes(true));
+                hddBuf >= 16L * 1024 * 1024 && hddBuf <= 64L * 1024 * 1024,
+                "机械盘单任务写缓冲必须落在 16~64MB，实=" + hddBuf);
 
             // ⑩ 固态盘上限 256MB；且两者都必须远小于「不限」（long.MaxValue）。
             long ssdBuf = GeZi.Core.Support.DownloadSizing.MemoryBufferBytes(false);
             Check("membuffer.ssd_bounded",
-                ssdBuf == 256L * 1024 * 1024 && ssdBuf < long.MaxValue / 2,
-                "固态盘内存缓冲上限必须是 256MB 且有限，实=" + ssdBuf);
+                ssdBuf >= 16L * 1024 * 1024 && ssdBuf <= 32L * 1024 * 1024,
+                "固态盘单任务写缓冲必须落在 16~32MB，实=" + ssdBuf);
 
             // ⑪ 机械盘缓冲必须 ≥ 固态盘（写得更慢，需要更多空间吸收突发）。
             Check("membuffer.hdd_ge_ssd",
@@ -2439,17 +2442,27 @@ namespace GeZi.SelfTest
         }
 
         /// <summary>
-        /// 2026-11-07：用户明确「不要顺序写了」—— 钉死落盘方式恒为共写。
-        /// 保留枚举成员与实现是为了兼容老配置，但选择权必须收敛。
+        /// 落盘方式的归一化契约。
+        /// <para>2026-11-07 曾经钉死「恒为共写」；2026-11-19 用户要求把顺序写加回来给机械盘用，
+        /// 于是改成三态：0 = 顺序写、1 = 共写、2 = 自动（机械盘→顺序、固态→共写）。
+        /// 枚举成员仍然全部保留 —— 老配置反序列化依赖它们。</para>
         /// </summary>
         private static void TestStorageModeSharedOnly()
         {
             // AppSettings 在 WPF 主程序里，自检程序不引用它；归一逻辑已抽到 Core 纯函数，直接测。
-            foreach (var raw in new[] { "0", "-1", "Sequential", "SequentialFile", "Ordered", "Auto", "Default", "SharedFile", "garbage", "" })
+            // 2026-11-19：需求变了 —— 顺序写重新启用（机械盘），所以归一化不再一刀切到共写。
+            // 新的三态契约：0 = 顺序写、1 = 共写、2 = 自动（按介质选）。
+            var expect = new Dictionary<string, int>
             {
-                int n = GeZi.Core.Support.DownloadSizing.NormalizeStorageMode(raw);
-                Check("storage.normalize_" + (raw == "" ? "empty" : raw), n == 1,
-                    "旧值 " + raw + " 必须归一到共写，实=" + n);
+                { "0", 0 }, { "-1", 0 }, { "Sequential", 0 }, { "SequentialFile", 0 }, { "Ordered", 0 },
+                { "1", 1 }, { "SharedFile", 1 },
+                { "Auto", 2 }, { "Default", 2 }, { "garbage", 2 }, { "", 2 },
+            };
+            foreach (var kv in expect)
+            {
+                int n = GeZi.Core.Support.DownloadSizing.NormalizeStorageMode(kv.Key);
+                Check("storage.normalize_" + (kv.Key == "" ? "empty" : kv.Key), n == kv.Value,
+                    "旧值 " + kv.Key + " 必须归一为 " + kv.Value + "，实=" + n);
             }
             Check("storage.positive_kept",
                 GeZi.Core.Support.DownloadSizing.NormalizeStorageMode("1") == 1,
@@ -3711,6 +3724,59 @@ namespace GeZi.SelfTest
         /// 本机是 NVMe 固态，所以能直接断言「探测到 SSD」；
         /// 机械盘分支只能靠逻辑保证（没有机械盘可测，这点必须写清楚，不许说成已验证）。
         /// </summary>
+        /// <summary>
+        /// 落盘策略与内存预算（2026-11-19 新增）。
+        /// <para>
+        /// 这是内存治理的另一半：顺序写给机械盘用（没有内存写队列，磁头不跳），
+        /// 共写给固态（可边下边看）。这里把「设置值 → 最终落盘方式」和
+        /// 「写入队列预算怎么切」两件纯逻辑钉死，避免以后又被打回原样。
+        /// </para>
+        /// </summary>
+        private static void TestStoragePolicy()
+        {
+            Check("sizing.mode_zero_is_sequential",
+                GeZi.Core.Support.DownloadSizing.NormalizeStorageMode("0") == 0);
+            Check("sizing.mode_seq_name",
+                GeZi.Core.Support.DownloadSizing.NormalizeStorageMode("Sequential") == 0);
+            Check("sizing.mode_one_is_shared",
+                GeZi.Core.Support.DownloadSizing.NormalizeStorageMode("1") == 1);
+            Check("sizing.mode_shared_name",
+                GeZi.Core.Support.DownloadSizing.NormalizeStorageMode("SharedFile") == 1);
+            Check("sizing.mode_empty_is_auto",
+                GeZi.Core.Support.DownloadSizing.NormalizeStorageMode("") == 2);
+            Check("sizing.mode_unknown_is_auto",
+                GeZi.Core.Support.DownloadSizing.NormalizeStorageMode("whatever") == 2);
+
+            Check("sizing.auto_hdd_sequential",
+                GeZi.Core.Support.DownloadSizing.ResolveStorageMode(2, true) == 0);
+            Check("sizing.auto_ssd_shared",
+                GeZi.Core.Support.DownloadSizing.ResolveStorageMode(2, false) == 1);
+            Check("sizing.force_sequential_on_ssd",
+                GeZi.Core.Support.DownloadSizing.ResolveStorageMode(0, false) == 0);
+            Check("sizing.force_shared_on_hdd",
+                GeZi.Core.Support.DownloadSizing.ResolveStorageMode(1, true) == 1);
+
+            int oldPlanned = GeZi.Core.Support.DownloadSizing.PlannedTasks;
+            try
+            {
+                GeZi.Core.Support.DownloadSizing.PlannedTasks = 1;
+                long one = GeZi.Core.Support.DownloadSizing.MemoryBufferBytes(true);
+                Check("sizing.budget_single_hdd_capped", one == 64L * 1024 * 1024,
+                    "单任务机械盘 =" + one);
+
+                GeZi.Core.Support.DownloadSizing.PlannedTasks = 6;
+                long six = GeZi.Core.Support.DownloadSizing.MemoryBufferBytes(true);
+                Check("sizing.budget_six_tasks_fit",
+                    six * 6 <= GeZi.Core.Support.DownloadSizing.TotalMemoryBudgetBytes,
+                    "6 任务合计 =" + (six * 6));
+                Check("sizing.budget_floor", six >= 16L * 1024 * 1024, "单任务 =" + six);
+            }
+            finally
+            {
+                GeZi.Core.Support.DownloadSizing.PlannedTasks = oldPlanned;
+            }
+        }
+
         private static void TestDiskMedia()
         {
             // 1) 盘符探测：本机 C: 是 NVMe 固态，正常应返回 Ssd。

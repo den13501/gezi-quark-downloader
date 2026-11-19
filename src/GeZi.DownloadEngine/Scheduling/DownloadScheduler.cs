@@ -309,16 +309,35 @@ namespace GeZi.DownloadEngine
         /// </summary>
         private StorageMode ResolveStorageMode(DownloadJob job)
         {
-            if (FusionStorageMode.HasValue) return FusionStorageMode.Value;
-
             DiskMediaKind kind = DiskMedia.DetectForPath(job.Dest);
+            bool isHdd = kind == DiskMediaKind.Hdd;
+
+            StorageMode mode;
+            if (FusionStorageMode.HasValue)
+            {
+                mode = FusionStorageMode.Value;
+            }
+            else
+            {
+                // 2026-11-19：没显式指定时按介质自动选。
+                // 机械盘走顺序写（按偏移递增刷盘，磁头几乎不跳，且没有内存写队列）；
+                // 固态走共写（无寻道代价，还能边下边看）。
+                mode = isHdd ? StorageMode.Sequential : StorageMode.Shared;
+            }
+
+            // 给 UI 用：顺序写的任务在完成前不提供播放入口（见 TaskItem.CanPlay）。
+            job.ResolvedStorageMode = (int)mode;
+
             char drive;
             if (DiskMedia.TryConsumeFirstProbeForPath(job.Dest, out drive))
             {
                 Log?.Invoke("[落盘] " + drive + ": 判定为 " + DiskMedia.Describe(kind)
-                    + "，统一走 共写（预分配 + 16 MB 写合并，无合并阶段）");
+                    + "，本次走 " + (mode == StorageMode.Sequential
+                        ? "顺序写（机械盘友好，不参与边下边看）"
+                        : "共写（预分配 + 写合并，可边下边看）")
+                    + (FusionStorageMode.HasValue ? "（用户指定）" : "（按介质自动选择）"));
             }
-            return StorageMode.Shared;
+            return mode;
         }
 
         /// <summary>
