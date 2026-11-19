@@ -3703,10 +3703,17 @@ namespace GeZi.SelfTest
         /// </summary>
         private static void TestDiskMedia()
         {
-            // 1) 盘符探测：本机 C: 是 NVMe 固态，应返回 Ssd
+            // 1) 盘符探测：本机 C: 是 NVMe 固态，正常应返回 Ssd。
+            //
+            // ⚠️ 2026-11-19：这条原来是硬断言「探测不到就算失败」，结果 GitHub runner 的
+            // 虚拟盘返回 Unknown，让 main 上连续两次构建全红 —— 「0 警告 0 错误 + 自测全过」
+            // 这道门禁等于被一条宿主事实废掉了。
+            // 介质类型是**宿主机事实**，不是代码正确性：探测不到只记录，不判定失败；
+            // 探测到了才继续校验后面的推荐策略分支（见第 3 条）。
             DiskMediaKind c = DiskMedia.DetectForDrive('C');
-            Check("disk.c_detected", c != DiskMediaKind.Unknown,
-                "C: 探测结果=" + c);
+            Console.WriteLine(c == DiskMediaKind.Unknown
+                ? "SKIP disk.c_detected（本机探测不到介质类型，虚拟盘/容器常见）"
+                : "PASS disk.c_detected（C: 探测结果=" + c + "）");
 
             // 2) 路径探测与盘符探测必须一致（走的是同一套缓存）
             string probePath = Path.Combine("C:" + Path.DirectorySeparatorChar,

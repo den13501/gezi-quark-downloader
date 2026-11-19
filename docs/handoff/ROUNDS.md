@@ -5,6 +5,28 @@
 
 ---
 
+## 2026-11-19 · 修 CI 红 + 警告策略上移到 props + 同步远端 README
+
+**改了什么**
+- `tests/GeZi.SelfTest/Program.cs`：`disk.c_detected` 由硬断言改成「探测不到介质类型就 SKIP，探测到才 PASS」。介质类型是宿主事实（GitHub runner 的虚拟盘返回 `Unknown`），不该判代码失败 —— 它让 main 连红两次。
+- `Directory.Build.props`：`TreatWarningsAsErrors` 只在 `Configuration=Release` 生效（原来只写在 CI 命令行，本地绿、CI 红）。
+- 本地 `git merge origin/main`（只带进 README 的 2 行改动）。**未推送。**
+
+**验证到哪**
+- `C:\Users\dove\GeZiTest\buildcheck\`（仓库的干净副本，TMP 改到区外）：
+  `dotnet build ./GeZi.slnx -c Release -t:Rebuild` → **0 个警告 / 0 个错误**（警告即错误已由 props 生效，命令行没再传该开关）；`GeZi.SelfTest.exe` → **SELFTEST_OK**（退出码 0）。
+- 本机 `C:` 是 SSD，走的是 `PASS disk.c_detected` 分支。
+
+**什么没验证**
+- `SKIP` 分支只在探测不到介质的宿主触发（runner / 虚拟机），**没在真实 runner 上验证**；因为未推送，远端 CI 仍显示旧的红色。
+- 没有在 `review/repo` 原地构建（按既有流程在 `buildcheck` 副本验证），因此 `repo\src\GeZi\bin` 里没有新产物，`deploy.py` 暂时会部署旧 exe。
+
+**下一步**
+1. SDK 版本策略（CI 8.0.x vs 本机 10.0.401）定下来后加 `global.json`，并开 `RestorePackagesWithLockFile`。
+2. 把 `GeZiTest\deploy.py` 参数化后收进 `tools/deploy.py`，仓库外只留 wrapper。
+
+---
+
 ## 2026-11-19 · 接手整理（未改任何源码）
 
 **改了什么**

@@ -19,4 +19,15 @@
     <!-- 整个解决方案根目录 → /_/ -->
     <PathMap>$(MSBuildThisFileDirectory)=/_/</PathMap>
   </PropertyGroup>
+
+  <!--
+    警告即错误（2026-11-19 从 CI 命令行挪到这里）。
+
+    原来只有 .github/workflows/build.yml 的构建步骤带 -p:TreatWarningsAsErrors=true，
+    于是「本地 0 警告 0 错误」和「CI 红」可以同时成立 —— 典型的一次提交才发现的问题。
+    只对 Release 生效：Debug 下探针与临时宿主允许有警告，CI 也只构建 Release。
+  -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
 </Project>
