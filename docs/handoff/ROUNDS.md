@@ -11,6 +11,7 @@
 - `tests/GeZi.SelfTest/Program.cs`：`disk.c_detected` 由硬断言改成「探测不到介质类型就 SKIP，探测到才 PASS」。介质类型是宿主事实（GitHub runner 的虚拟盘返回 `Unknown`），不该判代码失败 —— 它让 main 连红两次。
 - `Directory.Build.props`：`TreatWarningsAsErrors` 只在 `Configuration=Release` 生效（原来只写在 CI 命令行，本地绿、CI 红）。
 - 本地 `git merge origin/main`（只带进 README 的 2 行改动）。**未推送。**
+- `docs/handoff/STATE.md` 改为**本地生成、不入库**：它含提交哈希，每跑一次就变，入库只会让每次提交都带一条噪声。新 clone 没有它，跑一次 `handoff_state.py` 就有。
 
 **验证到哪**
 - `C:\Users\dove\GeZiTest\buildcheck\`（仓库的干净副本，TMP 改到区外）：
