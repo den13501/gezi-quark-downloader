@@ -16,7 +16,7 @@
 ## 1. 接手三步
 
 1. 读 `docs/handoff/REDLINES.md`（28 条，违反就出事故）。
-2. 跑 `python tools/handoff_state.py`，看生成的 `docs/handoff/STATE.md`（当前提交、未推提交、版本号、断言数、真命令）。
+2. 跑 `python tools/handoff_state.py`，看它生成的 `docs/handoff/STATE.md`（当前提交、未推提交、版本号、断言数、真命令）。该文件是生成物、**不入库**（含提交哈希，每跑一次就变），所以新 clone 里没有它，跑一次就有。
 3. 看 `docs/handoff/ROUNDS.md` **最新一轮**（改了什么、验证到哪、什么没验证、下一步）。
 
 需要历史背景时查 `docs/handoff/MEMORY-INDEX.md`（30,000 行记忆的主题索引 + 已过期清单），**不要直接信记忆里的"当前状态"**。

@@ -84,3 +84,6 @@ venv/
 .tmpbuild/
 _d2.txt
 _d3.txt
+
+# 交接状态快照是生成物（含提交哈希），每跑一次就变，不入库；用 tools/handoff_state.py 现生成
+docs/handoff/STATE.md
