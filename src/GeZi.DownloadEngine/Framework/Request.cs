@@ -6,6 +6,7 @@ using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
+using GeZi.Core.Support;
 
 namespace GeZi.DownloadEngine.Framework;
 
@@ -48,6 +49,7 @@ public class Request
     private HttpWebRequest GetRequest(string method)
     {
         HttpWebRequest request = WebRequest.CreateHttp(Address);
+        NetworkOptions.ApplyTo(request);
         request.UseDefaultCredentials = _configuration.UseDefaultCredentials; // Note: set default before other configs
         request.Headers = _configuration.Headers;
         request.Accept = _configuration.Accept;

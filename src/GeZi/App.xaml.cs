@@ -143,6 +143,10 @@ namespace GeZi
         {
             base.OnStartup(e);
 
+            // 代理兜底：默认直连，且必须在任何网络请求之前钉死。
+            // 设置加载失败时也保持直连；设置页改开关时 setter 会再调一次。
+            NetworkOptions.ApplyGlobal();
+
             // 启动期总兜底：任何构造/初始化异常都落盘，避免"闪退无痕迹"。
             // 同时保留原来的弹窗提示（用户能立刻知道出事了，而不是静默失败）。
             DispatcherUnhandledException += (s, args) =>
@@ -218,6 +222,9 @@ namespace GeZi
             {
                 var bootSettings = SettingsStore.Load();
                 ThemeManager.Initialize(bootSettings.Theme);
+                // 代理开关是进程级静态量，必须在任何网络请求之前落定。
+                // setter 会顺带把 WebRequest.DefaultWebProxy 钉死，兜住所有漏网点。
+                NetworkOptions.UseSystemProxy = bootSettings.UseSystemProxy;
             }
             catch (Exception ex)
             {

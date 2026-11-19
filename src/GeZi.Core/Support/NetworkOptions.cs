@@ -41,7 +41,11 @@ namespace GeZi.Core.Support
         public static bool UseSystemProxy
         {
             get { return _useSystemProxy; }
-            set { _useSystemProxy = value; }
+            set
+            {
+                _useSystemProxy = value;
+                ApplyGlobal();
+            }
         }
 
         /// <summary>
@@ -97,6 +101,35 @@ namespace GeZi.Core.Support
             {
                 // 取系统代理失败 → 退回直连，绝不让设置项把程序变成不可用。
                 return DirectProxy.Instance;
+            }
+        }
+
+        /// <summary>
+        /// 把当前开关应用到**进程级**默认代理（<see cref="WebRequest.DefaultWebProxy"/>）。
+        ///
+        /// <para>
+        /// 🚨 这是最后一道兜底：<see cref="HttpWebRequest"/> 与 <see cref="System.Net.Http.HttpClientHandler"/>
+        /// 在 <c>Proxy</c> 属性为 <c>null</c> 时，都会去读 <see cref="WebRequest.DefaultWebProxy"/>；
+        /// 而该属性默认就是 Windows 系统代理。只要有一处忘记调 <see cref="ApplyTo(HttpWebRequest)"/> /
+        /// <see cref="ApplyTo(System.Net.Http.HttpClientHandler)"/>，系统代理就会从那里渗进来。
+        /// 这里一次性把全局默认值钉死，漏网的新代码也会跟随这个结果。
+        /// </para>
+        ///
+        /// <para>
+        /// 启动时调一次；<see cref="UseSystemProxy"/> 的 setter 也会自动调它，
+        /// 所以设置页改完开关立刻生效。
+        /// </para>
+        /// </summary>
+        public static void ApplyGlobal()
+        {
+            try
+            {
+                WebRequest.DefaultWebProxy = ResolveProxy();
+            }
+            catch
+            {
+                // 绝不让代理配置把程序变成不可用。
+                try { WebRequest.DefaultWebProxy = DirectProxy.Instance; } catch { }
             }
         }
 

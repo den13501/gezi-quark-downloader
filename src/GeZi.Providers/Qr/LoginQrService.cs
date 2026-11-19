@@ -64,6 +64,7 @@ namespace GeZi.Providers.Qr
                 AllowAutoRedirect = true,
                 AutomaticDecompression = DecompressionMethods.None,
             };
+            NetworkOptions.ApplyTo(handler);
             _http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
         }
 
@@ -223,13 +224,15 @@ namespace GeZi.Providers.Qr
             try
             {
                 var jar = new CookieContainer { Capacity = 500, PerDomainCapacity = 200 };
-                using (var handler = new HttpClientHandler
+                var handler = new HttpClientHandler
                 {
                     CookieContainer = jar,
                     UseCookies = true,
                     AllowAutoRedirect = true,
                     AutomaticDecompression = DecompressionMethods.None,
-                })
+                };
+                NetworkOptions.ApplyTo(handler);
+                using (handler)
                 using (var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan })
                 {
                     // 收集每一步的失败原因，最终拼进错误信息 —— 不再笼统报"发送请求时出错"。
