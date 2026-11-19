@@ -5,6 +5,22 @@
 
 ---
 
+## 2026-11-19 · 内存治理第一步：诊断包加内存分项（只读，不改行为）
+
+**改了什么**
+- `src/GeZi.Application/Diagnostics/DiagnosticsPack.cs` 新增 `AppendMemorySection`：累计分配 / 存活托管（`AppDomain.Monitoring*`）、GC 回收次数与模式（确认 Server GC 没被重新打开）、线程池活跃数与最小保留（区分「开了 512 只跑十几路」是不是池子榨干）、WebView2 子进程数量与内存（内嵌登录的子进程不计入主进程工作集，最常被误判成主程序吃内存）。
+- `tests/GeZi.SelfTest/Program.cs`：新增 4 条断言（`diag.memory_allocated` / `_gc` / `_threadpool` / `_webview2`），断言数 606 → 610。
+
+**验证到哪**
+- `GeZiTestuildcheck`：`dotnet build -c Release -t:Rebuild` → **0 警告 0 错误**；`GeZi.SelfTest.exe` → **SELFTEST_OK**，7 条 `diag.*` 全 PASS。
+- 本机 `msedgewebview2` 枚举在沙盒里可能被拒，失败时也会输出一行「查询失败」，不会让断言假绿。
+
+**什么没验证**
+- 真实用户机器上的数值（需要用户导一次诊断包）；WebView2 子进程统计「可能含其他应用」这一点无法按父进程过滤（net48 的 `Process` 没有 ParentId，走 WMI 会被沙盒拦）。
+
+**下一步**
+- 第二步：全局内存预算（128 MB）+ 每 worker 复用读缓冲 + 合并段池化。改动前需要先拿到用户实测数字做基线。
+
 ## 2026-11-19 · 修 CI 红 + 警告策略上移到 props + 同步远端 README
 
 **改了什么**

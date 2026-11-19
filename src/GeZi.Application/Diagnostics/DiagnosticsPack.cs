@@ -21,6 +21,7 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Text;
+using System.Threading;
 using Microsoft.Win32;
 using GeZi.Core.Api;
 using GeZi.Core.Models;
@@ -124,6 +125,7 @@ namespace GeZi.Services
             }
             catch { }
             sb.Append("GC 已用托管内存: ").Append(GC.GetTotalMemory(false) / (1024 * 1024)).Append(" MB\n");
+            AppendMemorySection(sb);
 
             if (extraInfo != null)
             {
@@ -135,6 +137,79 @@ namespace GeZi.Services
             }
 
             return sb.ToString();
+        }
+
+        /// <summary>
+        /// 内存分项（2026-11-19 新增，只读诊断，不改变任何行为）。
+        ///
+        /// <para>
+        /// 用户报「内存占用太大」时，原来的诊断只有「工作集 + 托管已用」两个数，
+        /// 分不清是写队列堆着、是 LOH 碎片没归还、还是 WebView2 子进程背锅，
+        /// 于是每次调参都只能靠猜。这里补三项能直接定性的指标：
+        /// </para>
+        /// <list type="bullet">
+        /// <item><b>累计分配 vs 存活托管</b>：累计分配很高而存活很低 = 分配速率大（热路径在狂 new），
+        /// 不是泄漏；两者都高才是真占着不放。</item>
+        /// <item><b>GC 回收次数与模式</b>：gen2 次数暴涨说明有长命对象被反复提升；
+        /// 模式一项用来确认 Server GC 没有被重新打开（那会按核数建堆，内存 ×核数）。</item>
+        /// <item><b>线程池活跃/上限</b>：下载线程是池里借的，池子榨干时表现成「开了 512 但只跑十几路」，
+        /// 这一项能一眼看出来。</item>
+        /// <item><b>WebView2 子进程</b>：内嵌登录开过之后它是独立进程，任务管理器里算在「这个软件」名下，
+        /// 但不在主进程工作集里 —— 最常见的一次误判。</item>
+        /// </list>
+        /// </summary>
+        private static void AppendMemorySection(StringBuilder sb)
+        {
+            try
+            {
+                if (!AppDomain.MonitoringIsEnabled)
+                    AppDomain.MonitoringIsEnabled = true;
+
+                sb.Append("累计分配: ").Append(AppDomain.CurrentDomain.MonitoringTotalAllocatedMemorySize / (1024 * 1024)).Append(" MB\n");
+                sb.Append("存活托管: ").Append(AppDomain.CurrentDomain.MonitoringSurvivedMemorySize / (1024 * 1024)).Append(" MB\n");
+            }
+            catch { }
+
+            try
+            {
+                sb.Append("GC 回收次数: gen0=").Append(GC.CollectionCount(0))
+                  .Append(" gen1=").Append(GC.CollectionCount(1))
+                  .Append(" gen2=").Append(GC.CollectionCount(2)).Append('\n');
+                sb.Append("GC 模式: ").Append(System.Runtime.GCSettings.IsServerGC ? "Server（按核数建堆，内存 ×核数）" : "Workstation").Append('\n');
+            }
+            catch { }
+
+            try
+            {
+                int minW, minIo, maxW, maxIo, availW, availIo;
+                ThreadPool.GetMinThreads(out minW, out minIo);
+                ThreadPool.GetMaxThreads(out maxW, out maxIo);
+                ThreadPool.GetAvailableThreads(out availW, out availIo);
+                sb.Append("线程池: 活跃 worker≈").Append(maxW - availW).Append('/').Append(maxW)
+                  .Append("，最小保留 ").Append(minW).Append('\n');
+            }
+            catch { }
+
+            try
+            {
+                int count = 0;
+                long total = 0;
+                foreach (var wp in Process.GetProcessesByName("msedgewebview2"))
+                {
+                    try { count++; total += wp.WorkingSet64; }
+                    catch { }
+                    finally { wp.Dispose(); }
+                }
+                sb.Append("WebView2 子进程: ").Append(count).Append(" 个，合计 ")
+                  .Append(total / (1024 * 1024)).Append(" MB（可能含其他应用的 WebView2）\n");
+            }
+            catch
+            {
+                // 枚举子进程可能被沙箱拒绝；失败也要留一行，否则自检与用户都会以为这一节没实现
+                sb.Append("WebView2 子进程: 查询失败（枚举进程被拒绝）\n");
+            }
+
+            sb.Append("说明: 工作集含 GC 未归还的页与碎片；累计分配高、存活托管低 = 分配速率大，不是泄漏。\n");
         }
 
         private static string SafeCurrentDirectory()

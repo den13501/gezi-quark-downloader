@@ -313,12 +313,22 @@ namespace GeZi.SelfTest
                 var logEntry = z.GetEntry("runtime.log");
                 Check("diag.entries", infoEntry != null && logEntry != null);
                 bool hasSetting = false;
+                string infoText = "";
                 if (infoEntry != null)
                 {
                     using (var r = new StreamReader(infoEntry.Open()))
-                        hasSetting = r.ReadToEnd().IndexOf("线程: 256", StringComparison.Ordinal) >= 0;
+                        infoText = r.ReadToEnd();
+                    hasSetting = infoText.IndexOf("线程: 256", StringComparison.Ordinal) >= 0;
                 }
                 Check("diag.includes_settings", hasSetting);
+
+                // 2026-11-19：内存分项必须真的进诊断包。
+                // 用户报「内存占用太大」时，没有这几项就分不清是写队列堆着、LOH 碎片没归还、
+                // 还是 WebView2 子进程背锅 —— 每次调参都只能靠猜。
+                Check("diag.memory_allocated", infoText.IndexOf("累计分配", StringComparison.Ordinal) >= 0);
+                Check("diag.memory_gc", infoText.IndexOf("GC 回收次数", StringComparison.Ordinal) >= 0);
+                Check("diag.memory_threadpool", infoText.IndexOf("线程池: 活跃 worker", StringComparison.Ordinal) >= 0);
+                Check("diag.memory_webview2", infoText.IndexOf("WebView2 子进程", StringComparison.Ordinal) >= 0);
             }
         }
 
