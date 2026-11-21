@@ -147,7 +147,7 @@ namespace GeZi.DownloadEngine.Transport
             Interlocked.Exchange(ref _successSinceRetire, 0);
             Interlocked.Exchange(ref _lastStepDownTicks, DateTime.UtcNow.Ticks);
             int cur = Volatile.Read(ref _limitPerConn);
-            int next = cur * 3 / 4;
+            int next = cur * 7 / 8;
             if (next < MinStreamsPerConnection) next = MinStreamsPerConnection;
             if (next < cur)
             {
@@ -169,6 +169,7 @@ namespace GeZi.DownloadEngine.Transport
         // 目标取自全局限速值：用户设"限速 20MB/s"，这里就以 20MB/s 为目标，
         // 既不会超过 20 去惹风控，又能在服务端只给 10 时自动加并发去够。
 
+        private static long _lastReviveTicks;
         private static long _aimdBytes;
         private static long _aimdLastTicks;
         private static bool _aimdOn;
@@ -177,6 +178,24 @@ namespace GeZi.DownloadEngine.Transport
         public static void EnableAimd(bool on)
         {
             _aimdOn = on;
+        }
+
+        /// <summary>
+        /// 每秒最多一次，把所有「退役且无在途」的连接重建回池子。
+        /// <para>
+        /// 这一条不能挂在 AIMD 里。AIMD 只在用户设了限速时才开，而连接全退役
+        /// 恰恰是不设限速那几轮出的——16:35 那次 32 条全退役后一条都回不来，
+        /// 每个分片都拿到「连接池已满且全部占用」，整个任务直接失败。
+        /// 恢复是基础设施，不能依赖可选功能。
+        /// </para>
+        /// </summary>
+        private static void MaybeReviveAll()
+        {
+            long now = DateTime.UtcNow.Ticks;
+            long last = Interlocked.Read(ref _lastReviveTicks);
+            if (now - last < TimeSpan.TicksPerSecond) return;
+            if (Interlocked.CompareExchange(ref _lastReviveTicks, now, last) != last) return;
+            ReviveAll();
         }
 
         private static void AddSample(int bytes)
@@ -202,12 +221,6 @@ namespace GeZi.DownloadEngine.Transport
 
             double speed = bytes;      // 1 秒窗口，字节数即 B/s
 
-            // 顺便把"退役但在途已归零"的连接重建回池子。
-            // 以前只在整池不可用时才重建，于是一条退役连接会永久挂着（日志里那个"退"字），
-            // 32 条连接长期只有 31 条可用。
-            foreach (var pool in SnapshotPools())
-                ReviveOne(pool);
-
 
             if (speed < target * 0.9)
             {
@@ -225,7 +238,17 @@ namespace GeZi.DownloadEngine.Transport
             }
             else if (speed > target * 1.05)
             {
-                StepDown();
+                // 温和收一档（12.5%）。这里不能用 StepDown —— 那是「连接被服务端
+                // 掐了」的语义，一步砍 25% 还会打「连接故障」日志，把真实故障淹没。
+                int cur = Volatile.Read(ref _limitPerConn);
+                int next = cur * 7 / 8;
+                if (next < MinStreamsPerConnection) next = MinStreamsPerConnection;
+                if (next < cur)
+                {
+                    Volatile.Write(ref _limitPerConn, next);
+                    WriteLog("[h2] AIMD 收一档 → " + next + " 流/连接（实测 "
+                        + (bytes / 1024) + " KB/s，目标 " + (target / 1024) + " KB/s）");
+                }
             }
         }
 
@@ -302,16 +325,34 @@ namespace GeZi.DownloadEngine.Transport
             get { return "h2"; }
         }
 
-        /// <summary>当前所有 host 的连接池快照（维护用）。</summary>
-        private static List<List<Conn>> SnapshotPools()
+        /// <summary>
+        /// 把所有「已退役且无在途」的连接原地重建。
+        /// <para>
+        /// 必须在 <c>_gate</c> 内做，而且只能对原池操作：之前返回的是池的**引用**，
+        /// 调用方在锁外 <c>pool[i] = fresh</c>，同时 AcquireAsync 正在 <c>foreach</c>
+        /// 枚举同一个 List —— List 的索引器赋值会递增版本号，于是抛
+        /// 「集合已修改；可能无法执行枚举操作」，1024 个分片一起炸掉。
+        /// </para>
+        /// </summary>
+        private static void ReviveAll()
         {
             var inst = Instance;
-            var list = new List<List<Conn>>();
             lock (inst._gate)
             {
-                foreach (var kv in inst._pools) list.Add(kv.Value);
+                foreach (var kv in inst._pools)
+                {
+                    List<Conn> pool = kv.Value;
+                    for (int i = 0; i < pool.Count; i++)
+                    {
+                        Conn old = pool[i];
+                        if (!old.Retired) continue;
+                        // 在途请求还没跑完的先别动它，避免「已关闭 Safe handle」。
+                        if (Volatile.Read(ref old.InFlight) > 0) continue;
+                        pool[i] = Create();
+                        old.Dispose();
+                    }
+                }
             }
-            return list;
         }
 
         private List<Conn> PoolOf(string host)
@@ -369,13 +410,18 @@ namespace GeZi.DownloadEngine.Transport
             while (true)
             {
                 MaybeProbeUp();
+                MaybeReviveAll();
                 AimdTick();
                 MaybeReportPool(host, pool);
                 Conn pick = null;
                 int bestInFlight = int.MaxValue;
 
                 int limit = Volatile.Read(ref _limitPerConn);
-                foreach (var c in pool)
+                // 枚举副本：ReviveAll 会在 _gate 内替换池元素，直接枚举原 List
+                // 会抛「集合已修改」。
+                List<Conn> scan;
+                lock (_gate) scan = new List<Conn>(pool);
+                foreach (var c in scan)
                 {
                     if (c.Retired) continue;
                     // 超过当前自适应上限的连接不再分派（刹车就是在这里生效的）。
@@ -397,12 +443,42 @@ namespace GeZi.DownloadEngine.Transport
                 if (pick == null)
                 {
                     // 全都被标记退役：重建一条顶上，别让下载卡死。
-                    pick = ReviveOne(pool);
+                    lock (_gate) pick = ReviveOne(pool);
                     if (pick == null)
                     {
                         // 没有可复用的退役连接 —— 说明是「并发比池子大」，
                         // 按需扩容（上限 MaxConnections），而不是让请求排队干等。
                         if (Grow(pool, host)) continue;
+
+                        // 扩容也到顶了，那只能是刹车把单连接上限压得装不下当前并发：
+                        // 3000 并发 ÷ 32 条 = 94 流/连接才是够的，降到 24 就只剩 768 容量，
+                        // 剩下 2200 多个分片只能报「池满」直接失败 —— 这就是 16:34:49
+                        // 和 16:35:16 两轮整任务炸掉的直接原因。
+                        // 容量不够时以「跑得动」优先，把上限兜底顶回满。
+                        if (Volatile.Read(ref _limitPerConn) < MaxStreamsPerConnection)
+                        {
+                            Volatile.Write(ref _limitPerConn, MaxStreamsPerConnection);
+                            WriteLog("[h2] 池已满，在途上限兜底顶回 " + MaxStreamsPerConnection + " 流/连接");
+                            continue;
+                        }
+
+                        // 顶到满了还是没槽：退化成排队（背压），而不是抛异常。
+                        // 抛异常会让整个任务以「写盘失败」收场，用户看到的是下载失败；
+                        // 排队最坏只是慢，而慢是能接受的。真正一条活连接都没有时才会落到下面。
+                        Conn fallback = null;
+                        int fewest = int.MaxValue;
+                        foreach (var c in scan)
+                        {
+                            if (c.Retired) continue;
+                            int n = Volatile.Read(ref c.InFlight);
+                            if (n < fewest) { fewest = n; fallback = c; }
+                        }
+                        if (fallback != null)
+                        {
+                            await fallback.Slots.WaitAsync(cancel).ConfigureAwait(false);
+                            Interlocked.Increment(ref fallback.InFlight);
+                            return fallback;
+                        }
                         throw new IOException("h2 连接池已满且全部占用");
                     }
                     continue;
