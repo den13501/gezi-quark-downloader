@@ -848,6 +848,14 @@ namespace GeZi.DownloadEngine
             // 没设限速说明用户"能吃多快吃多快"，那就别用闭环压着。
             H2ChunkTransport.EnableAimd(job.UseH2 && job.MaxTotalSpeedBytes > 0);
 
+            // 2026-11-21：把本次任务的并发档位告诉 h2 通道，它据此决定开几条连接。
+            // h2 的吞吐 = 连接数 × 连接窗口 ÷ RTT，而连接数就是「并发 ÷ 96」填满出来的。
+            // 不传这个值，池子固定 8 条，1024 档会被硬性封在 768 路（8 × 96）排队。
+            if (job.UseH2)
+            {
+                H2ChunkTransport.SetTargetStreams(job.MaxParallelCount > 0 ? job.MaxParallelCount : eff);
+            }
+
             var request = new RequestConfiguration();
             if (!string.IsNullOrEmpty(job.UserAgent))
             {

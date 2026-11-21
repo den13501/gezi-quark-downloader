@@ -48,20 +48,20 @@ namespace GeZi.DownloadEngine.Transport
         public static readonly H2ChunkTransport Instance = new H2ChunkTransport();
 
         /// <summary>
-        /// 每个 host 初始开几条 h2 连接（不够时按需增长）。
+        /// 池子的**兜底**初建条数（回调 <see cref="DesiredConnections"/> 时用不到它了）。
         ///
         /// <para>
-        /// 🚨 2026-11-21 试过提到 16，**实测无效，已改回 8**。日志（20:36 那轮）：
-        /// <c>连接数=16 在途分布 96/96/96/96/96/32/0/0/0/0/0/0/0/0/0/0</c> ——
-        /// 512 路 ÷ 每连接 96 流 = 5.33，填满优先永远只碰前 6 条，
-        /// 剩下 10 条一次 WINDOW_UPDATE 都没发过，窗口总量等于没加。
-        /// 同一时刻还出现 <c>退役=3</c>，16 条 TCP+TLS 挤着握手反而让连接接连失败。
+        /// 🚨 2026-11-21 的两次实验：
         /// </para>
+        /// <list type="number">
+        /// <item>先试固定 16 条 —— **无效**。日志 <c>连接数=16 在途分布 96/96/96/96/96/32/0×10</c>：
+        /// 512 路 ÷ 96 = 5.33，填满优先只碰前 6 条，另 10 条一次 WINDOW_UPDATE 都没发过，
+        /// 窗口总量等于没加，还多付了 10 次握手（同轮出现 <c>退役=3</c>）。</item>
+        /// <item>再改回固定 8，然后改成**按并发档位算**（见 <see cref="DesiredConnections"/>）——
+        /// 这才是对的：连接数必须由「这次要跑多少路」决定，既不能多建空转，也不能少建让请求排队。</item>
+        /// </list>
         /// <para>
-        /// 结论：h2 的窗口总量取决于**实际承载流量的连接数**，不是池子里有几条。
-        /// 想靠加连接突破流控天花板，前提是先改分配策略（把每连接 96 流降到 32），
-        /// 而那会摊薄数据密度 —— 实测 24 条 × 21 流只有 5.12 MB/s，
-        /// 7 条 × 73 流是 15.14 MB/s。所以这条路是死的，8 就是最优值。
+        /// 这个常量保留作兜底与文档用途，正常路径不再读它。
         /// </para>
         /// </summary>
         public const int InitialConnections = 8;
@@ -205,6 +205,50 @@ namespace GeZi.DownloadEngine.Transport
         public static void EnableAimd(bool on)
         {
             _aimdOn = on;
+        }
+
+        /// <summary>
+        /// 当前任务期望的总流数（并发档位），由 <c>FusionDownloader</c> 在任务开始时设置。
+        ///
+        /// <para>
+        /// 🚨 2026-11-21 新增。h2 的吞吐几乎完全由连接数决定：
+        /// <c>吞吐 ≈ 连接数 × 连接窗口 ÷ RTT</c>（窗口实测接近默认的 64 KB）。
+        /// 而连接数是按「96 流/连接填满」出来的 —— 也就是说并发档位直接决定该开几条连接。
+        /// </para>
+        /// <para>
+        /// 不告诉它这个数，池子就永远按固定的 8 条来：1024 路时 8 × 96 = 768 是容量上限，
+        /// 剩下的 256 路全卡在 <c>Slots.WaitAsync</c> 上排队，档位形同虚设。
+        /// 128 路时反过来 —— 8 条只用了 2 条，另外 6 条白建了 6 次 TCP+TLS 握手。
+        /// </para>
+        /// <para>
+        /// ⚠️ 静态字段，多任务并发时会互相覆盖。目前调度器一次只跑一个融合任务，
+        /// 且同一块盘只允许一个任务写入；真要多任务并行，这个值要改成按 host 或按任务存。
+        /// </para>
+        /// </summary>
+        private static int _targetStreams = 512;
+
+        /// <summary>设置本次任务的并发档位（分片流总数），决定了池子该开几条连接。</summary>
+        public static void SetTargetStreams(int streams)
+        {
+            if (streams < 1) streams = 1;
+            if (streams > GeZi.DownloadEngine.Planning.ChunkSplitter.MaxRealConcurrency)
+                streams = GeZi.DownloadEngine.Planning.ChunkSplitter.MaxRealConcurrency;
+            Volatile.Write(ref _targetStreams, streams);
+        }
+
+        /// <summary>
+        /// 按当前目标流数算出该开几条连接。多留一条余量：
+        /// 探测 / 重试 / moov 这类临时请求不占分片名额，但会抢流槽。
+        /// </summary>
+        private static int DesiredConnections()
+        {
+            int target = Volatile.Read(ref _targetStreams);
+            if (target < 1) target = 1;
+
+            int need = (target + MaxStreamsPerConnection - 1) / MaxStreamsPerConnection + 1;
+            if (need < 2) need = 2;
+            if (need > MaxConnections) need = MaxConnections;
+            return need;
         }
 
         /// <summary>
@@ -460,7 +504,10 @@ namespace GeZi.DownloadEngine.Transport
 
         private static void TrimIdle(List<Conn> pool)
         {
-            if (pool.Count <= InitialConnections) return;
+            // 2026-11-21：下限改成「当前并发档位需要的条数」，不再是固定 8 条。
+            // 否则 1024 路跑完切回 128 路时，10 条空连接一直挂着占服务端连接名额。
+            int floor = DesiredConnections();
+            if (pool.Count <= floor) return;
 
             int idle = 0;
             for (int i = 0; i < pool.Count; i++)
@@ -469,7 +516,7 @@ namespace GeZi.DownloadEngine.Transport
                 if (!c.Retired && Volatile.Read(ref c.InFlight) == 0) idle++;
             }
             // 只保留 3 条空闲做余量，其余收回。
-            while (idle > 3 && pool.Count > InitialConnections)
+            while (idle > 3 && pool.Count > floor)
             {
                 int victim = -1;
                 for (int i = pool.Count - 1; i >= 0; i--)
@@ -495,7 +542,10 @@ namespace GeZi.DownloadEngine.Transport
                 if (!_pools.TryGetValue(host, out pool))
                 {
                     pool = new List<Conn>(MaxConnections);
-                    for (int i = 0; i < InitialConnections; i++)
+                    // 2026-11-21：初建数量跟着并发档位走，不再固定 8 条。
+                    // 128 路只建 3 条（省掉 5 次无谓握手），1024 路一次建满 12 条。
+                    int initial = DesiredConnections();
+                    for (int i = 0; i < initial; i++)
                         pool.Add(Create());
                     _pools[host] = pool;
                 }
@@ -579,6 +629,34 @@ namespace GeZi.DownloadEngine.Transport
                     {
                         bestInFlight = n;
                         pick = c;
+                    }
+                }
+
+                // 🚨🚨 2026-11-21：槽全满时**先扩连接，再谈排队**。
+                //
+                // 原来这里只有 pick == null（连接全退役）才 Grow，而「连接还活着但槽位用光」
+                // 直接落到下面的 Slots.WaitAsync 排队等。后果是并发档位被硬性封顶：
+                // 8 条 × 96 流 = 768，1024 / 2048 / 3000 / 4096 档全部卡在 768 路，
+                // 多出来的分片干等前一批跑完 —— 用户看到的「开了 1024 还是那个速度」。
+                //
+                // h2 的吞吐 = 连接数 × 窗口 ÷ RTT，连接数不足就是窗口总量不足，
+                // 靠排队永远等不出来，只能加连接。
+                if (pick != null)
+                {
+                    int desired = DesiredConnections();
+                    bool grown = false;
+                    lock (_gate)
+                    {
+                        while (pool.Count < desired && pool.Count < MaxConnections)
+                        {
+                            pool.Add(Create());
+                            grown = true;
+                        }
+                    }
+                    if (grown)
+                    {
+                        MaybeReportPool(host, pool, true);
+                        continue;   // 重新扫描：新连接还有空槽，直接领
                     }
                 }
 
