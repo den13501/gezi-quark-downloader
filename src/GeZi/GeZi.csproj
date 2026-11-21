@@ -102,6 +102,39 @@
     <!-- 零 NuGet：JSON 用框架自带的 DataContractJsonSerializer（历史记录/未完成任务持久化）。
          不要引 System.Web.Extensions —— 它依赖 System.Web，会让 WPF 的 XAML 编译器报 MC1000。 -->
     <Reference Include="System.Runtime.Serialization" />
+    <!-- h2 诊断/H2ChunkTransport 要用 HttpClient；net48 的 SDK 风格工程默认引用集不含它。 -->
+    <Reference Include="System.Net.Http" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!--
+      HTTP/2 传输：net48 没有 ALPN API（SslStream 到 4.8 都不暴露 ALPN 协商结果），
+      唯一能在 .NET Framework 上拿到 h2 的办法是 WinHTTP 的 WinHttpHandler。
+      包不落地到 NuGet 缓存，而是把 DLL 直接放进 lib/net48/ ——
+      这样离线构建、打包白名单（deploy.py 按扩展名复制）都不用额外配置。
+      bindingRedirect 见 App.config：这些包要求 System.Buffers 等升到 4.x，
+      而框架/其它依赖引用的是更老的版本，不重定向会 FileLoadException。
+    -->
+    <Reference Include="System.Net.Http.WinHttpHandler">
+      <HintPath>..\..\lib\net48\System.Net.Http.WinHttpHandler.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="System.Buffers">
+      <HintPath>..\..\lib\net48\System.Buffers.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="System.Memory">
+      <HintPath>..\..\lib\net48\System.Memory.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="System.Runtime.CompilerServices.Unsafe">
+      <HintPath>..\..\lib\net48\System.Runtime.CompilerServices.Unsafe.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="System.Numerics.Vectors">
+      <HintPath>..\..\lib\net48\System.Numerics.Vectors.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
   </ItemGroup>
 
 </Project>

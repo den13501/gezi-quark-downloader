@@ -147,6 +147,14 @@ namespace GeZi
             // 设置加载失败时也保持直连；设置页改开关时 setter 会再调一次。
             NetworkOptions.ApplyGlobal();
 
+            // 隐藏诊断：--h2bench，用本机登录态实测 h1/h2 吞吐后直接退出。
+            // 正常启动不带这个参数，行为与之前完全一致。
+            if (H2Bench.TryRun(e.Args))
+            {
+                Shutdown(0);
+                return;
+            }
+
             // 启动期总兜底：任何构造/初始化异常都落盘，避免"闪退无痕迹"。
             // 同时保留原来的弹窗提示（用户能立刻知道出事了，而不是静默失败）。
             DispatcherUnhandledException += (s, args) =>
