@@ -3978,6 +3978,20 @@ namespace GeZi.SelfTest
                 && !string.IsNullOrEmpty(DiskMedia.Describe(DiskMediaKind.Hdd))
                 && !string.IsNullOrEmpty(DiskMedia.Describe(DiskMediaKind.Ssd)), "");
 
+            // 8) TreatsAsHdd：只有**明确**判定为固态时才返回 false。
+            //    2026-11-21 的核心修正 —— 误判代价不对称：
+            //    固态被当机械盘只是并发保守一点；机械盘被当固态就是 512 路随机写，
+            //    按寻道 10ms 估算上限只有个位数 MB/s。所以拿不准一律站机械盘。
+            Check("disk.treats_empty_as_hdd", DiskMedia.TreatsAsHdd(""),
+                "空路径探测不出 → 必须保守当机械盘");
+            Check("disk.treats_null_as_hdd", DiskMedia.TreatsAsHdd(null),
+                "null → 必须保守当机械盘");
+            Check("disk.treats_unc_as_hdd", DiskMedia.TreatsAsHdd(@"\\server\share\a.bin"),
+                "UNC 背后是什么盘不知道 → 必须保守当机械盘");
+            Check("disk.treats_equals_not_ssd",
+                DiskMedia.TreatsAsHdd(probePath) == (byPath != DiskMediaKind.Ssd),
+                "TreatsAsHdd 必须等价于「探测结果 != Ssd」，实际 path=" + byPath);
+
             Console.WriteLine("NOTE disk.actual_media=" + c + " (" + DiskMedia.Describe(c) + ")");
         }
 

@@ -310,7 +310,10 @@ namespace GeZi.DownloadEngine
         private StorageMode ResolveStorageMode(DownloadJob job)
         {
             DiskMediaKind kind = DiskMedia.DetectForPath(job.Dest);
-            bool isHdd = kind == DiskMediaKind.Hdd;
+            // 2026-11-21：判定改走 TreatsAsHdd —— 探测失败（Unknown）也按机械盘处理。
+            // 误判代价不对称：固态被当机械盘只是并发保守一点，机械盘被当固态就是
+            // 512 路随机写，直接掉到个位数 MB/s。
+            bool isHdd = DiskMedia.TreatsAsHdd(job.Dest);
 
             StorageMode mode;
             if (FusionStorageMode.HasValue)
@@ -335,7 +338,11 @@ namespace GeZi.DownloadEngine
                     + "，本次走 " + (mode == StorageMode.Sequential
                         ? "顺序写（机械盘友好，不参与边下边看）"
                         : "共写（预分配 + 写合并，可边下边看）")
-                    + (FusionStorageMode.HasValue ? "（用户指定）" : "（按介质自动选择）"));
+                    + (FusionStorageMode.HasValue
+                        ? "（用户指定）"
+                        : kind == DiskMediaKind.Unknown
+                            ? "（按介质自动选择；卷和物理盘都没问出介质，已按机械盘保守处理）"
+                            : "（按介质自动选择）"));
             }
             return mode;
         }
@@ -450,7 +457,7 @@ namespace GeZi.DownloadEngine
                 //   比单任务 512 路还糟（三个任务各有各的 16MB 写合并窗口，磁头在三套偏移间跳）。
                 //   现在按盘符聚合：单任务软上限 = min(盘配额 ÷ 本盘任务数 × 2, 盘配额)。
                 //   本盘只有 1 个任务时算出 = 盘配额，**与改造前逐字等价**。
-                if (DiskMedia.DetectForPath(job.Dest) == DiskMediaKind.Hdd)
+                if (DiskMedia.TreatsAsHdd(job.Dest))
                 {
                     int diskCap = GeZi.Core.Support.DiskConnBudget.DiskCapFor(true, HddMaxConcurrency);
                     int diskRunning = RunningOnDisk(job.Dest);

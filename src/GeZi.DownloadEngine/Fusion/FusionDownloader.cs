@@ -928,7 +928,9 @@ namespace GeZi.DownloadEngine
             // 放大到 512 个 / 64 MB 后，同一条连接连续读出的多个 64 KB 能在批内
             // 拼成 1 MB 级长段，寻道次数降一个数量级。
             // 固态盘没有寻道代价，保持默认 64 / 16 MB 即可（省内存）。
-            bool hdd = DiskMedia.DetectForPath(job.Dest) == DiskMediaKind.Hdd;
+            // 2026-11-21：改用 TreatsAsHdd —— 探测失败也按机械盘走大批次写合并。
+            // 拿不准时给保守的机械盘参数，比给固态参数安全得多（见 DiskMedia.TreatsAsHdd）。
+            bool hdd = DiskMedia.TreatsAsHdd(job.Dest);
 
             // 🚨 2026-11-14：给内存写缓冲**设上限**，超了就背压生产端（以前是永不背压）。
             //

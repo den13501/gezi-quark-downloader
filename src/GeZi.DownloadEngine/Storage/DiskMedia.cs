@@ -49,6 +49,16 @@ public static class DiskMedia
     private const int StorageDeviceSeekPenaltyProperty = 7;
     private const int PropertyStandardQuery = 0;
 
+    /// <summary>
+    /// 从卷设备问出它落在哪块物理盘上（<c>VOLUME_DISK_EXTENTS</c>）。
+    /// <para>
+    /// 2026-11-21 新增：卷路径问不到 seek penalty 时（USB 桥接、RAID 卡、部分虚拟盘都是这样），
+    /// 换成物理盘路径再问一次往往就通了。没有这条路，那些机器会被判成
+    /// <see cref="DiskMediaKind.Unknown"/>，然后一路按固态处理 —— 512 路随机写机械盘。
+    /// </para>
+    /// </summary>
+    private const uint IoctlVolumeGetDiskExtents = 0x00560000;
+
     // 打开卷 / 物理盘只需读取属性权限，不要用 GENERIC_READ（会 err=5）。
     private const uint FileReadAttributes = 0x80;
     private const uint FileShareRead = 0x1;
@@ -85,6 +95,15 @@ public static class DiskMedia
         ref DeviceSeekPenaltyDescriptor lpOutBuffer, int nOutBufferSize,
         out int lpBytesReturned, IntPtr lpOverlapped);
 
+    /// <summary>无输入缓冲区的重载，用于 <c>IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS</c> 这类查询。</summary>
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DeviceIoControlRaw(
+        SafeFileHandle hDevice, uint dwIoControlCode,
+        IntPtr lpInBuffer, int nInBufferSize,
+        IntPtr lpOutBuffer, int nOutBufferSize,
+        out int lpBytesReturned, IntPtr lpOverlapped);
+
     /// <summary>按盘符缓存，避免每次下载都查一遍设备。</summary>
     private static readonly ConcurrentDictionary<char, DiskMediaKind> Cache =
         new ConcurrentDictionary<char, DiskMediaKind>();
@@ -115,7 +134,7 @@ public static class DiskMedia
             return DiskMediaKind.Unknown;
         }
 
-        return Cache.GetOrAdd(drive, ProbeDrive);
+        return DetectCached(drive);
     }
 
     /// <summary>探测指定盘符。</summary>
@@ -123,7 +142,51 @@ public static class DiskMedia
     {
         char d = char.ToUpperInvariant(drive);
         if (d < 'A' || d > 'Z') return DiskMediaKind.Unknown;
-        return Cache.GetOrAdd(d, ProbeDrive);
+        return DetectCached(d);
+    }
+
+    /// <summary>
+    /// 只缓存**确定的**结论。
+    ///
+    /// <para>
+    /// 🚨 2026-11-21 修：原来用 <c>Cache.GetOrAdd(drive, ProbeDrive)</c>，连
+    /// <see cref="DiskMediaKind.Unknown"/> 一起缓存 —— 一次探测失败就把这个盘钉死成未知，
+    /// 之后插了硬盘盒、换了盘、驱动加载完了都还是未知，只能重启程序。
+    /// 探测本身是两次 IOCTL、微秒级，未命中时重探的代价可以忽略。
+    /// </para>
+    /// </summary>
+    private static DiskMediaKind DetectCached(char drive)
+    {
+        DiskMediaKind cached;
+        if (Cache.TryGetValue(drive, out cached)) return cached;
+
+        DiskMediaKind kind = ProbeDrive(drive);
+        if (kind != DiskMediaKind.Unknown)
+            Cache[drive] = kind;
+        return kind;
+    }
+
+    /// <summary>
+    /// 这块盘该不该按机械盘对待。**探测失败时返回 <c>true</c>**。
+    ///
+    /// <para>
+    /// 🚨 2026-11-21 新增，取代调用点里满地的 <c>kind == DiskMediaKind.Hdd</c>。
+    /// 原因是误判代价不对称：
+    /// </para>
+    /// <list type="bullet">
+    /// <item>固态误判成机械盘 → 并发被限到 128、可能走顺序写。SSD 在这个量级照样跑得动，
+    /// 损失有限；</item>
+    /// <item>机械盘误判成固态 → 512 路随机写。按寻道 10 ms 估算，上限只有个位数 MB/s，
+    /// 是「能用」和「不能用」的区别。</item>
+    /// </list>
+    /// <para>
+    /// 所以拿不准的时候一律站机械盘这边。同理，UNC 路径和无盘符路径（<c>Unknown</c>）
+    /// 也按机械盘处理 —— 网络位置和挂载点背后是什么盘谁也不知道。
+    /// </para>
+    /// </summary>
+    public static bool TreatsAsHdd(string path)
+    {
+        return DetectForPath(path) != DiskMediaKind.Ssd;
     }
 
     /// <summary>
@@ -180,13 +243,79 @@ public static class DiskMedia
     {
         // 卷设备名：\\.\C:
         string volumePath = "\\\\.\\" + drive + ":";
+
+        // ① 直接问卷：NVMe / SATA 的常见情况，这一步就够。
         DiskMediaKind kind = QuerySeekPenalty(volumePath);
         if (kind != DiskMediaKind.Unknown) return kind;
 
-        // 卷查不到就试物理盘（部分 U 盘 / 虚拟盘只认物理盘路径）。
-        // 注意：盘符到物理盘的精确映射要走 WMI，这里只是「随便试一个能查通的」，
-        // 因为绝大多数机器只有一块盘，误判风险可接受；查不到就算了。
+        // ② 卷问不出（USB 桥接、RAID 卡、虚拟盘最常见）→ 顺着卷找到物理盘再问一次。
+        //
+        // 🚨 2026-11-21 补：这段原来是空的 —— 注释写着「卷查不到就试物理盘」，
+        // 实际直接 return Unknown。而调用方把 Unknown 当固态，于是这些机器
+        // 一边被判定"介质未知"，一边按 512 路随机写在跑。
+        //
+        // 走 IOCTL_VOLUME_GET_VOLUME_EXTENTS 拿盘号，不引入 WMI：
+        // 物理盘路径往往能拿到卷路径拿不到的 seek penalty 属性。
+        SafeFileHandle volume = CreateFileW(
+            volumePath, FileReadAttributes, FileShareRead | FileShareWrite,
+            IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
+        if (!volume.IsInvalid)
+        {
+            try
+            {
+                int diskNumber = QueryPhysicalDiskNumber(volume);
+                if (diskNumber >= 0)
+                {
+                    DiskMediaKind viaPhysical = QuerySeekPenalty("\\\\.\\PhysicalDrive" + diskNumber);
+                    if (viaPhysical != DiskMediaKind.Unknown) return viaPhysical;
+                }
+            }
+            finally
+            {
+                volume.Dispose();
+            }
+        }
+
+        // ③ 两条路都不通 → 交给调用方按机械盘保守处理（见 TreatsAsHdd）。
         return DiskMediaKind.Unknown;
+    }
+
+    /// <summary>
+    /// 问出这个卷落在第几号物理盘。失败返回 -1。
+    /// <para>
+    /// 只取第一个 extent：跨盘动态卷（带区卷 / 跨区卷）极少见，
+    /// 而且那种情况下按第一块盘处理也够用 —— 我们要的只是「有没有寻道代价」。
+    /// </para>
+    /// </summary>
+    private static int QueryPhysicalDiskNumber(SafeFileHandle volume)
+    {
+        const int bufferSize = 1024;   // 够放 60+ 个 extent
+        IntPtr buffer = Marshal.AllocHGlobal(bufferSize);
+        try
+        {
+            int returned;
+            bool ok = DeviceIoControlRaw(
+                volume, IoctlVolumeGetDiskExtents,
+                IntPtr.Zero, 0,
+                buffer, bufferSize,
+                out returned, IntPtr.Zero);
+
+            // VOLUME_DISK_EXTENTS 布局：NumberOfDiskExtents(DWORD) + DISK_EXTENT[]，
+            // 每个 DISK_EXTENT = DiskNumber(DWORD) + StartingOffset(QWORD) + ExtentLength(QWORD)。
+            if (!ok || returned < 24) return -1;
+            int count = Marshal.ReadInt32(buffer, 0);
+            if (count < 1) return -1;
+
+            return Marshal.ReadInt32(buffer, 4);
+        }
+        catch (Exception)
+        {
+            return -1;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
     }
 
     private static DiskMediaKind QuerySeekPenalty(string devicePath)
