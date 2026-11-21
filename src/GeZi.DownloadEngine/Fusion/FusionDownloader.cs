@@ -200,6 +200,9 @@ namespace GeZi.DownloadEngine
 
             // 连续取链失败次数：失败多了就拉长判定窗口，避免网络故障时疯狂空转打接口。
             int healFailStreak = 0;
+            // 连续「换链后仍然爬不到 9 MB/s」的次数：换链救不回来时逐步拉长判定间隔，
+            // 免得在一份给不动的配额上无限重建连接（那会把进度彻底卡死）。
+            int healFutileStreak = 0;
 
             while (true)
             {
@@ -215,8 +218,12 @@ namespace GeZi.DownloadEngine
 
                 // 每轮重新起算峰值 —— 重连之后速度曲线是新的，拿上一轮的峰值比会立刻误判。
                 double peakBps = 0;
+                // 平滑峰值单独记：换链后速度是**慢慢爬**上去的，爬升期平滑值远低于瞬时值。
+                // 拿瞬时峰值当「这轮能跑多快」的证据，会让爬升期被误判成降速。
+                double peakSmoothBps = 0;
                 int lowStreak = 0;
                 long lastEvalTicks = 0;
+                long roundStartTicks = Environment.TickCount;
 
                 var service = new DownloadService(options);
                 if (onServiceReady != null)
@@ -276,6 +283,7 @@ namespace GeZi.DownloadEngine
                         // 「日志写着 11.9 MB/s 却已经触发换链」的错位（瞬时早就掉坑了）。
                         double smoothNow = e.DisplaySpeed > 0 ? e.DisplaySpeed : bpsNow;
                         if (bpsNow > peakBps) peakBps = bpsNow;
+                        if (smoothNow > peakSmoothBps) peakSmoothBps = smoothNow;
                         if (bpsNow > globalPeakBps) globalPeakBps = bpsNow;
 
                         // 2 秒一次、连续 3 次 = 6 秒确认，满足「降速后尽快反应」。
@@ -308,27 +316,33 @@ namespace GeZi.DownloadEngine
                             }
 
                             // 判据一（用户 2026-11-21 指定）：平滑速度跌破 9 MB/s。
-                            //   「这条线路本来就能跑到 9 兆以上」时才启用 —— 否则服务端
-                            //   整体只给 5 兆的线路上，这条判据会永远满足，变成无限空转换链。
+                            // 只在「本轮平滑峰值已经摸到 9 兆」之后才启用 —— 换链后速度是从
+                            // 0 慢慢爬的，爬升期平滑值必然低于 9，那时判定就是自杀：
+                            // 刚换完链还没爬上去又被判降速，于是无限换链、进度永远卡住。
                             const double AbsoluteFloorBps = 9.0 * 1024 * 1024;
-                            bool absArmed = globalPeakBps >= AbsoluteFloorBps * 1.15;
+                            bool absArmed = peakSmoothBps >= AbsoluteFloorBps;
                             bool lowAbs = absArmed && smoothNow < AbsoluteFloorBps;
 
                             // 判据二（兜底）：瞬时跌破本轮峰值 40%（原来的相对判据）。
                             bool lowRel = peakBps > 0 && bpsNow < peakBps * 0.4;
 
-                            bool low = lowAbs || lowRel;
+                            // 爬升期豁免：换链后的头 12 秒不算降速。这段时间连接刚重建、
+                            // 分片还在排队，速度天然很低，判了只会连环换链。
+                            bool inRampUp = (nowTicks - roundStartTicks) < 12000;
+
+                            bool low = !inRampUp && (lowAbs || lowRel);
                             lowStreak = low ? lowStreak + 1 : 0;
 
-                            // 这一轮还有没有希望：开局就得接近全局峰值。
-                            // 挡掉的是「服务端整体变慢」——那种情况换多少次都是同样的低速度，
-                            // 只会把时间耗在取链上，还会让连接池反复重建。
-                            bool worthHealing = globalPeakBps <= 0 || peakBps >= globalPeakBps * 0.6;
+                            // 这一轮还有没有希望：本轮平滑峰值要接近全局峰值。
+                            // 用平滑值而不是瞬时值 —— 瞬时峰值在爬升期会虚高（曾经冲到 14
+                            // 而平滑只有 8），拿它当证据会让「换链救不回来」的轮次反复触发。
+                            bool worthHealing = globalPeakBps <= 0 || peakSmoothBps >= globalPeakBps * 0.6;
 
                             // 换链**不限次数**（用户 2026-11-21 要求：大文件可能降速很多次）。
-                            // 但连续取链失败 3 次说明接口/网络有问题，把确认窗口拉到 30 秒，
-                            // 免得故障期间每 6 秒空打一次接口。
-                            int neededStreak = healFailStreak >= 3 ? 15 : 3;
+                            // 但连续取链失败、或连续换链后仍爬不到 9 兆时，逐步拉长窗口。
+                            int neededStreak = 3;
+                            if (healFailStreak >= 3 || healFutileStreak >= 3) neededStreak = 15;
+                            else if (healFutileStreak >= 1) neededStreak = 8;
 
                             if (lowStreak >= neededStreak
                                 && worthHealing
@@ -531,6 +545,10 @@ namespace GeZi.DownloadEngine
                         currentUrl = healed;
                         cancelled = false;
                         healFailStreak = 0;
+                        // 本轮换链前平滑峰值摸到过 9 兆 → 换链有效，清零；
+                        // 否则说明这条线路给不到 9 兆，换链救不回来，累计退避。
+                        if (peakSmoothBps >= 9.0 * 1024 * 1024) healFutileStreak = 0;
+                        else healFutileStreak++;
                         log?.Invoke(string.Format(
                             "降速自愈：已换新直链，继续续传（第 {0} 次，不限次数）", selfHealCount));
                         continue;
