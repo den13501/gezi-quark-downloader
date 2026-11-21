@@ -48,10 +48,10 @@ namespace GeZi.DownloadEngine.Transport
         public static readonly H2ChunkTransport Instance = new H2ChunkTransport();
 
         /// <summary>每个 host 初始开几条 h2 连接（不够时按需增长）。</summary>
-        public const int InitialConnections = 8;
+        public const int InitialConnections = 24;
 
         /// <summary>每个 host 最多开几条 h2 连接（够 32×48=1536 路并发）。</summary>
-        public const int MaxConnections = 32;
+        public const int MaxConnections = 96;
 
         /// <summary>
         /// 单条连接允许的在途流数，96 = 服务端上限（128）的 75%。
@@ -69,7 +69,7 @@ namespace GeZi.DownloadEngine.Transport
         /// （2026-11-21 上午 4 条 × 128 流就是这么崩的）。96 留 25% 余量。
         /// </para>
         /// </summary>
-        public const int MaxStreamsPerConnection = 96;
+        public const int MaxStreamsPerConnection = 32;
 
         /// <summary>连续失败几次就判定这条连接坏了、换一条新建的。</summary>
         private const int FailuresBeforeRetire = 3;
@@ -124,8 +124,13 @@ namespace GeZi.DownloadEngine.Transport
             Interlocked.Exchange(ref _lastPoolReportTicks, now);
 
             int retired = 0;
-            var parts = new List<string>(pool.Count);
-            foreach (var c in pool)
+            // 枚举副本：ReviveAll 会在 _gate 内替换池元素，直接枚举原 List
+            // 会抛「集合已修改」—— 连打日志都可能把下载炸掉。
+            List<Conn> snapshot;
+            try { lock (Instance._gate) snapshot = new List<Conn>(pool); }
+            catch { return; }
+            var parts = new List<string>(snapshot.Count);
+            foreach (var c in snapshot)
             {
                 if (c.Retired) { retired++; parts.Add("退"); continue; }
                 parts.Add(Volatile.Read(ref c.InFlight).ToString());
@@ -385,7 +390,7 @@ namespace GeZi.DownloadEngine.Transport
             // 3000 路时能拖掉两三成。60→20→8 秒，是逐轮实测压下来的。
             // 注意这是"两次数据到达之间"的超时，不是"读完一片"的超时：
             // 慢速流每读到一块就重置，不会被误杀。
-            handler.ReceiveDataTimeout = TimeSpan.FromSeconds(8);
+            handler.ReceiveDataTimeout = TimeSpan.FromSeconds(30);
 
             var client = new HttpClient(handler);
             // 请求级超时交给 handler 的四个超时；HttpClient 自己的超时会把
@@ -413,31 +418,45 @@ namespace GeZi.DownloadEngine.Transport
                 MaybeReviveAll();
                 AimdTick();
                 MaybeReportPool(host, pool);
-                Conn pick = null;
-                int bestInFlight = int.MaxValue;
-
                 int limit = Volatile.Read(ref _limitPerConn);
                 // 枚举副本：ReviveAll 会在 _gate 内替换池元素，直接枚举原 List
                 // 会抛「集合已修改」。
                 List<Conn> scan;
                 lock (_gate) scan = new List<Conn>(pool);
+
+                // 最空优先：先扫一遍挑在途最少的那条，再去占它的槽。
+                //
+                // 原来是「第一个有空槽的就立刻用」。后果是前几条连接被优先填满，
+                // 之后扩出来的连接永远排不上号 —— 日志里 32 条连接只有 7 条在飞、
+                // 另外 25 条长期是 0，就是这么来的。512 路全压在那 6 条 TCP 上，
+                // 每条扛 80 多路，每路分到的 TCP 时间片被摊得很薄，
+                // 于是大面积出现「实测 0 B/s」被判慢杀掉，再重连，再被杀。
+                // 现在多花一次扫描（24~96 次 int 读，可以忽略），把路数摊到整池上。
+                Conn pick = null;
+                int bestInFlight = int.MaxValue;
                 foreach (var c in scan)
                 {
                     if (c.Retired) continue;
-                    // 超过当前自适应上限的连接不再分派（刹车就是在这里生效的）。
-                    if (Volatile.Read(ref c.InFlight) >= limit) continue;
-                    // 有空槽就立刻用；TryWait 不阻塞。
-                    if (c.Slots.Wait(0))
-                    {
-                        Interlocked.Increment(ref c.InFlight);
-                        return c;
-                    }
                     int n = Volatile.Read(ref c.InFlight);
+                    // 超过当前自适应上限的连接不再分派（刹车就是在这里生效的）。
+                    if (n >= limit) continue;
                     if (n < bestInFlight)
                     {
                         bestInFlight = n;
                         pick = c;
                     }
+                }
+
+                if (pick != null)
+                {
+                    if (pick.Slots.Wait(0))
+                    {
+                        Interlocked.Increment(ref pick.InFlight);
+                        return pick;
+                    }
+                    await pick.Slots.WaitAsync(cancel).ConfigureAwait(false);
+                    Interlocked.Increment(ref pick.InFlight);
+                    return pick;
                 }
 
                 if (pick == null)
