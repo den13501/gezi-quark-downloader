@@ -38,6 +38,29 @@ namespace GeZi.DownloadEngine
     /// </summary>
     public static class FusionDownloader
     {
+        /// <summary>
+        /// h2 通道下的慢速绝对下限（字节/秒）。
+        /// <para>
+        /// 为什么 h2 不能用 h1 的 12KB/s：
+        /// h1 的一条 TCP 只承载一个分片，所以「单流速率」就等于「连接吞吐」，
+        /// 12KB/s 是一条连接好坏的合理分界线；
+        /// h2 的一条 TCP 承载几十条流，单流速率 = 连接吞吐 ÷ 流数。
+        /// 512 路分片摊在 8 条连接上、总速 5MB/s 时，单流只有 10KB/s ——
+        /// 这恰恰说明连接跑得很满，但 12KB/s 的尺子会把它判成「慢」。
+        /// </para>
+        /// <para>
+        /// 实测（2026-11-21，用户 3.74GB 文件 4088 分片）：
+        /// 日志「分片慢速：488/512 · 阈值 12.0 KB/s」——512 个分片里 488 个被判慢，
+        /// 于是不停抢占重发，瞬时流数冲破服务端每连接 128 条的上限，
+        /// 服务端 GOAWAY 关连接，整条连接上的分片同时失败。
+        /// </para>
+        /// <para>
+        /// 降到 2KB/s 后，判慢由「同时在飞分片速率中位数 × DynamicSlowRatio」主导：
+        /// 全员 10KB/s → 阈值 5KB/s → 全员合格；真掉队的（远低于同伴）照样被抓。
+        /// </para>
+        /// </summary>
+        private const long H2SlowFloorBps = 2L * 1024;
+
         /// <summary>未指定线程数时的默认并发。迅雷 CDN 单 IP 超过 16 并发会大量 503（实测）。</summary>
         public const int DefaultThreads = 16;
 
@@ -651,7 +674,14 @@ namespace GeZi.DownloadEngine
                 //   限流，256 路摊下来每路只有 10 KB/s，用 16KB/s 会把全部连接判成慢，
                 //   151 次重连全打在同一件事上（用户实测日志）。
                 //   job.SlowFloorBps = 0（自检/老路径）时退回引擎默认 16 KB/s。
-                LowestSpeedLimit = job.SlowFloorBps > 0 ? job.SlowFloorBps : 16L * 1024,
+                // 🚨 h2 通道必须用另一把尺子（见文件顶部 H2SlowFloorBps 的注释）：
+                //    h1 下「一条连接 = 一个分片」，12KB/s 说的就是这条连接的吞吐；
+                //    h2 下一条连接扛几十条流，单流速率 = 连接吞吐 ÷ 流数，
+                //    512 路摊在 8 条连接上时单流本来就只有 10KB/s 上下 ——
+                //    用 12KB/s 会把 95% 的分片判成慢，重连/抢占风暴反而把连接打爆。
+                LowestSpeedLimit = job.UseH2
+                    ? H2SlowFloorBps
+                    : (job.SlowFloorBps > 0 ? job.SlowFloorBps : 16L * 1024),
                 LowestSpeedLimitSeconds = 10,
                 MaxSpeedReconnects = 3,
                 // 整体限速判定（2026-11-05 恢复老引擎的机制）：
@@ -659,7 +689,12 @@ namespace GeZi.DownloadEngine
                 OverallSlowMinSamples = 4,
                 OverallSlowHoldMs = 30_000,
                 PreemptEndgameInflight = 3,
-                PreemptMinBps = 12L * 1024,
+                // 同上：抢占用的绝对下限也换尺子。
+                // 实测日志「分片慢速：488/512 · 阈值 12.0 KB/s」就是被这行顶出来的 ——
+                // max(12KB/s, 中位数×0.5) 里中位数只有 10KB/s，永远取到 12KB/s。
+                // 降到 2KB/s 后判据由「中位数 × PreemptSpeedRatio」主导：
+                // 全员 10KB/s → 阈值 5KB/s → 全员合格；真掉队的照抓。
+                PreemptMinBps = job.UseH2 ? H2SlowFloorBps : 12L * 1024,
                 ResumeStore = FileResumeStore.Instance,
                 Validator = IfRangeValidator.Instance,
                 // 2026-11-04：把「源文件指纹」传进下载服务，写入 .geziresume 的 sourcekey 行。

@@ -5,16 +5,24 @@
 // 取流实现：HTTP/2 多路复用（WinHTTP + WinHttpHandler）。
 //
 // 为什么要有它：
-//   现在的 h1 实现每个分片占一条 TCP。512 路并发 = 512 条连接到 CDN，
+//   原来的 h1 实现每个分片占一条 TCP。512 路并发 = 512 条连接到 CDN，
 //   启动瞬间要打 512 次 TLS 握手，代理/路由器/网卡全在这里排队，
 //   用户体感就是「一开始卡住、速度曲线一蹦一蹦」。
 //   夸克下载 CDN 实测支持 h2：ALPN 协商到 h2，服务端给 128 条并发流/连接、
-//   16MB 最大帧。也就是说 4 条 TCP 就够承载 512 路分片。
+//   16MB 最大帧。少几条 TCP 就能承载几百路分片。
 //
-// 为什么是 4 条连接：
-//   .NET Framework 版 WinHttpHandler 没有 EnableMultipleHttp2Connections，
-//   一个 handler 只会开一条 h2 连接。要 128×N 条流就得自己建 N 个 handler，
-//   这里取 4 个（4×128 = 512，正好覆盖默认并发）。
+// 为什么是 8 条连接 × 96 条流：
+//   · 服务端每连接上限 128 条流，96 只用到 75%，留出余量 ——
+//     顶满上限时任何一个探测/重试请求都会让瞬时流数超限，服务端直接
+//     GOAWAY 关掉整条连接，那条连接上所有分片同时失败（实测日志里那句
+//     `An error occurred while sending the request` 就是这么来的）。
+//   · 8 × 96 = 768 个槽，对 512 路并发留 50% 余量，抢占和重试都塞得下。
+//   · 连接数越多，故障域越小：一条连接挂掉最多带走 96 个分片，而不是 128。
+//   · 拥塞窗口是每条 TCP 独立的。8 条连接 = 8 个独立窗口，
+//     丢包只影响其中一条，不会像 4 条时那样一次收缩带走四分之一带宽。
+//   · 顺带绕开 WinHTTP 的 h2 连接级窗口不可调的问题：窗口不够大时，
+//     分片摊到多条连接上照样能跑满。
+//   · 8 次握手的代价对比原来 512 次，可以忽略。
 //
 // ⚠️ 这是**可选**通道，默认不启用（见 FusionDownloader 里 job.UseH2 的判断）。
 //    环境变量 GEZI_H2=1 才切过来，为的是能和 h1 直接对比、出问题一键退回。
@@ -38,15 +46,35 @@ namespace GeZi.DownloadEngine.Transport
         /// <summary>共享单例。</summary>
         public static readonly H2ChunkTransport Instance = new H2ChunkTransport();
 
-        /// <summary>
-        /// 每个 host 开几条 h2 连接。4 × 128 条流 = 512，与默认并发档位对齐。
-        /// </summary>
-        private const int ConnectionsPerHost = 4;
+        /// <summary>每个 host 开几条 h2 连接（见文件头的取值理由）。</summary>
+        public const int ConnectionsPerHost = 8;
+
+        /// <summary>单条连接允许的在途流数；服务端上限 128，这里留 25% 余量。</summary>
+        public const int MaxStreamsPerConnection = 96;
+
+        /// <summary>连续失败几次就判定这条连接坏了、换一条新建的。</summary>
+        private const int FailuresBeforeRetire = 3;
+
+        /// <summary>一条 h2 连接，带在途计数、槽位和健康状态。</summary>
+        private sealed class Conn
+        {
+            public HttpClient Client;
+            public readonly SemaphoreSlim Slots = new SemaphoreSlim(MaxStreamsPerConnection, MaxStreamsPerConnection);
+            public int InFlight;
+            public int Failures;
+            public volatile bool Retired;
+
+            public void Dispose()
+            {
+                Retired = true;
+                try { Client.Dispose(); } catch { }
+                try { Slots.Dispose(); } catch { }
+            }
+        }
 
         private readonly object _gate = new object();
-        private readonly Dictionary<string, HttpClient[]> _byHost =
-            new Dictionary<string, HttpClient[]>(StringComparer.OrdinalIgnoreCase);
-        private int _rr;
+        private readonly Dictionary<string, Conn[]> _pools =
+            new Dictionary<string, Conn[]>(StringComparer.OrdinalIgnoreCase);
 
         /// <inheritdoc />
         public string Name
@@ -54,44 +82,133 @@ namespace GeZi.DownloadEngine.Transport
             get { return "h2"; }
         }
 
-        /// <summary>
-        /// 按 host 轮询取一条连接。
-        /// <para>
-        /// 相同 host 的分片会被摊到 4 条连接上，每条连接各自跑满 128 条流；
-        /// 不同 host（多 CDN 节点）各有一组，互不干扰。
-        /// </para>
-        /// </summary>
-        private HttpClient Pick(string host)
+        private Conn[] PoolOf(string host)
         {
-            HttpClient[] arr;
             lock (_gate)
             {
-                if (!_byHost.TryGetValue(host, out arr))
+                Conn[] pool;
+                if (!_pools.TryGetValue(host, out pool))
                 {
-                    arr = new HttpClient[ConnectionsPerHost];
-                    for (int i = 0; i < arr.Length; i++)
-                    {
-                        var handler = new WinHttpHandler();
-                        // 不解压：量的是原始载荷，与 h1 通道行为一致。
-                        handler.AutomaticDecompression = DecompressionMethods.None;
-                        handler.SendTimeout = TimeSpan.FromSeconds(30);
-                        handler.ReceiveHeadersTimeout = TimeSpan.FromSeconds(30);
-                        // 读数据超时给足：大分片在弱网下慢是正常的，由分片看门狗判定卡死，
-                        // 这里只防「连接彻底没响应」。
-                        handler.ReceiveDataTimeout = TimeSpan.FromSeconds(60);
+                    pool = new Conn[ConnectionsPerHost];
+                    for (int i = 0; i < pool.Length; i++)
+                        pool[i] = Create();
+                    _pools[host] = pool;
+                }
+                return pool;
+            }
+        }
 
-                        var client = new HttpClient(handler);
-                        // 请求级超时交给 handler 的四个超时；HttpClient 自己的超时会把
-                        // 长时间传输的请求整体掐掉，正是 h1 通道被慢连接拖垮的原因之一。
-                        client.Timeout = Timeout.InfiniteTimeSpan;
-                        arr[i] = client;
+        private static Conn Create()
+        {
+            var handler = new WinHttpHandler();
+            // 不解压：量的是原始载荷，与 h1 通道行为一致。
+            handler.AutomaticDecompression = DecompressionMethods.None;
+            handler.SendTimeout = TimeSpan.FromSeconds(30);
+            handler.ReceiveHeadersTimeout = TimeSpan.FromSeconds(30);
+            // 读数据超时给足：大分片在弱网下慢是正常的，由分片看门狗判定卡死，
+            // 这里只防「连接彻底没响应」。
+            handler.ReceiveDataTimeout = TimeSpan.FromSeconds(60);
+
+            var client = new HttpClient(handler);
+            // 请求级超时交给 handler 的四个超时；HttpClient 自己的超时会把
+            // 长时间传输的请求整体掐掉。
+            client.Timeout = Timeout.InfiniteTimeSpan;
+
+            return new Conn { Client = client };
+        }
+
+        /// <summary>
+        /// 取一条连接并占用一个流槽。
+        /// <para>
+        /// 优先挑在途最少的健康连接：分片会自然摊到 8 条连接上，
+        /// 不会出现「一条连接扛 96 个、其余闲着」。
+        /// 全部槽位占满时排队等待（背压），而不是硬塞给服务端导致 GOAWAY。
+        /// </para>
+        /// </summary>
+        private async Task<Conn> AcquireAsync(string host, CancellationToken cancel)
+        {
+            Conn[] pool = PoolOf(host);
+
+            while (true)
+            {
+                Conn pick = null;
+                int bestInFlight = int.MaxValue;
+
+                foreach (var c in pool)
+                {
+                    if (c.Retired) continue;
+                    // 有空槽就立刻用；TryWait 不阻塞。
+                    if (c.Slots.Wait(0))
+                    {
+                        Interlocked.Increment(ref c.InFlight);
+                        return c;
                     }
-                    _byHost[host] = arr;
+                    int n = Volatile.Read(ref c.InFlight);
+                    if (n < bestInFlight)
+                    {
+                        bestInFlight = n;
+                        pick = c;
+                    }
+                }
+
+                if (pick == null)
+                {
+                    // 全被标记坏了：重建一条顶上，别让下载卡死。
+                    pick = ReviveOne(pool);
+                    if (pick == null) throw new IOException("h2 连接池不可用");
+                    continue;
+                }
+
+                await pick.Slots.WaitAsync(cancel).ConfigureAwait(false);
+                Interlocked.Increment(ref pick.InFlight);
+                return pick;
+            }
+        }
+
+        private Conn ReviveOne(Conn[] pool)
+        {
+            foreach (var c in pool)
+            {
+                if (!c.Retired) return c;
+            }
+            for (int i = 0; i < pool.Length; i++)
+            {
+                if (pool[i].Retired)
+                {
+                    pool[i] = Create();
+                    return pool[i];
                 }
             }
+            return null;
+        }
 
-            int n = Interlocked.Increment(ref _rr);
-            return arr[(n & int.MaxValue) % arr.Length];
+        private static void Release(Conn conn)
+        {
+            if (conn == null) return;
+            Interlocked.Decrement(ref conn.InFlight);
+            try { conn.Slots.Release(); } catch (ObjectDisposedException) { }
+        }
+
+        /// <summary>请求成功：清掉失败计数，让这条连接继续服役。</summary>
+        private static void MarkGood(Conn conn)
+        {
+            if (conn == null || conn.Retired) return;
+            Interlocked.Exchange(ref conn.Failures, 0);
+        }
+
+        /// <summary>
+        /// 请求失败：累计到阈值就把这条连接退役。
+        /// <para>
+        /// 必须真的换掉它 —— WinHTTP 对失败的 h2 请求不会自动重放，
+        /// 而坏连接还留在池子里被反复挑中，就是日志里「每隔 15 秒失败一次、
+        /// 连试三次全败」的成因。
+        /// </para>
+        /// </summary>
+        private static void MarkBad(Conn conn)
+        {
+            if (conn == null || conn.Retired) return;
+            if (Interlocked.Increment(ref conn.Failures) >= FailuresBeforeRetire)
+                conn.Dispose();   // Dispose 里置 Retired，下一个 Acquire 会跳过并重建
         }
 
         /// <inheritdoc />
@@ -99,73 +216,71 @@ namespace GeZi.DownloadEngine.Transport
         {
             if (request == null) throw new ArgumentNullException("request");
 
-            var req = new HttpRequestMessage(HttpMethod.Get, request.Url);
-            // 只有显式要 2.0，WinHTTP 才会去谈 ALPN；服务端不支持时它会自动退 h1.1，
-            // 所以这里不需要自己探测协议版本。
-            req.Version = new Version(2, 0);
-
-            if (request.End >= request.Start)
-                req.Headers.TryAddWithoutValidation("Range", "bytes=" + request.Start + "-" + request.End);
-            else if (request.Start > 0)
-                req.Headers.TryAddWithoutValidation("Range", "bytes=" + request.Start + "-");
-
-            if (!string.IsNullOrEmpty(request.UserAgent))
-                req.Headers.TryAddWithoutValidation("User-Agent", request.UserAgent);
-            if (!string.IsNullOrEmpty(request.Referer))
-                req.Headers.TryAddWithoutValidation("Referer", request.Referer);
-            if (!string.IsNullOrEmpty(request.Origin))
-                req.Headers.TryAddWithoutValidation("Origin", request.Origin);
-            if (!string.IsNullOrEmpty(request.Cookie))
-                req.Headers.TryAddWithoutValidation("Cookie", request.Cookie);
-            if (!string.IsNullOrEmpty(request.IfRange))
-                req.Headers.TryAddWithoutValidation("If-Range", request.IfRange);
-
-            // h1 通道由 HttpWebRequest 补这个头，h2 这边要自己写。
-            req.Headers.TryAddWithoutValidation("Accept", "*/*");
-
-            if (request.ExtraHeaders != null)
-            {
-                foreach (var kv in request.ExtraHeaders)
-                {
-                    if (string.IsNullOrEmpty(kv.Key)) continue;
-                    if (string.Equals(kv.Key, "Cookie", StringComparison.OrdinalIgnoreCase)) continue;
-                    if (string.Equals(kv.Key, "Host", StringComparison.OrdinalIgnoreCase)) continue;
-                    if (string.Equals(kv.Key, "Content-Length", StringComparison.OrdinalIgnoreCase)) continue;
-                    if (string.Equals(kv.Key, "Range", StringComparison.OrdinalIgnoreCase)) continue;
-                    if (string.Equals(kv.Key, "If-Range", StringComparison.OrdinalIgnoreCase)) continue;
-                    if (string.Equals(kv.Key, "Accept", StringComparison.OrdinalIgnoreCase)) continue;
-                    if (string.Equals(kv.Key, "User-Agent", StringComparison.OrdinalIgnoreCase)) continue;
-                    if (string.Equals(kv.Key, "Referer", StringComparison.OrdinalIgnoreCase)) continue;
-                    if (string.Equals(kv.Key, "Origin", StringComparison.OrdinalIgnoreCase)) continue;
-                    req.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
-                }
-            }
-
-            HttpResponseMessage resp;
+            Conn conn = await AcquireAsync(request.Host, cancel).ConfigureAwait(false);
+            HttpResponseMessage resp = null;
             try
             {
-                resp = await Pick(request.Host)
+                var req = new HttpRequestMessage(HttpMethod.Get, request.Url);
+                // 只有显式要 2.0，WinHTTP 才会去谈 ALPN；服务端不支持时它会自动退 1.1。
+                req.Version = new Version(2, 0);
+
+                if (request.End >= request.Start)
+                    req.Headers.TryAddWithoutValidation("Range", "bytes=" + request.Start + "-" + request.End);
+                else if (request.Start > 0)
+                    req.Headers.TryAddWithoutValidation("Range", "bytes=" + request.Start + "-");
+
+                if (!string.IsNullOrEmpty(request.UserAgent))
+                    req.Headers.TryAddWithoutValidation("User-Agent", request.UserAgent);
+                if (!string.IsNullOrEmpty(request.Referer))
+                    req.Headers.TryAddWithoutValidation("Referer", request.Referer);
+                if (!string.IsNullOrEmpty(request.Origin))
+                    req.Headers.TryAddWithoutValidation("Origin", request.Origin);
+                if (!string.IsNullOrEmpty(request.Cookie))
+                    req.Headers.TryAddWithoutValidation("Cookie", request.Cookie);
+                if (!string.IsNullOrEmpty(request.IfRange))
+                    req.Headers.TryAddWithoutValidation("If-Range", request.IfRange);
+
+                // h1 通道由 HttpWebRequest 补这个头，h2 这边要自己写。
+                req.Headers.TryAddWithoutValidation("Accept", "*/*");
+
+                if (request.ExtraHeaders != null)
+                {
+                    foreach (var kv in request.ExtraHeaders)
+                    {
+                        if (string.IsNullOrEmpty(kv.Key)) continue;
+                        if (string.Equals(kv.Key, "Cookie", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (string.Equals(kv.Key, "Host", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (string.Equals(kv.Key, "Content-Length", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (string.Equals(kv.Key, "Range", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (string.Equals(kv.Key, "If-Range", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (string.Equals(kv.Key, "Accept", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (string.Equals(kv.Key, "User-Agent", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (string.Equals(kv.Key, "Referer", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (string.Equals(kv.Key, "Origin", StringComparison.OrdinalIgnoreCase)) continue;
+                        req.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
+                    }
+                }
+
+                resp = await conn.Client
                     .SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancel)
                     .ConfigureAwait(false);
-            }
-            catch
-            {
-                req.Dispose();
-                throw;
-            }
 
-            Stream body = null;
-            try
-            {
-                body = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false);
+                Stream body = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false);
+
+                // 头必须在把 resp 交给 H2BodyStream 之前读出来。
+                string etag = HeaderOrNull(resp, "ETag");
+                string lastModified = HeaderOrNull(resp, "Last-Modified");
+                string range = HeaderOrNull(resp, "Content-Range");
 
                 var result = new ChunkResponse();
                 result.StatusCode = (int)resp.StatusCode;
-                result.Stream = new H2BodyStream(resp, body);
-                result.ETag = HeaderOrNull(resp, "ETag");
-                result.LastModified = HeaderOrNull(resp, "Last-Modified");
+                result.Stream = new H2BodyStream(resp, body, conn);
+                // 交出去了，下面的 catch 不要再动 resp
+                resp = null;
 
-                string range = HeaderOrNull(resp, "Content-Range");
+                result.ETag = etag;
+                result.LastModified = lastModified;
+
                 if (!string.IsNullOrEmpty(range))
                 {
                     // bytes 0-1023/186678707
@@ -187,14 +302,18 @@ namespace GeZi.DownloadEngine.Transport
                     }
                 }
 
+                MarkGood(conn);
                 ConnectionCounter.OnOpened();
                 result.Counted = true;
                 return result;
             }
             catch
             {
-                if (body != null) { try { body.Dispose(); } catch { } }
-                try { resp.Dispose(); } catch { }
+                // 交给 H2BodyStream 之前失败，属于「这条连接自己出了问题」，
+                // 累计到阈值就退役，下次换一条新的。
+                MarkBad(conn);
+                if (resp != null) { try { resp.Dispose(); } catch { } }
+                Release(conn);
                 throw;
             }
         }
@@ -208,25 +327,40 @@ namespace GeZi.DownloadEngine.Transport
             }
             return null;
         }
+
+        /// <summary>给 <see cref="H2BodyStream"/> 归还流槽用（响应体释放时调用）。</summary>
+        internal static void ReleaseSlot(object conn)
+        {
+            var c = conn as Conn;
+            if (c != null) Release(c);
+        }
     }
 
     /// <summary>
-    /// 把 h2 响应体包一层，保证 <c>Dispose</c> 时连响应一起放掉。
+    /// 把 h2 响应体包一层，保证 <c>Dispose</c> 时连响应和流槽一起放掉。
     /// <para>
     /// 只用 <c>ReadAsStreamAsync</c> 拿到的流、不释放 <see cref="HttpResponseMessage"/>，
-    /// 会让这条流在连接上一直挂着不 reset —— 512 路并发下很快就把 128 条流槽占满，
-    /// 表现是「下到一半所有分片一起停住」。这不是理论问题，必须成对释放。
+    /// 会让这条流在连接上一直挂着不 reset —— 512 路并发下很快就把流槽占满，
+    /// 表现是「下到一半所有分片一起停住」。释放流槽同理，漏一个就少一个。
     /// </para>
     /// </summary>
     internal sealed class H2BodyStream : Stream
     {
         private readonly HttpResponseMessage _resp;
         private readonly Stream _inner;
+        private readonly object _conn;
+        private int _disposed;
 
-        public H2BodyStream(HttpResponseMessage resp, Stream inner)
+        public H2BodyStream(HttpResponseMessage resp, Stream inner, object conn)
         {
             _resp = resp;
             _inner = inner;
+            _conn = conn;
+        }
+
+        public HttpResponseMessage Response
+        {
+            get { return _resp; }
         }
 
         public override bool CanRead { get { return true; } }
@@ -256,10 +390,12 @@ namespace GeZi.DownloadEngine.Transport
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing)
+            if (disposing && Interlocked.Exchange(ref _disposed, 1) == 0)
             {
                 try { _inner.Dispose(); } catch { }
                 try { _resp.Dispose(); } catch { }
+                // 归还流槽：漏掉一次，这条连接就永久少一个槽。
+                H2ChunkTransport.ReleaseSlot(_conn);
             }
             base.Dispose(disposing);
         }
