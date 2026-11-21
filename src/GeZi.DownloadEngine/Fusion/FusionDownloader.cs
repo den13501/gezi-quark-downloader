@@ -188,6 +188,41 @@ namespace GeZi.DownloadEngine
             //   ② 当前速度是否已跌到本轮峰值的 40% 以下且持续 6 秒
             double globalPeakBps = 0;
 
+            // ---------------- 直链池（轮换） ----------------
+            //
+            // 2026-11-21 实测：服务端给一条新直链的突发窗口只有 20~40 秒
+            // （13:40 那轮 40.55 MB/s 在 20 秒内掉到 4.15），之后回落到 shaping 水平。
+            // 所以「换链」本身确实是有效的提速手段 —— 用户实测每次换链速度都会回升。
+            //
+            // 但每次换链都要重新取链，而夸克的 23018 风控正是按「取链频率」触发的：
+            // 换链越勤，越容易被判定成异常客户端，反而把配额压得更低。
+            //
+            // 解法：把「取链」和「换链」解耦。一次取 N 条直链存进池子，
+            // 换链时从池子里轮换下一条，池子用完才重新取链。
+            // 换链频率不变（每次都拿到新突发窗口），取链次数降到 1/N。
+            //
+            // 代价：同一时间只用一条链，不再并行分流。并行分流本来就没有收益
+            // （同 IP 共用配额，日志里三链峰值 16.7 低于单链 20.95），
+            // 还要多付几个连接池的握手成本，所以这里直接退回单链。
+            var linkPool = new System.Collections.Generic.List<string>();
+            int linkPoolCursor = 0;
+            if (job.AlternateUrls != null)
+            {
+                foreach (string u in job.AlternateUrls)
+                {
+                    if (!string.IsNullOrEmpty(u)) linkPool.Add(u);
+                }
+            }
+            if (linkPool.Count > 0)
+            {
+                // 池子第一条当主链，其余留给换链时轮换。
+                currentUrl = linkPool[0];
+                linkPoolCursor = 1;
+                // 清掉多链配置：轮换模式下同一时间只跑一条链，
+                // 否则引擎会把分片按取模摊到 N 条链上，等于并行消耗同一批突发窗口。
+                job.AlternateUrls = null;
+            }
+
             // 分链速度：计数器跨轮存活（自愈重连不该把「哪条链下了多少」清零），
             // 每 2 秒做一次差分，结果随进度一起报给 UI。
             int linkSlots = 0;
@@ -500,17 +535,43 @@ namespace GeZi.DownloadEngine
                     selfHealCount++;
 
                     string healed = null;
-                    // 多链模式：一次把 N 条全换掉（第 0 条当主链）。分开换会留下过期备链，
-                    // 而分片与链是取模绑定的，旧链过期 = 那一批分片永久失败。
-                    if (job.AlternateUrlsRefresher != null)
+                    bool fromPool = false;
+
+                    // 先轮换池子：池里的直链是同一批取出来的，换链不需要再打取链接口。
+                    // 这是把「取链频率」和「换链频率」解耦的关键 —— 换链照旧勤，
+                    // 但取链次数降到 1/N，避开 23018「取链频率过快」的风控。
+                    while (linkPoolCursor < linkPool.Count)
+                    {
+                        string pooled = linkPool[linkPoolCursor];
+                        linkPoolCursor++;
+                        if (!string.IsNullOrEmpty(pooled)
+                            && !string.Equals(pooled, currentUrl, StringComparison.Ordinal))
+                        {
+                            healed = pooled;
+                            fromPool = true;
+                            break;
+                        }
+                    }
+
+                    // 池子用完才重新取链，一次取 N 条重新填满池子。
+                    if (string.IsNullOrEmpty(healed) && job.AlternateUrlsRefresher != null)
                     {
                         try
                         {
                             System.Collections.Generic.IList<string> fresh = await job.AlternateUrlsRefresher(cancel).ConfigureAwait(false);
                             if (fresh != null && fresh.Count > 0)
                             {
-                                job.AlternateUrls = fresh;
-                                healed = fresh[0];
+                                linkPool.Clear();
+                                foreach (string u in fresh)
+                                {
+                                    if (!string.IsNullOrEmpty(u)) linkPool.Add(u);
+                                }
+                                linkPoolCursor = 0;
+                                if (linkPool.Count > 0)
+                                {
+                                    healed = linkPool[0];
+                                    linkPoolCursor = 1;
+                                }
                             }
                         }
                         catch (OperationCanceledException)
@@ -523,6 +584,8 @@ namespace GeZi.DownloadEngine
                             log?.Invoke("降速自愈重取多链失败：" + ex.Message);
                         }
                     }
+
+                    // 兜底：没有多链取链器时走单链取链。
                     if (string.IsNullOrEmpty(healed) && job.LinkRefresher != null)
                     {
                         try
@@ -538,13 +601,14 @@ namespace GeZi.DownloadEngine
                         {
                             log?.Invoke("降速自愈重新取链失败：" + ex.Message);
                         }
-                        // 只拿到一条 —— 旧备链已不可信，索性退回单链，别让它们继续吃分片。
-                        if (!string.IsNullOrEmpty(healed)) job.AlternateUrls = null;
                     }
 
                     if (!string.IsNullOrEmpty(healed))
                     {
                         currentUrl = healed;
+                        // 轮换模式下始终单链：清掉多链配置，避免分片被取模摊到 N 条链上，
+                        // 那等于并行消耗同一批突发窗口。
+                        job.AlternateUrls = null;
                         cancelled = false;
                         healFailStreak = 0;
                         // 本轮换链前平滑峰值摸到过 9 兆 → 换链有效，清零；
@@ -552,7 +616,10 @@ namespace GeZi.DownloadEngine
                         if (peakSmoothBps >= 9.0 * 1024 * 1024) healFutileStreak = 0;
                         else healFutileStreak++;
                         log?.Invoke(string.Format(
-                            "降速自愈：已换新直链，继续续传（第 {0} 次，不限次数）", selfHealCount));
+                            "降速自愈：{0}，继续续传（第 {1} 次，不限次数；池内剩余 {2} 条）",
+                            fromPool ? "已切池内下一条直链" : "已换新直链",
+                            selfHealCount,
+                            Math.Max(0, linkPool.Count - linkPoolCursor)));
                         continue;
                     }
 
@@ -666,6 +733,10 @@ namespace GeZi.DownloadEngine
                     if (!string.IsNullOrEmpty(fresh))
                     {
                         currentUrl = fresh;
+                        // 签名错误说明这一批直链真的过期了，池子里剩下的同批链也不可信，
+                        // 清空池子免得下一轮自愈切到一条同样失效的链上。
+                        linkPool.Clear();
+                        linkPoolCursor = 0;
                         // 不清空 package：进度在 .geziresume 里，下一次尝试会自动接续。
                         continue;
                     }
