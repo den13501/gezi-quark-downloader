@@ -887,8 +887,25 @@ namespace GeZi.Providers.Quark
         /// 择优能明显减少下载中途 403/断流。
         /// 只在"全部入口都失败"时才抛异常，单个入口失败不影响整体。
         /// </summary>
-        public async Task<List<DownloadLink>> GetDownloadAsync(IList<string> fids)
+        /// <summary>
+        /// 取我的网盘直链。
+        /// </summary>
+        /// <param name="fids">文件 fid。</param>
+        /// <param name="collectAll">
+        /// true = 把所有入口的结果合并返回（按 host 去重），用于「多 CDN 节点分摊」。
+        /// 默认 false 保持原行为：入口 1 达标就收工。
+        /// <para>
+        /// 为什么要这个：夸克每个 CDN 域名后面挂着 8 台服务器（实测
+        /// dl-pc-zb 是 180.97.232.x，dl-pc-sz 是 140.249.111.x，两段完全不同），
+        /// 但 WinHTTP 对同一个域名只用一个 IP。只走一个入口 = 8 条连接全压在
+        /// 同一台机器上，额度被单机卡死；把不同入口拿到的不同域名一起用，
+        /// 才谈得上「多节点叠加」。
+        /// </para>
+        /// </param>
+        public async Task<List<DownloadLink>> GetDownloadAsync(IList<string> fids, bool collectAll = false)
         {
+            if (collectAll) return await GetDownloadCollectAllAsync(fids).ConfigureAwait(false);
+
             var attempts = new[]
             {
                 // 入口 1：PC 客户端入口（常规最优）
@@ -920,7 +937,8 @@ namespace GeZi.Providers.Quark
                             best = list;
 
                         // 快速路径：入口 1 质量已达标就收工，不再问其余入口
-                        if (ai == 0 && AvgScore(list) >= FastPathScore)
+                        // （collectAll 时不能提前收工，否则拿不到其他域名的候选）
+                        if (!collectAll && ai == 0 && AvgScore(list) >= FastPathScore)
                             return list;
                     }
                     else
@@ -938,6 +956,45 @@ namespace GeZi.Providers.Quark
                 return best;
             if (lastRes != null)
                 return ParseDownloadData(Get(AsDict(lastRes), "data"));
+            throw new QuarkApiException(lastErr ?? "获取直链失败");
+        }
+
+        public async Task<List<DownloadLink>> GetDownloadCollectAllAsync(IList<string> fids)
+        {
+            var all = new List<DownloadLink>();
+            var seenHost = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var attempts = new[]
+            {
+                DownloadQuery("uc_param_str", ""),
+                DownloadQuery("uc_param_str", "", "entry", "ft"),
+                DownloadQuery("uc_param_str", "", "fr", "android"),
+            };
+            object lastRes = null;
+            string lastErr = null;
+            foreach (var q in attempts)
+            {
+                try
+                {
+                    var res = await RequestAsync(HttpMethod.Post,
+                        _apiBase + "/1/clouddrive/file/download", q,
+                        new { fids = fids }).ConfigureAwait(false);
+                    Check(res, "获取直链");
+                    lastRes = res;
+                    var list = ParseDownloadData(Get(AsDict(res), "data"));
+                    if (list == null) continue;
+                    foreach (var l in list)
+                    {
+                        if (string.IsNullOrEmpty(l.DownloadUrl)) continue;
+                        string host;
+                        try { host = new Uri(l.DownloadUrl).Host; } catch { continue; }
+                        if (!seenHost.Add(host)) continue;   // 同域名只留第一个
+                        all.Add(l);
+                    }
+                }
+                catch (QuarkApiException ex) { lastErr = ex.Message; }
+            }
+            if (all.Count > 0) return all;
+            if (lastRes != null) return ParseDownloadData(Get(AsDict(lastRes), "data"));
             throw new QuarkApiException(lastErr ?? "获取直链失败");
         }
 

@@ -46,10 +46,12 @@ internal class ChunkDownloader
     private void ConfigurationPropertyChanged(object sender, PropertyChangedEventArgs e)
     {
         _logger?.LogDebug($"配置项 {e.PropertyName} 已变更");
-        if (e.PropertyName == nameof(_configuration.MaximumBytesPerSecond) &&
-            _sourceStream?.CanRead == true)
+        if (e.PropertyName == nameof(_configuration.MaximumBytesPerSecond))
         {
-            _sourceStream.BandwidthLimit = _configuration.MaximumSpeedPerChunk;
+            // 全局限速器直接吃总速率，不再按并发均分。
+            GlobalRateLimiter.Instance.SetRate(_configuration.MaximumBytesPerSecond);
+            if (_sourceStream?.CanRead == true)
+                _sourceStream.BandwidthLimit = _configuration.MaximumSpeedPerChunk;
         }
     }
 
@@ -266,7 +268,9 @@ internal class ChunkDownloader
                     _logger?.LogDebug($"分片 {Chunk.Id} 已连接：HTTP {response.StatusCode}，通道 {_transport.Name}");
                     if (response.Stream != null)
                     {
-                        using (_sourceStream = new ThrottledStream(response.Stream, _configuration.MaximumSpeedPerChunk))
+                        // 走全局限速：所有分片共享一个令牌桶，而不是每片均分的固定额度。
+                        using (_sourceStream = new ThrottledStream(response.Stream,
+                            _configuration.MaximumSpeedPerChunk, GlobalRateLimiter.Instance))
                         {
                             await ReadStream(_sourceStream, pauseToken, cancelToken).ConfigureAwait(false);
                         }

@@ -168,7 +168,7 @@ namespace GeZi
                 var pick = ownFiles[0];
                 Append("ownFile=" + pick.Name + " size=" + pick.Size);
                 via = "own";
-                links = await cli.GetDownloadAsync(new List<string> { pick.Fid }).ConfigureAwait(false);
+                links = await cli.GetDownloadAsync(new List<string> { pick.Fid }, true).ConfigureAwait(false);
             }
             else
             {
@@ -190,9 +190,26 @@ namespace GeZi
                 links = await cli.GetDownloadAsync(saved).ConfigureAwait(false);
             }
             var link = links == null ? null : links.FirstOrDefault(l => !string.IsNullOrEmpty(l.DownloadUrl));
+            if (links != null)
+            {
+                int idx = 0;
+                foreach (var l in links)
+                {
+                    if (string.IsNullOrEmpty(l.DownloadUrl)) continue;
+                    Append("  候选[" + (idx++) + "] host=" + new Uri(l.DownloadUrl).Host
+                        + " len=" + l.DownloadUrl.Length + " name=" + l.Name);
+                }
+                Append("候选总数=" + (links == null ? 0 : links.Count));
+            }
             if (link == null)
             {
                 Append("NO_LINK 取直链失败");
+                return;
+            }
+            // 只为看候选列表，不再跑吞吐阶段
+            if (args.Length > 4 && string.Equals(args[4], "probe", StringComparison.Ordinal))
+            {
+                Append("DONE");
                 return;
             }
 

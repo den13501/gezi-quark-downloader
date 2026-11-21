@@ -16,6 +16,13 @@ internal class ThrottledStream : Stream
     private Bandwidth _bandwidth;
 
     /// <summary>
+    /// 非 null 时走**全局限速**（所有分片共享一个令牌桶），
+    /// 否则沿用原来的「每片均分」本地域。
+    /// 见 <see cref="GlobalRateLimiter"/> 里为什么必须改成全局。
+    /// </summary>
+    private readonly GlobalRateLimiter _globalLimiter;
+
+    /// <summary>
     ///     Initializes a new instance of the <see cref="T:ThrottledStream" /> class.
     /// </summary>
     /// <param name="baseStream">The base stream.</param>
@@ -23,6 +30,15 @@ internal class ThrottledStream : Stream
     /// <exception cref="ArgumentNullException">Thrown when <see cref="baseStream" /> is a null reference.</exception>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when <see cref="BandwidthLimit" /> is a negative value.</exception>
     public ThrottledStream(Stream baseStream, long bandwidthLimit)
+        : this(baseStream, bandwidthLimit, null)
+    {
+    }
+
+    /// <summary>
+    /// 带全局限速器的构造：<paramref name="globalLimiter"/> 非 null 时，
+    /// <paramref name="bandwidthLimit"/> 被忽略，节流全部交给全局令牌桶。
+    /// </summary>
+    public ThrottledStream(Stream baseStream, long bandwidthLimit, GlobalRateLimiter globalLimiter)
     {
         if (bandwidthLimit < 0)
         {
@@ -31,6 +47,7 @@ internal class ThrottledStream : Stream
         }
 
         _baseStream = baseStream ?? throw new ArgumentNullException(nameof(baseStream));
+        _globalLimiter = globalLimiter;
         BandwidthLimit = bandwidthLimit;
     }
 
@@ -122,10 +139,19 @@ internal class ThrottledStream : Stream
 
     private async Task Throttle(int transmissionVolume)
     {
-        // Make sure the buffer isn't empty.
-        if (BandwidthLimit > 0 && transmissionVolume > 0)
+        if (transmissionVolume <= 0) return;
+
+        // 全局限速优先：所有分片共用一个令牌桶，额度能互相借用。
+        if (_globalLimiter != null)
         {
-            // Calculate the time to sleep.
+            await _globalLimiter.AcquireAsync(transmissionVolume, CancellationToken.None)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        // 老路径（每片均分），仅在没有全局限速器时使用。
+        if (BandwidthLimit > 0)
+        {
             _bandwidth.CalculateSpeed(transmissionVolume);
             await Sleep(_bandwidth.PopSpeedRetrieveTime()).ConfigureAwait(false);
         }

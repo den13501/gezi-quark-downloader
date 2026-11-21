@@ -46,11 +46,23 @@ namespace GeZi.DownloadEngine.Transport
         /// <summary>共享单例。</summary>
         public static readonly H2ChunkTransport Instance = new H2ChunkTransport();
 
-        /// <summary>每个 host 开几条 h2 连接（见文件头的取值理由）。</summary>
-        public const int ConnectionsPerHost = 8;
+        /// <summary>每个 host 初始开几条 h2 连接（不够时按需增长）。</summary>
+        public const int InitialConnections = 8;
 
-        /// <summary>单条连接允许的在途流数；服务端上限 128，这里留 25% 余量。</summary>
-        public const int MaxStreamsPerConnection = 96;
+        /// <summary>每个 host 最多开几条 h2 连接（够 32×48=1536 路并发）。</summary>
+        public const int MaxConnections = 32;
+
+        /// <summary>
+        /// 单条连接允许的在途流数。
+        /// <para>
+        /// 48 = 服务端上限（128）的 37.5%，刻意留这么多余量：
+        /// 实测 4 条 × 128 流顶满上限时，任何探测/重试都会让瞬时流数超限，
+        /// 服务端直接 GOAWAY 关掉整条连接，那条连接上的分片一起失败。
+        /// 48 流下连坐范围也小得多，且每条 TCP 的拥塞窗口只服务 48 条流，
+        /// 丢一个包时被拖慢的流少一半。
+        /// </para>
+        /// </summary>
+        public const int MaxStreamsPerConnection = 48;
 
         /// <summary>连续失败几次就判定这条连接坏了、换一条新建的。</summary>
         private const int FailuresBeforeRetire = 3;
@@ -97,21 +109,21 @@ namespace GeZi.DownloadEngine.Transport
         /// · 只有 1 条连接在跑、其余 7 条是 0        → 连接池出问题，要修。
         /// </para>
         /// </summary>
-        private static void MaybeReportPool(string host, Conn[] pool)
+        private static void MaybeReportPool(string host, List<Conn> pool, bool force = false)
         {
             long now = DateTime.UtcNow.Ticks;
             long last = Interlocked.Read(ref _lastPoolReportTicks);
-            if (last != 0 && now - last < 20 * TimeSpan.TicksPerMillisecond * 1000) return;
+            if (!force && last != 0 && now - last < 20 * TimeSpan.TicksPerMillisecond * 1000) return;
             Interlocked.Exchange(ref _lastPoolReportTicks, now);
 
             int retired = 0;
-            var parts = new List<string>(pool.Length);
+            var parts = new List<string>(pool.Count);
             foreach (var c in pool)
             {
                 if (c.Retired) { retired++; parts.Add("退"); continue; }
                 parts.Add(Volatile.Read(ref c.InFlight).ToString());
             }
-            WriteLog("[h2] " + host + " 在途分布 " + string.Join("/", parts)
+            WriteLog("[h2] " + host + " 连接数=" + pool.Count + " 在途分布 " + string.Join("/", parts)
                 + " 上限=" + Volatile.Read(ref _limitPerConn) + " 退役=" + retired);
         }
 
@@ -133,8 +145,7 @@ namespace GeZi.DownloadEngine.Transport
             if (next < cur)
             {
                 Volatile.Write(ref _limitPerConn, next);
-                WriteLog("[h2] 连接故障，在途上限降到 " + next + " 流/连接（" + ConnectionsPerHost + " 连接共 "
-                    + (next * ConnectionsPerHost) + " 路）");
+                WriteLog("[h2] 连接故障，在途上限降到 " + next + " 流/连接");
             }
         }
 
@@ -202,8 +213,8 @@ namespace GeZi.DownloadEngine.Transport
         }
 
         private readonly object _gate = new object();
-        private readonly Dictionary<string, Conn[]> _pools =
-            new Dictionary<string, Conn[]>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, List<Conn>> _pools =
+            new Dictionary<string, List<Conn>>(StringComparer.OrdinalIgnoreCase);
 
         /// <inheritdoc />
         public string Name
@@ -211,16 +222,16 @@ namespace GeZi.DownloadEngine.Transport
             get { return "h2"; }
         }
 
-        private Conn[] PoolOf(string host)
+        private List<Conn> PoolOf(string host)
         {
             lock (_gate)
             {
-                Conn[] pool;
+                List<Conn> pool;
                 if (!_pools.TryGetValue(host, out pool))
                 {
-                    pool = new Conn[ConnectionsPerHost];
-                    for (int i = 0; i < pool.Length; i++)
-                        pool[i] = Create();
+                    pool = new List<Conn>(MaxConnections);
+                    for (int i = 0; i < InitialConnections; i++)
+                        pool.Add(Create());
                     _pools[host] = pool;
                 }
                 return pool;
@@ -258,7 +269,7 @@ namespace GeZi.DownloadEngine.Transport
         /// </summary>
         private async Task<Conn> AcquireAsync(string host, CancellationToken cancel)
         {
-            Conn[] pool = PoolOf(host);
+            List<Conn> pool = PoolOf(host);
 
             while (true)
             {
@@ -289,9 +300,15 @@ namespace GeZi.DownloadEngine.Transport
 
                 if (pick == null)
                 {
-                    // 全被标记坏了：重建一条顶上，别让下载卡死。
+                    // 全都被标记退役：重建一条顶上，别让下载卡死。
                     pick = ReviveOne(pool);
-                    if (pick == null) throw new IOException("h2 连接池不可用");
+                    if (pick == null)
+                    {
+                        // 没有可复用的退役连接 —— 说明是「并发比池子大」，
+                        // 按需扩容（上限 MaxConnections），而不是让请求排队干等。
+                        if (Grow(pool, host)) continue;
+                        throw new IOException("h2 连接池已满且全部占用");
+                    }
                     continue;
                 }
 
@@ -301,23 +318,38 @@ namespace GeZi.DownloadEngine.Transport
             }
         }
 
-        private Conn ReviveOne(Conn[] pool)
+        private Conn ReviveOne(List<Conn> pool)
         {
-            foreach (var c in pool)
-            {
-                if (!c.Retired) return c;
-            }
-            for (int i = 0; i < pool.Length; i++)
+            for (int i = 0; i < pool.Count; i++)
             {
                 Conn old = pool[i];
                 if (!old.Retired) continue;
                 // 在途请求还没跑完的先别动它，避免又出现「已关闭 Safe handle」。
                 if (Volatile.Read(ref old.InFlight) > 0) continue;
-                pool[i] = Create();
+                Conn fresh = Create();
+                pool[i] = fresh;
                 old.Dispose();
-                return pool[i];
+                return fresh;
             }
             return null;
+        }
+
+        /// <summary>
+        /// 池子不够用（并发大于现有连接能承载的流数）时扩容一条，返回是否成功。
+        /// <para>
+        /// 为什么不在开始就开满：连接数是按并发需求长的。512 路只要 11 条，
+        /// 开满 32 条纯属浪费；而 1024 路时又必须能长到 22 条以上。
+        /// </para>
+        /// </summary>
+        private bool Grow(List<Conn> pool, string host)
+        {
+            lock (_gate)
+            {
+                if (pool.Count >= MaxConnections) return false;
+                pool.Add(Create());
+                MaybeReportPool(host, pool, true);
+                return true;
+            }
         }
 
         private static void Release(Conn conn)

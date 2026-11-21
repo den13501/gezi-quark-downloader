@@ -531,6 +531,10 @@ namespace GeZi.DownloadEngine
             string expectedSha1,
             string expectedSha256)
         {
+            // 全局限速器按总速率设置，所有分片共享一个令牌桶。
+            // 原来是「总速率 ÷ 并发数」每片各一份，跑不满的分片会把额度浪费掉。
+            GlobalRateLimiter.Instance.SetRate(job.MaxTotalSpeedBytes);
+
             var request = new RequestConfiguration();
             if (!string.IsNullOrEmpty(job.UserAgent))
             {
@@ -589,7 +593,15 @@ namespace GeZi.DownloadEngine
             {
                 effWindow = (long)eff * 512L * 1024L;
                 if (effWindow < 32L * 1024 * 1024) effWindow = 32L * 1024 * 1024;
-                if (effWindow > 128L * 1024 * 1024) effWindow = 128L * 1024 * 1024;
+                // 🚨 2026-11-21：上限从 128MB 提到 512MB，并按并发分档。
+                //    128MB 是 512 路时的天花板（并发 × 512KB = 256MB 已经被截断过），
+                //    并发上到 1024 路后乱序堆积能到 900MB 量级，窗口不够就会
+                //    大面积等磁盘 —— 表现是「冲到一半卡住不动」，而这跟网络无关。
+                //    分档而不是一律放宽，是为了让 128 路这类小任务别白占内存。
+                long windowCap = eff <= 128 ? 128L * 1024 * 1024
+                    : eff <= 512 ? 256L * 1024 * 1024
+                    : 512L * 1024 * 1024;
+                if (effWindow > windowCap) effWindow = windowCap;
             }
 
             // 🚨 机械盘必须放大写合并批次（2026-10-24 补的缺口）。
