@@ -115,6 +115,9 @@ namespace GeZi.Core.Support
                 return true;   // 没给原因，按可重试处理（保守）
 
             // —— 重试也没用的：直接判终局 ——
+            // 2026-11-21：安装包缺 DLL（程序集加载失败）。重试只会让用户多等几轮，
+            // 真正要做的是重新解压，所以直接判终局、把原因摆到界面上。
+            if (message.IndexOf("缺少运行库文件", StringComparison.Ordinal) >= 0) return false;
             if (message.IndexOf("内容校验失败", StringComparison.Ordinal) >= 0) return false;
             if (message.IndexOf("不一致", StringComparison.Ordinal) >= 0) return false;
             if (message.IndexOf("磁盘空间", StringComparison.Ordinal) >= 0) return false;

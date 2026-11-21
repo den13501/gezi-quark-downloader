@@ -58,6 +58,27 @@ REQUIRED_BINARIES = [
     "GeZi.Providers.dll",
 ]
 
+# 🚨🚨 2026-11-21：h2 传输层依赖，**必须打进包**。
+#
+# 漏掉它们的后果是「包能启动、点下载就崩」：
+#   分片 0 发生致命错误，未能加载文件或程序集
+#   "System.Net.Http.WinHttpHandler, Version=4.0.5.0" 或它的某一个依赖项。
+# 用户看到的是「写盘失败」，完全指不到真正原因。
+#
+# 为什么以前没在列表里：h2 是 2026-11-21 才默认开启的，之前 GEZI_H2=1 只在作者本地跑，
+# bin 目录里有这些 DLL，所以「作者机上一切正常」。一旦别人拿到包、h2 走默认开启，
+# 就必然踩空。四行 assemblyBinding 早就写在 exe.config 里，白名单却没人同步。
+#
+# ⚠️ 以后往 exe.config 加 bindingRedirect，这个列表必须同步 ——
+#    下面 build_stage 里的 check_binding_targets 会硬性拦截漏配。
+H2_DEPENDENCIES = [
+    "System.Net.Http.WinHttpHandler.dll",
+    "System.Buffers.dll",
+    "System.Memory.dll",
+    "System.Numerics.Vectors.dll",
+    "System.Runtime.CompilerServices.Unsafe.dll",
+]
+
 OPTIONAL_BINARIES = [
     # 原生依赖（扫码登录 TLS 桥接 + VC 运行库）
     "libssl-3-x64.dll",
@@ -151,6 +172,54 @@ def collect(stage_files: dict[str, str], src: str, name: str, required: bool) ->
     return True
 
 
+# .NET Framework 自带、不需要随包分发的程序集。
+# 只有出现在这个集合里才会被 bindingRedirect 校验放行。
+FRAMEWORK_ASSEMBLIES = {
+    "System.Net.Http",
+    "System.Runtime",
+    "System.Runtime.Serialization",
+    "System.ServiceModel",
+    "mscorlib",
+    "System",
+    "System.Core",
+    "System.Xml",
+    "System.Web",
+    "System.Windows.Forms",
+    "PresentationFramework",
+    "PresentationCore",
+    "WindowsBase",
+}
+
+
+def check_binding_targets(config_path: str, staged_names: set[str]) -> list[str]:
+    """返回「exe.config 里声明了、但包里没有」的程序集文件名列表。
+
+    只校验 ``<assemblyBinding>`` 段内的 ``<assemblyIdentity name="...">``。
+    框架自带程序集（见 ``FRAMEWORK_ASSEMBLIES``）不参与校验 ——
+    它们由 .NET Framework 提供，不该进发布包。
+    """
+    try:
+        with open(config_path, "r", encoding="utf-8-sig") as f:
+            text = f.read()
+    except OSError:
+        return []
+
+    marker = "<assemblyBinding"
+    idx = text.find(marker)
+    if idx < 0:
+        return []
+
+    missing: list[str] = []
+    for m in re.finditer(r'<assemblyIdentity[^>]*\bname="([^"]+)"', text[idx:]):
+        name = m.group(1).strip()
+        if not name or name in FRAMEWORK_ASSEMBLIES:
+            continue
+        dll = name if name.lower().endswith(".dll") else name + ".dll"
+        if dll not in staged_names and dll not in missing:
+            missing.append(dll)
+    return missing
+
+
 def build_sbom(version: str, staged: list[str]) -> dict:
     """最小可用的 CycloneDX 1.5 SBOM：主程序 + 每个随包二进制。"""
     components = []
@@ -203,6 +272,8 @@ def main() -> int:
 
     for name in REQUIRED_BINARIES:
         ok &= collect(stage_files, src, name, required=True)
+    for name in H2_DEPENDENCIES:
+        ok &= collect(stage_files, src, name, required=True)
     for name in OPTIONAL_BINARIES + SYMBOL_FILES:
         ok &= collect(stage_files, src, name, required=False)
     for name in DOC_FILES:
@@ -210,6 +281,26 @@ def main() -> int:
 
     if not ok:
         return 1
+
+    # 🚨 硬校验：exe.config 里每一条 bindingRedirect，对应的 DLL 都必须在包里。
+    #
+    # 2026-11-21 的教训：h2 传输层（WinHttpHandler + 4 个 System.* 依赖）默认开启，
+    # exe.config 里四条 assemblyBinding 早就写好了，白名单却没同步 ——
+    # 打出来的包能启动、能登录、能浏览，一点下载就报
+    # 「未能加载文件或程序集 System.Net.Http.WinHttpHandler, Version=4.0.5.0」，
+    # 而且错误归类成了「写盘失败」，排查方向完全被带偏。
+    #
+    # 有了这道门，下次谁再往 exe.config 加依赖却忘了改白名单，打包会直接失败，
+    # 而不是产出一个「作者能跑、用户崩溃」的包。
+    config_path = stage_files.get("GeZi-download.exe.config")
+    if config_path:
+        missing_bindings = check_binding_targets(config_path, set(stage_files.keys()))
+        if missing_bindings:
+            log("ERROR exe.config 声明了绑定重定向，但包里没有对应 DLL：")
+            for name in missing_bindings:
+                log("        " + name)
+            log("       把它们加进 tools/package_release.py 的白名单，否则用户点下载会崩。")
+            return 1
 
     # 🚨🚨 敏感文件防线（2026-11-04 新增）。
     # 白名单机制本身就不会带上它们，但白名单是**人维护的列表** ——

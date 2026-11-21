@@ -1426,6 +1426,22 @@ namespace GeZi.DownloadEngine
                 return "内容校验失败：" + ex.Message;
             }
 
+            // 🚨🚨 2026-11-21：程序集加载失败必须先于 IOException 判断。
+            //
+            // 安装包缺 DLL 时抛的是 FileNotFoundException / FileLoadException，
+            // 它们都继承 IOException，于是被贴上「写盘失败」前缀 ——
+            // 用户拿到包一点下载就报「写盘失败：未能加载文件或程序集
+            // System.Net.Http.WinHttpHandler」，然后去查磁盘、查权限，
+            // 而真正原因是**安装包不完整**。这条链和 issue #18 是同一个病根：
+            // 归类太粗，把一个层的问题说成另一个层的问题。
+            //
+            // 这类错误重试一万次也不会好，必须说清楚让人重新解压。
+            if (ex is FileNotFoundException || ex is FileLoadException
+                || ex is BadImageFormatException || ex is TypeLoadException)
+            {
+                return "缺少运行库文件：" + ex.Message + "（安装包可能不完整，请重新解压后重试）";
+            }
+
             if (ex is IOException)
             {
                 // 🚨🚨 2026-11-14 修 issue #18：原来这里无条件写「写盘失败：」，但
