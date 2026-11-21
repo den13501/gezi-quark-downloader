@@ -207,3 +207,33 @@
 **什么没验证**
 - 两条改动的实际效果。判据：换链次数应从 1.2 次/分钟降到 0.5 以下，速度曲线应更平。
 - 用户明确否掉了「回 h1」这个选项，不要再提。
+
+---
+
+## 2026-11-21 磁盘介质检测做准
+
+**改了什么**
+- `DiskMedia.ProbeDrive` 补第二条路：卷问不出 seek penalty 时，用 `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` 拿 `DiskNumber`，再问 `\.\PhysicalDriveN`。
+- 新增 `DiskMedia.TreatsAsHdd(path)`：只在「明确判定为 Ssd」时返回 false，`Unknown` / UNC / 空路径一律 true。
+- 三个调用点改用它：`DownloadScheduler.ResolveStorageMode`、`DownloadScheduler` 的并发夹取、`FusionDownloader` 的 hdd 批次判定。
+- `DetectCached`：只缓存确定结论，`Unknown` 每次重探。
+- 自检加 4 条：空路径 / null / UNC 按机械盘，且 `TreatsAsHdd == (探测 != Ssd)`。
+- `Advisor.DiskMediaText` 的提示语改成「已按机械盘保守处理：限制并发、走顺序写」。
+
+**为什么**
+- 原来 `ProbeDrive` 注释写着「卷查不到就试物理盘」，代码实际直接 `return Unknown`，那段是空的。
+- `Unknown` 被 `kind == Hdd` 判成固态 → USB 移动硬盘、RAID、虚拟盘、网络位置全是 512 路随机写机械盘。
+- 误判代价不对称：固态被当机械盘只损失一点并发；机械盘被当固态直接掉到个位数 MB/s。
+- `Cache.GetOrAdd` 把 `Unknown` 也缓存，一次失败永久失效，插硬盘盒也不重探。
+
+**验证到哪一步**
+- 编译 0 错误；`SELFTEST_OK`，新增 4 条全过；本机 C: 仍正确判为 Ssd。
+- 部署 md5 一致（`a98a7d7`）。
+
+**什么没验证**
+- 物理盘路径这条分支在**本机无法验证** —— 作者的盘卷路径就能问出结果，走不到第二条路。需要 USB 移动硬盘 / RAID 机器实测。
+- 保守策略的实际影响：如果某个固态被探成 `Unknown`，现在会被限到 128 并发 + 顺序写，速度可能下降。上线后要留意有没有人反馈「固态却变慢」。
+
+**下一步**
+1. 找一块 USB 移动硬盘或 RAID 机器，确认 `Describe` 出「机械盘」而不是「未知」。
+2. 若有人反馈固态变慢，把 `TreatsAsHdd` 放宽成「只有 Hdd 才 true」，或给 `Unknown` 一个中间并发值。
