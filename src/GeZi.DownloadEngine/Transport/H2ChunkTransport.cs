@@ -35,6 +35,7 @@ using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using GeZi.Core.Support;
+using GeZi.DownloadEngine.Framework;
 
 namespace GeZi.DownloadEngine.Transport
 {
@@ -155,6 +156,79 @@ namespace GeZi.DownloadEngine.Transport
             }
         }
 
+        // ---------------- AIMD 动态并发（目标速度闭环） ----------------
+        //
+        // 服务端给的总带宽有限，且**按并发摊薄**：并发翻倍，单流速率接近腰斩，
+        // 总速只是缓慢爬（实测 512 路 79KB/s → 1024 路 16KB/s → 976 路 7.7KB/s）。
+        // 所以"开多少路"没有固定正确答案，必须闭环去追：
+        //   速度低于目标 → 加并发（试探服务端还能不能给更多）
+        //   速度高于目标 → 减并发（主动收，别等触发风控）
+        //   连接故障     → 大幅减（StepDown，已经踩线了）
+        // 这就是 TCP 拥塞控制的 AIMD，只不过旋钮是"并发流数"。
+        //
+        // 目标取自全局限速值：用户设"限速 20MB/s"，这里就以 20MB/s 为目标，
+        // 既不会超过 20 去惹风控，又能在服务端只给 10 时自动加并发去够。
+
+        private static long _aimdBytes;
+        private static long _aimdLastTicks;
+        private static bool _aimdOn;
+
+        /// <summary>开关 AIMD（目标速度 &gt; 0 时才真正生效）。</summary>
+        public static void EnableAimd(bool on)
+        {
+            _aimdOn = on;
+        }
+
+        private static void AddSample(int bytes)
+        {
+            if (_aimdOn) Interlocked.Add(ref _aimdBytes, bytes);
+        }
+
+        /// <summary>每秒评估一次：速度与目标差多少，就调一档并发。</summary>
+        private static void AimdTick()
+        {
+            if (!_aimdOn) return;
+
+            long target = 0;
+            try { target = GlobalRateLimiter.Instance.Rate; } catch { }
+            if (target <= 0) return;   // 没设限速 = 没有目标，不干预
+
+            long now = DateTime.UtcNow.Ticks;
+            long last = Interlocked.Read(ref _aimdLastTicks);
+            if (last != 0 && now - last < TimeSpan.TicksPerSecond) return;
+            long bytes = Interlocked.Exchange(ref _aimdBytes, 0);
+            Interlocked.Exchange(ref _aimdLastTicks, now);
+            if (last == 0) return;     // 第一个采样点只做基准
+
+            double speed = bytes;      // 1 秒窗口，字节数即 B/s
+
+            // 顺便把"退役但在途已归零"的连接重建回池子。
+            // 以前只在整池不可用时才重建，于是一条退役连接会永久挂着（日志里那个"退"字），
+            // 32 条连接长期只有 31 条可用。
+            foreach (var pool in SnapshotPools())
+                ReviveOne(pool);
+
+
+            if (speed < target * 0.9)
+            {
+                // 没吃满：加并发（每次 +4 流/连接，最多到上限）
+                int cur = Volatile.Read(ref _limitPerConn);
+                if (cur < MaxStreamsPerConnection)
+                {
+                    int next = cur + 4;
+                    if (next > MaxStreamsPerConnection) next = MaxStreamsPerConnection;
+                    Volatile.Write(ref _limitPerConn, next);
+                    WriteLog("[h2] AIMD 加并发 → " + next + " 流/连接（实测 "
+                        + (bytes / 1024) + " KB/s，目标 " + (target / 1024) + " KB/s）");
+                }
+                Interlocked.Exchange(ref _aimdLastTicks, now);
+            }
+            else if (speed > target * 1.05)
+            {
+                StepDown();
+            }
+        }
+
         /// <summary>
         /// 探测式回升：降档之后每隔 <see cref="ProbeUpMs"/> 无条件试升一档。
         /// <para>
@@ -228,6 +302,18 @@ namespace GeZi.DownloadEngine.Transport
             get { return "h2"; }
         }
 
+        /// <summary>当前所有 host 的连接池快照（维护用）。</summary>
+        private static List<List<Conn>> SnapshotPools()
+        {
+            var inst = Instance;
+            var list = new List<List<Conn>>();
+            lock (inst._gate)
+            {
+                foreach (var kv in inst._pools) list.Add(kv.Value);
+            }
+            return list;
+        }
+
         private List<Conn> PoolOf(string host)
         {
             lock (_gate)
@@ -253,9 +339,12 @@ namespace GeZi.DownloadEngine.Transport
             handler.ReceiveHeadersTimeout = TimeSpan.FromSeconds(30);
             // 读数据超时给足：大分片在弱网下慢是正常的，由分片看门狗判定卡死，
             // 这里只防「连接彻底没响应」。
-            // 20 秒：h2 下一条流卡住会一直占着窗口和槽位，
-            // 原来 60 秒意味着「卡住」状态要持续一分钟才回收，用户看到的就是突然僵住。
-            handler.ReceiveDataTimeout = TimeSpan.FromSeconds(20);
+            // 8 秒：h2 下一条流卡住会一直占着窗口和槽位，
+            // 而日志里那些「实测 0 B/s」的僵尸流，1024 路时能拖掉一成有效并发，
+            // 3000 路时能拖掉两三成。60→20→8 秒，是逐轮实测压下来的。
+            // 注意这是"两次数据到达之间"的超时，不是"读完一片"的超时：
+            // 慢速流每读到一块就重置，不会被误杀。
+            handler.ReceiveDataTimeout = TimeSpan.FromSeconds(8);
 
             var client = new HttpClient(handler);
             // 请求级超时交给 handler 的四个超时；HttpClient 自己的超时会把
@@ -280,6 +369,7 @@ namespace GeZi.DownloadEngine.Transport
             while (true)
             {
                 MaybeProbeUp();
+                AimdTick();
                 MaybeReportPool(host, pool);
                 Conn pick = null;
                 int bestInFlight = int.MaxValue;
@@ -324,7 +414,7 @@ namespace GeZi.DownloadEngine.Transport
             }
         }
 
-        private Conn ReviveOne(List<Conn> pool)
+        private static Conn ReviveOne(List<Conn> pool)
         {
             for (int i = 0; i < pool.Count; i++)
             {
@@ -510,6 +600,12 @@ namespace GeZi.DownloadEngine.Transport
             return null;
         }
 
+        /// <summary>给 <see cref="H2BodyStream"/> 上报读取字节数（AIMD 采样用）。</summary>
+        internal static void NoteRead(int bytes)
+        {
+            AddSample(bytes);
+        }
+
         /// <summary>给 <see cref="H2BodyStream"/> 归还流槽用（响应体释放时调用）。</summary>
         internal static void ReleaseSlot(object conn)
         {
@@ -557,12 +653,16 @@ namespace GeZi.DownloadEngine.Transport
 
         public override int Read(byte[] buffer, int offset, int count)
         {
-            return _inner.Read(buffer, offset, count);
+            int n = _inner.Read(buffer, offset, count);
+            if (n > 0) H2ChunkTransport.NoteRead(n);
+            return n;
         }
 
-        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken ct)
+        public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken ct)
         {
-            return _inner.ReadAsync(buffer, offset, count, ct);
+            int n = await _inner.ReadAsync(buffer, offset, count, ct).ConfigureAwait(false);
+            if (n > 0) H2ChunkTransport.NoteRead(n);
+            return n;
         }
 
         public override void Flush() { }

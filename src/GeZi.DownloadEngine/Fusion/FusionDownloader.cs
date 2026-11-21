@@ -535,6 +535,10 @@ namespace GeZi.DownloadEngine
             // 原来是「总速率 ÷ 并发数」每片各一份，跑不满的分片会把额度浪费掉。
             GlobalRateLimiter.Instance.SetRate(job.MaxTotalSpeedBytes);
 
+            // 设了限速才开 AIMD：目标就是用户设的那个速度。
+            // 没设限速说明用户"能吃多快吃多快"，那就别用闭环压着。
+            H2ChunkTransport.EnableAimd(job.UseH2 && job.MaxTotalSpeedBytes > 0);
+
             var request = new RequestConfiguration();
             if (!string.IsNullOrEmpty(job.UserAgent))
             {
