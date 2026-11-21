@@ -55,6 +55,51 @@ namespace GeZi.DownloadEngine.Transport
         /// <summary>连续失败几次就判定这条连接坏了、换一条新建的。</summary>
         private const int FailuresBeforeRetire = 3;
 
+        /// <summary>
+        /// 当前每条连接允许的在途流数（自适应）。
+        /// <para>
+        /// 实测（2026-11-21）：满速 96 流 × 8 连接能把夸克 CDN 冲到 40.55 MB/s，
+        /// 但服务端随即逐条关连接（40.55 → 27.62 → 8.48 → 失败），
+        /// 而引擎的重试是「原样再来一次」，于是每次重试都再被按下去，三次用完文件就失败。
+        /// </para>
+        /// <para>
+        /// 所以这里做一档刹车：一旦有连接因故障退役，就把在途上限降一档
+        /// （96 → 72 → 54 → 40 → 30 → 24），让重试以更低强度恢复；
+        /// 之后每成功打开若干请求就慢慢升回去。目标不是「永远最快」，
+        /// 而是「稳定在服务端愿意给的那一档」。
+        /// </para>
+        /// </summary>
+        private static int _limitPerConn = MaxStreamsPerConnection;
+
+        /// <summary>刹车下限：再低就吃不满带宽了。</summary>
+        private const int MinStreamsPerConnection = 24;
+
+        /// <summary>升档判据：连续成功打开这么多个请求且期间没有连接退役，就升一档。</summary>
+        private const int SuccessesPerStepUp = 400;
+
+        private static int _successSinceRetire;
+
+        /// <summary>降一档（连接因故障退役时调用）。</summary>
+        private static void StepDown()
+        {
+            Interlocked.Exchange(ref _successSinceRetire, 0);
+            int cur = Volatile.Read(ref _limitPerConn);
+            int next = cur * 3 / 4;
+            if (next < MinStreamsPerConnection) next = MinStreamsPerConnection;
+            if (next < cur) Volatile.Write(ref _limitPerConn, next);
+        }
+
+        /// <summary>成功打开一个请求后调用；攒够就升一档。</summary>
+        private static void NoteSuccess()
+        {
+            if (Interlocked.Increment(ref _successSinceRetire) < SuccessesPerStepUp) return;
+            Interlocked.Exchange(ref _successSinceRetire, 0);
+            int cur = Volatile.Read(ref _limitPerConn);
+            int next = cur + 8;
+            if (next > MaxStreamsPerConnection) next = MaxStreamsPerConnection;
+            if (next > cur) Volatile.Write(ref _limitPerConn, next);
+        }
+
         /// <summary>一条 h2 连接，带在途计数、槽位和健康状态。</summary>
         private sealed class Conn
         {
@@ -64,11 +109,22 @@ namespace GeZi.DownloadEngine.Transport
             public int Failures;
             public volatile bool Retired;
 
+            /// <summary>
+            /// 真正释放。**只能在在途请求归零之后调用**。
+            /// <para>
+            /// 🚨 2026-11-21 实测事故：原来失败 3 次就地 Dispose，而此时这条连接上
+            /// 还有几十个分片在飞，HttpClient 一关，它们全部抛
+            /// 「连接被对方关闭或强取，已关闭 Safe handle」——
+            /// 一个本来只该影响单个分片的抖动，被放大成整条连接崩溃。
+            /// </para>
+            /// <para>
+            /// Slots 故意不 Dispose：SemaphoreSlim.Dispose 会让正在等待的请求抛异常，
+            /// 而它没有任何非托管资源，交给 GC 就好。
+            /// </para>
+            /// </summary>
             public void Dispose()
             {
-                Retired = true;
                 try { Client.Dispose(); } catch { }
-                try { Slots.Dispose(); } catch { }
             }
         }
 
@@ -107,7 +163,9 @@ namespace GeZi.DownloadEngine.Transport
             handler.ReceiveHeadersTimeout = TimeSpan.FromSeconds(30);
             // 读数据超时给足：大分片在弱网下慢是正常的，由分片看门狗判定卡死，
             // 这里只防「连接彻底没响应」。
-            handler.ReceiveDataTimeout = TimeSpan.FromSeconds(60);
+            // 20 秒：h2 下一条流卡住会一直占着窗口和槽位，
+            // 原来 60 秒意味着「卡住」状态要持续一分钟才回收，用户看到的就是突然僵住。
+            handler.ReceiveDataTimeout = TimeSpan.FromSeconds(20);
 
             var client = new HttpClient(handler);
             // 请求级超时交给 handler 的四个超时；HttpClient 自己的超时会把
@@ -134,9 +192,12 @@ namespace GeZi.DownloadEngine.Transport
                 Conn pick = null;
                 int bestInFlight = int.MaxValue;
 
+                int limit = Volatile.Read(ref _limitPerConn);
                 foreach (var c in pool)
                 {
                     if (c.Retired) continue;
+                    // 超过当前自适应上限的连接不再分派（刹车就是在这里生效的）。
+                    if (Volatile.Read(ref c.InFlight) >= limit) continue;
                     // 有空槽就立刻用；TryWait 不阻塞。
                     if (c.Slots.Wait(0))
                     {
@@ -173,11 +234,13 @@ namespace GeZi.DownloadEngine.Transport
             }
             for (int i = 0; i < pool.Length; i++)
             {
-                if (pool[i].Retired)
-                {
-                    pool[i] = Create();
-                    return pool[i];
-                }
+                Conn old = pool[i];
+                if (!old.Retired) continue;
+                // 在途请求还没跑完的先别动它，避免又出现「已关闭 Safe handle」。
+                if (Volatile.Read(ref old.InFlight) > 0) continue;
+                pool[i] = Create();
+                old.Dispose();
+                return pool[i];
             }
             return null;
         }
@@ -207,8 +270,13 @@ namespace GeZi.DownloadEngine.Transport
         private static void MarkBad(Conn conn)
         {
             if (conn == null || conn.Retired) return;
+            // 只做「软退役」：标记之后不再分派新分片，在途的继续跑完。
+            // 真正 Dispose 交给 ReviveOne —— 那里确认在途为 0 才动手。
             if (Interlocked.Increment(ref conn.Failures) >= FailuresBeforeRetire)
-                conn.Dispose();   // Dispose 里置 Retired，下一个 Acquire 会跳过并重建
+            {
+                conn.Retired = true;
+                StepDown();
+            }
         }
 
         /// <inheritdoc />
@@ -303,6 +371,7 @@ namespace GeZi.DownloadEngine.Transport
                 }
 
                 MarkGood(conn);
+                NoteSuccess();
                 ConnectionCounter.OnOpened();
                 result.Counted = true;
                 return result;
