@@ -188,6 +188,19 @@ namespace GeZi.DownloadEngine
             //   ② 当前速度是否已跌到本轮峰值的 40% 以下且持续 6 秒
             double globalPeakBps = 0;
 
+            // 分链速度：计数器跨轮存活（自愈重连不该把「哪条链下了多少」清零），
+            // 每 2 秒做一次差分，结果随进度一起报给 UI。
+            int linkSlots = 0;
+            if (job.AlternateUrls != null && job.AlternateUrls.Count > 1)
+                linkSlots = job.AlternateUrls.Count;
+            var linkCounter = linkSlots > 0 ? new LinkByteCounter() : null;
+            var linkPrevBytes = new long[LinkByteCounter.MaxLinks];
+            var linkSpeeds = new double[LinkByteCounter.MaxLinks];
+            long linkPrevTicks = 0;
+
+            // 连续取链失败次数：失败多了就拉长判定窗口，避免网络故障时疯狂空转打接口。
+            int healFailStreak = 0;
+
             while (true)
             {
                 Exception failure = null;
@@ -197,7 +210,8 @@ namespace GeZi.DownloadEngine
                 var attemptSw = Stopwatch.StartNew();
 
                 DownloadConfiguration options = BuildOptions(
-                    job, eff, storageMode, sequentialWindowBytes, expectedMd5, expectedSha1, expectedSha256);
+                    job, eff, storageMode, sequentialWindowBytes, expectedMd5, expectedSha1, expectedSha256,
+                    linkCounter);
 
                 // 每轮重新起算峰值 —— 重连之后速度曲线是新的，拿上一轮的峰值比会立刻误判。
                 double peakBps = 0;
@@ -258,6 +272,9 @@ namespace GeZi.DownloadEngine
                     try
                     {
                         double bpsNow = e.BytesPerSecondSpeed;
+                        // 判定要用**平滑速度**：日志行显示的也是它。拿瞬时值判定会出现
+                        // 「日志写着 11.9 MB/s 却已经触发换链」的错位（瞬时早就掉坑了）。
+                        double smoothNow = e.DisplaySpeed > 0 ? e.DisplaySpeed : bpsNow;
                         if (bpsNow > peakBps) peakBps = bpsNow;
                         if (bpsNow > globalPeakBps) globalPeakBps = bpsNow;
 
@@ -266,7 +283,41 @@ namespace GeZi.DownloadEngine
                         if (nowTicks - lastEvalTicks >= 2000)
                         {
                             lastEvalTicks = nowTicks;
-                            bool low = peakBps > 0 && bpsNow < peakBps * 0.4;
+
+                            // 分链速度差分：只在开了多链时算，2 秒窗口。
+                            if (linkCounter != null)
+                            {
+                                if (linkPrevTicks > 0)
+                                {
+                                    double secs = (nowTicks - linkPrevTicks) / 1000.0;
+                                    if (secs >= 0.25)
+                                    {
+                                        var snap = new long[LinkByteCounter.MaxLinks];
+                                        linkCounter.Sample(snap);
+                                        for (int i = 0; i < linkSpeeds.Length; i++)
+                                            linkSpeeds[i] = Math.Max(0.0, (snap[i] - linkPrevBytes[i]) / secs);
+                                        Array.Copy(snap, linkPrevBytes, snap.Length);
+                                        linkPrevTicks = nowTicks;
+                                    }
+                                }
+                                else
+                                {
+                                    linkCounter.Sample(linkPrevBytes);
+                                    linkPrevTicks = nowTicks;
+                                }
+                            }
+
+                            // 判据一（用户 2026-11-21 指定）：平滑速度跌破 9 MB/s。
+                            //   「这条线路本来就能跑到 9 兆以上」时才启用 —— 否则服务端
+                            //   整体只给 5 兆的线路上，这条判据会永远满足，变成无限空转换链。
+                            const double AbsoluteFloorBps = 9.0 * 1024 * 1024;
+                            bool absArmed = globalPeakBps >= AbsoluteFloorBps * 1.15;
+                            bool lowAbs = absArmed && smoothNow < AbsoluteFloorBps;
+
+                            // 判据二（兜底）：瞬时跌破本轮峰值 40%（原来的相对判据）。
+                            bool lowRel = peakBps > 0 && bpsNow < peakBps * 0.4;
+
+                            bool low = lowAbs || lowRel;
                             lowStreak = low ? lowStreak + 1 : 0;
 
                             // 这一轮还有没有希望：开局就得接近全局峰值。
@@ -274,15 +325,21 @@ namespace GeZi.DownloadEngine
                             // 只会把时间耗在取链上，还会让连接池反复重建。
                             bool worthHealing = globalPeakBps <= 0 || peakBps >= globalPeakBps * 0.6;
 
-                            if (lowStreak >= 3
+                            // 换链**不限次数**（用户 2026-11-21 要求：大文件可能降速很多次）。
+                            // 但连续取链失败 3 次说明接口/网络有问题，把确认窗口拉到 30 秒，
+                            // 免得故障期间每 6 秒空打一次接口。
+                            int neededStreak = healFailStreak >= 3 ? 15 : 3;
+
+                            if (lowStreak >= neededStreak
                                 && worthHealing
-                                && selfHealCount < 12
                                 && Interlocked.CompareExchange(ref selfHealNeeded, 1, 0) == 0)
                             {
                                 log?.Invoke(string.Format(
-                                    "降速自愈：本轮峰值 {0:0.0} MB/s（全局 {1:0.0}），当前 {2:0.0} MB/s，"
-                                    + "已持续 6 秒，中断本轮重新取链…",
-                                    peakBps / 1048576.0, globalPeakBps / 1048576.0, bpsNow / 1048576.0));
+                                    "降速自愈：{0}，平滑 {1:0.0} MB/s（本轮峰值 {2:0.0}，全局 {3:0.0}），"
+                                    + "持续 {4:0} 秒，中断本轮重新取链（第 {5} 次，不限次数）…",
+                                    lowAbs ? "跌破 9 MB/s" : "跌破本轮峰值 40%",
+                                    smoothNow / 1048576.0, peakBps / 1048576.0, globalPeakBps / 1048576.0,
+                                    neededStreak * 2, selfHealCount + 1));
                                 try { service.CancelAsync(); } catch { }
                             }
                         }
@@ -306,6 +363,9 @@ namespace GeZi.DownloadEngine
                                 // 收尾/校验阶段没有网络流量，速度必然是 0；
                                 // 带上 Phase 让界面显示「正在校验文件完整性…」而不是卡在「下载中」。
                                 Phase = e.Phase,
+                                // 分链速度明细（未开多链时为 null，UI 退回单链格式）。
+                                LinkSpeeds = linkCounter != null ? (double[])linkSpeeds.Clone() : null,
+                                LinkCount = linkSlots,
                             });
                         }
                         catch
@@ -470,11 +530,14 @@ namespace GeZi.DownloadEngine
                     {
                         currentUrl = healed;
                         cancelled = false;
+                        healFailStreak = 0;
                         log?.Invoke(string.Format(
-                            "降速自愈：已换新直链，继续续传（第 {0}/12 次）", selfHealCount));
+                            "降速自愈：已换新直链，继续续传（第 {0} 次，不限次数）", selfHealCount));
                         continue;
                     }
 
+                    // 没拿到链：记一笔，连续 3 次后把确认窗口从 6 秒拉到 30 秒。
+                    healFailStreak++;
                     log?.Invoke("降速自愈：没拿到新直链，保持原链继续。");
                     cancelled = false;
                 }
@@ -662,7 +725,8 @@ namespace GeZi.DownloadEngine
             long sequentialWindowBytes,
             string expectedMd5,
             string expectedSha1,
-            string expectedSha256)
+            string expectedSha256,
+            LinkByteCounter linkCounter)
         {
             // 全局限速器按总速率设置，所有分片共享一个令牌桶。
             // 原来是「总速率 ÷ 并发数」每片各一份，跑不满的分片会把额度浪费掉。
@@ -929,6 +993,8 @@ namespace GeZi.DownloadEngine
                 RangeDowngrade = new GeZi.Core.Support.RangeDowngradeGate(),
                 // 多直链分流：分片按起点取模分给不同直链，各吃各的额度。
                 AlternateUrls = job.AlternateUrls,
+                // 分链速度统计：引擎每读一块就记在对应链上，这里做窗口差分。
+                LinkCounter = linkCounter,
             };
         }
 

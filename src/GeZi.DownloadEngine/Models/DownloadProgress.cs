@@ -27,6 +27,15 @@ namespace GeZi.DownloadEngine
         /// </summary>
         public double DisplaySpeed { get; set; }
 
+        /// <summary>
+        /// 分链速度明细（字节/秒）。索引 0 = 第 1 条直链，1..N-1 = 后续几条。
+        /// null = 没开多直链，界面按单链格式显示（行为与改造前一致）。
+        /// </summary>
+        public double[] LinkSpeeds { get; set; }
+
+        /// <summary>本次任务分流用的直链条数（含主链）；0 = 单链。</summary>
+        public int LinkCount { get; set; }
+
         public double Percent => Total > 0 ? (Done * 100.0 / Total) : 0.0;
 
         /// <summary>

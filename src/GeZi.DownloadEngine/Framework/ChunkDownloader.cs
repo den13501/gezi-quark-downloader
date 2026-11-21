@@ -28,6 +28,8 @@ internal class ChunkDownloader
     private readonly IChunkTransport _transport;
     private readonly IContentValidator _validator;
     private readonly string _validatorValue;
+    /// <summary>本分片当前所属直链序号（0 = 主链），用于分链速度统计。</summary>
+    private int _linkIndex;
 
     public ChunkDownloader(Chunk chunk, DownloadConfiguration config, IChunkStorage storage,
         ILogger logger = null, IChunkTransport transport = null,
@@ -296,21 +298,27 @@ internal class ChunkDownloader
     /// </para>
     /// <para>没有备用链（或只有一条）时直接返回主地址，行为与改造前逐字一致。</para>
     /// </summary>
-    private string PickChunkUrl(string primary)
+    private string PickChunkUrl(string primary, out int linkIndex)
     {
+        linkIndex = 0;
         IList<string> alts = _configuration.AlternateUrls;
         if (alts == null || alts.Count < 2) return primary;
 
         int idx = (int)(Chunk.Start % alts.Count);
         if (idx < 0) idx = 0;
         string picked = alts[idx];
-        return string.IsNullOrEmpty(picked) ? primary : picked;
+        if (string.IsNullOrEmpty(picked)) return primary;
+        // 索引与 AlternateUrls 的下标对齐，供分链速度统计区分「这是第几条链」。
+        linkIndex = idx;
+        return picked;
     }
 
     private ChunkRequest BuildChunkRequest(Request downloadRequest)
     {
         var chunkRequest = new ChunkRequest();
-        chunkRequest.Url = PickChunkUrl(downloadRequest.Address.AbsoluteUri);
+        int linkIndex;
+        chunkRequest.Url = PickChunkUrl(downloadRequest.Address.AbsoluteUri, out linkIndex);
+        _linkIndex = linkIndex;
 
         var startOffset = Chunk.Start + Chunk.Position;
         chunkRequest.Start = startOffset;
@@ -446,6 +454,8 @@ internal class ChunkDownloader
                 {
                     await _storage.WriteAsync(Chunk.Start + Chunk.Position - _configuration.RangeLow, buffer, readSize).ConfigureAwait(false);
                     Chunk.Position += readSize;
+                    // 分链速度统计：这笔字节记在本分片所属的那条直链上（null = 没开统计）。
+                    _configuration.LinkCounter?.Add(_linkIndex, readSize);
 
                     // 🚨 2026-11-08：分片可能在写期间被抢占/末段补片切分（End 缩小）。
                     // 切分线程会把原片 Position 夹回新 Length，但若本 worker 在切分**之后**才

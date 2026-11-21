@@ -1593,7 +1593,7 @@ namespace GeZi
                         items = await GetDownloadItemsAsync(chunk, ct, true);
                     }
 
-                    var jobs = BuildJobs(items, srcKind, ct, takenDests);
+                    var jobs = await BuildJobs(items, srcKind, ct, takenDests).ConfigureAwait(true);
                     if (jobs.Count == 0)
                     {
                         chain.SkipChunk();
@@ -1714,7 +1714,7 @@ namespace GeZi
         /// 把取到直链的文件组装成下载任务
         /// （唯一目标路径、连接数分配、续传上下文）。
         /// </summary>
-        private List<DownloadJob> BuildJobs(List<DownloadItem> items, PanKind srcKind,
+        private async Task<List<DownloadJob>> BuildJobs(List<DownloadItem> items, PanKind srcKind,
             CancellationToken ct, HashSet<string> takenDests)
         {
             var jobs = new List<DownloadJob>();
@@ -1766,6 +1766,8 @@ namespace GeZi
                     // 直链带时效签名，长任务下到一半会过期。
                     // 给下载器一个"重新取链"的口子，它就能自动换链续传，而不是整个任务失败。
                     LinkRefresher = ct2 => RefreshLinkAsync(item, ct2),
+                    AlternateUrls = await ResolveAlternateUrlsAsync(item, ct).ConfigureAwait(true),
+                    AlternateUrlsRefresher = c => ResolveAlternateUrlsAsync(item, c),
                     // 免转存（从分享直接取链）→ 续传取不到新链，失败文案别承诺"可续传"
                     ResumeCannotRefresh = item.FromShare,
                     // 续传上下文：写进「未完成任务」记录后，程序重启也能重取链接着下。
@@ -2193,6 +2195,10 @@ namespace GeZi
 
             if (want < 2) return null;
             if (want > 5) want = 5;   // 再多就是明显的异常客户端特征
+
+            // 只给大文件分流：小文件几秒就下完，多取两次链不划算，
+            // 一次下几百个小文件时还会把取链接口打成热点。
+            if (item == null || item.Size < 200L * 1024 * 1024) return null;
 
             var list = new List<string>(want);
             for (int i = 0; i < want; i++)

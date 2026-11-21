@@ -308,6 +308,13 @@ namespace GeZi
         /// </summary>
         public double PeakBps { get; private set; }
 
+        /// <summary>
+        /// 分链速度明细（字节/秒），只在日志里拼「链1 x / 链2 y / 链3 z」时读。
+        /// null = 单链任务。直接引用引擎给的数组，不做拷贝 —— 每 2 秒一帧，
+        /// 而消费方（日志行）只是读一遍求和，不存在长期持有。
+        /// </summary>
+        public double[] LinkSpeeds { get; set; }
+
         /// <summary>用最新的平滑速度喂一次峰值维护（比当前峰值大才更新）。</summary>
         public void TrackPeak(double displaySpeed)
         {

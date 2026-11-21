@@ -96,9 +96,33 @@ namespace GeZi
                 string pct = total > 0
                     ? (Math.Floor(done * 1000.0 / total) / 10.0).ToString("F1") + "%"
                     : "—";
-                string line = string.Format("下载中：{0} 个任务（{1} 个在跑），总速度 {2}/s，总进度 {3}",
+                // 分链速度：把所有在跑任务的分链明细按链求和（单任务时就是它自己）。
+                double[] linkSum = null;
+                foreach (var t in active)
+                {
+                    double[] ls = t.LinkSpeeds;
+                    if (ls == null) continue;
+                    if (linkSum == null) linkSum = new double[ls.Length];
+                    int n = Math.Min(ls.Length, linkSum.Length);
+                    for (int i = 0; i < n; i++) linkSum[i] += ls[i];
+                }
+
+                string linkText = "";
+                if (linkSum != null)
+                {
+                    var parts = new List<string>(linkSum.Length);
+                    for (int i = 0; i < linkSum.Length; i++)
+                    {
+                        // 主链（索引 0）永远列出来当锚点；备用链这一轮没流量就不占版面。
+                        if (i > 0 && linkSum[i] <= 0) continue;
+                        parts.Add("链" + (i + 1) + " " + Util.FormatSize((long)linkSum[i]) + "/s");
+                    }
+                    if (parts.Count > 1) linkText = string.Join(" / ", parts) + "，";
+                }
+
+                string line = string.Format("下载中：{0} 个任务（{1} 个在跑），{4}总速度 {2}/s，总进度 {3}",
                     active.Count, running,
-                    Util.FormatSize((long)speed), pct);
+                    Util.FormatSize((long)speed), pct, linkText);
 
                 if (line == _lastProgressLog) return;   // 没变化就不重复打
                 _lastProgressLog = line;
@@ -441,6 +465,8 @@ namespace GeZi
                     item.Speed = u.Progress.Speed;
                     // 🚨 2026-11-07：界面显示用 5 秒平滑速度；调度水位仍读 item.Speed。
                     item.DisplaySpeed = u.Progress.DisplaySpeed;
+                    // 分链速度明细：只给日志行用，不参与界面绑定。
+                    item.LinkSpeeds = u.Progress.LinkSpeeds;
                     // 风控参谋：维护「本次任务峰值速度」，终态采集时用它当样本值
                     //（收尾那一帧速度趋近 0，没参考价值）。
                     item.TrackPeak(u.Progress.DisplaySpeed);

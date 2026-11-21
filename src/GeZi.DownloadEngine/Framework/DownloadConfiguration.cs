@@ -923,6 +923,12 @@ public class DownloadConfiguration : ICloneable, INotifyPropertyChanged
     /// </summary>
     public IList<string> AlternateUrls { get; set; }
 
+    /// <summary>
+    /// 分链字节计数器（可为 null = 不统计）。由调用方创建并注入，
+    /// 引擎每读一块就往对应链上记账，供上层差分出「每条直链多少速度」。
+    /// </summary>
+    public LinkByteCounter LinkCounter { get; set; }
+
     public bool CheckDiskSizeBeforeDownload
     {
         get => _checkDiskSizeBeforeDownload;
