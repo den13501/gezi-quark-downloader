@@ -600,7 +600,8 @@ namespace GeZi.DownloadEngine
                 //    分档而不是一律放宽，是为了让 128 路这类小任务别白占内存。
                 long windowCap = eff <= 128 ? 128L * 1024 * 1024
                     : eff <= 512 ? 256L * 1024 * 1024
-                    : 512L * 1024 * 1024;
+                    : eff <= 1024 ? 512L * 1024 * 1024
+                    : 768L * 1024 * 1024;   // 3000 路档：乱序堆积能到 1GB 量级
                 if (effWindow > windowCap) effWindow = windowCap;
             }
 
