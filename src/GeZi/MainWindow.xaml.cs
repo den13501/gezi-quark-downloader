@@ -1712,6 +1712,12 @@ namespace GeZi
         /// </summary>
         private static readonly int[] HddThreadPresets = { 32, 64, 96, 128, 192, 256, 512, 1024 };
 
+        /// <summary>
+        /// 全场总速上限的下拉档位（KB/s）。0 = 不限速，必须与 XAML 里
+        /// MaxTotalSpeedBox 的 ComboBoxItem 顺序一一对应。
+        /// </summary>
+        private static readonly int[] MaxTotalSpeedPresets = { 0, 1024, 2048, 5120, 10240, 20480, 51200 };
+
 
         /// <summary>并发上限的单一事实来源，取自核心层常量。</summary>
         private static int ConcurrencyCap => GeZi.DownloadEngine.Planning.ChunkSplitter.MaxRealConcurrency;

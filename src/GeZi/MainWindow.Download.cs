@@ -1065,6 +1065,8 @@ namespace GeZi
                     // 登录夸克却解析 UC 分享时 _activeKind 仍是 Quark，UC 的 256 上限会失效；
                     // 迅雷更危险 —— 32 条就大面积 503，按夸克（不限）跑必然失败。
                     MaxParallelCount = ThreadsFor(srcKind),
+                    // 全场总速上限（0 = 不限）：用户报「全家网络卡」时靠它压住出口带宽。
+                    MaxTotalSpeedBytes = TotalSpeedCapBytes,
                     // 慢连接的绝对下限也按网盘分档（见 SlowFloorFor 的注释）：
                     // 阿里/UC 单 IP 总配额低，用夸克的 16KB/s 会把全部连接误判成慢。
                     SlowFloorBps = SlowFloorFor(srcKind),
@@ -1740,6 +1742,8 @@ namespace GeZi
                     UseOpenSsl = OwnDownloadUseOpenSsl,
                     // 同上：按任务实际来源网盘限流，不按当前登录账号。
                     MaxParallelCount = ThreadsFor(srcKind),
+                    // 全场总速上限（0 = 不限）：用户报「全家网络卡」时靠它压住出口带宽。
+                    MaxTotalSpeedBytes = TotalSpeedCapBytes,
                     // 慢连接的绝对下限也按网盘分档（见 SlowFloorFor 的注释）：
                     // 阿里/UC 单 IP 总配额低，用夸克的 16KB/s 会把全部连接误判成慢。
                     SlowFloorBps = SlowFloorFor(srcKind),

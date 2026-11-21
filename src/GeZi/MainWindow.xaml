@@ -2144,6 +2144,32 @@
                                                            Foreground="{DynamicResource TextSecondaryBrush}"/>
                                             </StackPanel>
 
+                                            <!-- 2026-11-21：全场总速上限。用户报「开下载时家里
+                                                 其他设备都卡」——那是出口带宽被吃满，减连接只会降速，
+                                                 这里直接压总带宽才是对症的解法。 -->
+                                            <Grid Style="{StaticResource SettingsRow3}" Margin="0">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="160"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="全局限速"
+                                                           Style="{StaticResource SettingsRowLabel}"/>
+                                                <ComboBox x:Name="MaxTotalSpeedBox" Grid.Column="1"
+                                                          Width="240" HorizontalAlignment="Left"
+                                                          Style="{StaticResource AppComboBox}"
+                                                          SelectionChanged="OnMaxTotalSpeedChanged"
+                                                          AutomationProperties.Name="全场下载总速上限"
+                                                          ToolTip="所有任务加起来不超过这个速度。开下载时家里其他设备卡，就调低它；不限速会吃满整条宽带。">
+                                                    <ComboBoxItem Content="不限速（吃满宽带）"/>
+                                                    <ComboBoxItem Content="1 MB/s — 只占一小部分"/>
+                                                    <ComboBoxItem Content="2 MB/s"/>
+                                                    <ComboBoxItem Content="5 MB/s — 家用推荐"/>
+                                                    <ComboBoxItem Content="10 MB/s"/>
+                                                    <ComboBoxItem Content="20 MB/s"/>
+                                                    <ComboBoxItem Content="50 MB/s"/>
+                                                </ComboBox>
+                                            </Grid>
+
                                             <Grid Style="{StaticResource SettingsRow3}" Margin="0">
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="160"/>

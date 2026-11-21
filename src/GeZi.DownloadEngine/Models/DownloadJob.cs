@@ -82,6 +82,17 @@ namespace GeZi.DownloadEngine
         /// <summary>0 表示用默认线程数。</summary>
         public int Threads { get; set; } = 0;
 
+        /// <summary>
+        /// 本任务的总速上限（字节/秒）。0 = 不限速。
+        /// <para>
+        /// 2026-11-21 新增：用户反馈「开高线程下载时家里其他设备都卡」——
+        /// 那是带宽被吃满，不是连接数的问题，减连接反而只是降速。
+        /// 这里给一个显式的总速上限，把出口流量压到用户能接受的水平，
+        /// 其他设备才有余量。
+        /// </para>
+        /// </summary>
+        public long MaxTotalSpeedBytes { get; set; } = 0;
+
         /// <summary>内容哈希（取链接口有就带；没有则完成时标记“未校验”）。</summary>
         public string Md5 { get; set; }
         public string Sha1 { get; set; }

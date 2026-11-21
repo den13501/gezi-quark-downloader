@@ -342,6 +342,7 @@ namespace GeZi
                 //    AllPartsRoots() 还要靠它去扫历史 .qparts 残留（见 MainWindow.Download.cs）。
                 // 2026-11-21：落盘方式恢复三选，回填到控件（不触发 OnStorageModeChanged）。
                 SyncStorageModeRadios();
+                SyncMaxTotalSpeedBox();
                 CloseActionBox.SelectedIndex = (int)_settings.OnCloseButton;
                 // 剪贴板自动解析（默认开）。注意这里**只回填控件**：真正的注册在窗口句柄
                 // 建好之后由 AttachWindowHooks→ApplyClipboardListener 做。
@@ -720,6 +721,38 @@ namespace GeZi
             _settings.StorageMode = mode;
         }
 
+        /// <summary>全场总速上限变更（0 = 不限，其余是 KB/s 档位）。</summary>
+        private void OnMaxTotalSpeedChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_applyingSettings) return;
+            int idx = MaxTotalSpeedBox.SelectedIndex;
+            if (idx < 0 || idx >= MaxTotalSpeedPresets.Length) idx = 0;
+            _settings.MaxTotalSpeedKb = MaxTotalSpeedPresets[idx];
+        }
+
+        /// <summary>把配置里的总速上限回填到下拉框（不触发 OnMaxTotalSpeedChanged）。</summary>
+        private void SyncMaxTotalSpeedBox()
+        {
+            int kb = _settings.MaxTotalSpeedKb;
+            int best = 0, bestDiff = int.MaxValue;
+            for (int i = 0; i < MaxTotalSpeedPresets.Length; i++)
+            {
+                int diff = Math.Abs(MaxTotalSpeedPresets[i] - kb);
+                if (diff < bestDiff) { bestDiff = diff; best = i; }
+            }
+
+            bool prev = _applyingSettings;
+            _applyingSettings = true;
+            try
+            {
+                MaxTotalSpeedBox.SelectedIndex = best;
+            }
+            finally
+            {
+                _applyingSettings = prev;
+            }
+        }
+
         /// <summary>把配置里的落盘方式回填到三个单选上（不触发 OnStorageModeChanged）。</summary>
         private void SyncStorageModeRadios()
         {
@@ -846,6 +879,10 @@ namespace GeZi
                 int hddIdx = HddThreadsBox.SelectedIndex;
                 if (hddIdx < 0 || hddIdx >= HddThreadPresets.Length) hddIdx = 3;   // 默认 128
                 _settings.HddMaxConcurrency = HddThreadPresets[hddIdx];
+                // 全场总速上限（0 = 不限）：下拉索引 → KB/s。
+                int speedIdx = MaxTotalSpeedBox.SelectedIndex;
+                if (speedIdx < 0 || speedIdx >= MaxTotalSpeedPresets.Length) speedIdx = 0;
+                _settings.MaxTotalSpeedKb = MaxTotalSpeedPresets[speedIdx];
                 _settings.OnCloseButton = (CloseAction)Math.Max(0,
                     Math.Min(2, CloseActionBox.SelectedIndex));
 

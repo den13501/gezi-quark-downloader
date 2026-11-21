@@ -1693,6 +1693,8 @@ namespace GeZi
                             UseOpenSsl = DownloadUseOpenSslFor(kind),
                             MaxParallelCount = ThreadsFor((PanKind)p.PanKindValue),
                             SlowFloorBps = SlowFloorFor((PanKind)p.PanKindValue),
+                            // 全场总速上限（0 = 不限）：续传也要跟随设置，否则「限速」只对新任务生效。
+                            MaxTotalSpeedBytes = TotalSpeedCapBytes,
                             // 2026-11-05：续传也补齐客户端头（与新建任务同一份档案）。
                             PanKind = p.PanKindValue,
                             ExtraHeaders = DownloadExtraHeadersFor((PanKind)p.PanKindValue),

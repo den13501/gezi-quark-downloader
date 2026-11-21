@@ -134,6 +134,7 @@ namespace GeZi.SelfTest
     Run("passcode_required", TestPasscodeRequired);
     Run("suppress_slow_reconnect", TestSuppressSlowReconnect);
     Run("byte_array_pool", TestByteArrayPool);
+    Run("sequential_storage_pool", TestSequentialStoragePool);
     Run("planned_concurrency", TestPlannedConcurrency);
     Run("pan_bucket_budget", TestPanBucketBudget);
     Run("pan_conn_budget", TestPanConnBudget);
@@ -2478,6 +2479,60 @@ namespace GeZi.SelfTest
                 GeZi.DownloadEngine.Storage.DiskMedia.RecommendedModeForPath("C:\\x") ==
                     GeZi.DownloadEngine.Storage.StorageMode.Shared,
                 "机械盘推荐也必须恒为共写（靠批次参数照顾）");
+        }
+
+        /// <summary>
+        /// 2026-11-21：顺序写存储改用 ByteArrayPool 后的数据完整性。
+        ///
+        /// <para>
+        /// 池化最容易引入的错误是「归还了还在用的块」，表现是文件内容被后来的写入覆盖。
+        /// 这里跑两遍：一遍顺序写、一遍倒序写（全部积在窗口里最后一起刷），
+        /// 每遍都逐字节比对，并且两遍之间不清池 —— 第二遍会复用到第一遍归还的块。
+        /// </para>
+        /// </summary>
+        private static void TestSequentialStoragePool()
+        {
+            const int blockSize = 8 * 1024;
+            const int blockCount = 16;
+            const int total = blockSize * blockCount;
+            string path = Path.Combine(_tmp, "seq_pool.bin");
+
+            var rnd = new Random(20261121);
+            var blocks = new byte[blockCount][];
+            var expected = new byte[total];
+            for (int i = 0; i < blockCount; i++)
+            {
+                blocks[i] = new byte[blockSize];
+                rnd.NextBytes(blocks[i]);
+                Buffer.BlockCopy(blocks[i], 0, expected, i * blockSize, blockSize);
+            }
+
+            for (int pass = 0; pass < 2; pass++)
+            {
+                try { if (File.Exists(path)) File.Delete(path); } catch { }
+
+                using (var st = new GeZi.DownloadEngine.Storage.SequentialFileStorage(path, total, 0))
+                {
+                    int step = pass == 0 ? 1 : -1;
+                    int start = pass == 0 ? 0 : blockCount - 1;
+                    for (int n = 0; n < blockCount; n++)
+                    {
+                        int idx = start + step * n;
+                        st.WriteAsync((long)idx * blockSize, blocks[idx], blockSize, false)
+                          .GetAwaiter().GetResult();
+                    }
+                    st.FlushAsync(true).GetAwaiter().GetResult();
+                }
+
+                byte[] actual = File.ReadAllBytes(path);
+                Check("seqpool.pass" + pass + ".length",
+                    actual.Length == total, "len=" + actual.Length);
+                Check("seqpool.pass" + pass + ".content",
+                    actual.Length == total && BytesEqual(expected, actual),
+                    DiffSummary(expected, actual));
+            }
+
+            try { File.Delete(path); } catch { }
         }
 
         /// <summary>

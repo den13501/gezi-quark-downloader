@@ -594,6 +594,9 @@ namespace GeZi.DownloadEngine
                 ChunkCount = eff,
                 ParallelCount = eff,
                 MaximumMemoryBufferBytes = memBufferBytes,
+                // 0 = 不限速（setter 会把 <=0 归成 long.MaxValue）。
+                // 用户开了「全局限速」时由这里压住出口带宽，家里其他设备才不被拖死。
+                MaximumBytesPerSecond = job.MaxTotalSpeedBytes,
                 // 64 KB 读缓冲：实测 64 KB / 256 KB / 1 MB 三者速度无差别，取中间值减少小包。
                 BufferBlockSize = 64 * 1024,
                 // 必须显式设：bezzad 默认 1000ms，慢一点的连接会被判超时反复重试。

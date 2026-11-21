@@ -243,6 +243,23 @@ namespace GeZi
         }
 
         /// <summary>
+        /// 全场总速上限（字节/秒）。0 = 不限速。
+        /// <para>
+        /// 设置页存的是 KB/s，这里换成引擎要的字节/秒。
+        /// 引擎的 <c>MaximumBytesPerSecond</c> 把 &lt;=0 归成 long.MaxValue，
+        /// 所以 0 直接透传即可。
+        /// </para>
+        /// </summary>
+        private long TotalSpeedCapBytes
+        {
+            get
+            {
+                int kb = _settings != null ? _settings.MaxTotalSpeedKb : 0;
+                return kb > 0 ? (long)kb * 1024L : 0L;
+            }
+        }
+
+        /// <summary>
         /// 🚨 2026-11-07：这个网盘的**默认**并发连接数（不看 per-pan 覆盖）。
         /// 🚨🚨 2026-11-08：默认值改为按网盘各定一档（用户拍板）：
         /// 夸克 512 / UC 256 / 阿里 64 / 迅雷 16 —— 不再统一读全局 <c>Threads</c>。

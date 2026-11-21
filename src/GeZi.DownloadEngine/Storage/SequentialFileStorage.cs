@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using GeZi.Core.Support;
 
 namespace GeZi.DownloadEngine.Storage;
 
@@ -155,47 +156,55 @@ public sealed class SequentialFileStorage : IChunkStorage
     {
         if (length <= 0) return;
 
-        // 立即复制：调用方（ChunkDownloader）会复用 buffer
-        var copy = new byte[length];
-        Buffer.BlockCopy(bytes, 0, copy, 0, length);
-
-        long waited = 0;
-        while (true)
+        // 立即复制：调用方（ChunkDownloader）会复用 buffer。
+        // 2026-11-21：拷贝改从 ByteArrayPool 借，刷盘后归还 —— 顺序写是机械盘路径，
+        // 128 并发下每秒上万次 64KB 分配，不池化就是把 GC 当垃圾桶用。
+        byte[] copy = ByteArrayPool.Rent(length);
+        bool handedOff = false;   // copy 是否已交给 _pending（交了就不归本方法归还）
+        try
         {
-            bool accepted = false;
-            lock (_gate)
+            Buffer.BlockCopy(bytes, 0, copy, 0, length);
+
+            long waited = 0;
+            while (true)
             {
-                if (_disposed) return;
-                if (_fault != null) throw new IOException("顺序落盘已失败：" + _fault.Message, _fault);
-
-                // 已经完全在已刷盘区域内的数据 → 丢弃（重复覆盖）
-                if (position + length <= _flushed) return;
-
-                // 部分重叠：裁掉已刷盘的前缀
-                if (position < _flushed)
+                bool accepted = false;
+                lock (_gate)
                 {
-                    int skip = (int)(_flushed - position);
-                    position += skip;
-                    length -= skip;
-                    var trimmed = new byte[length];
-                    Buffer.BlockCopy(copy, skip, trimmed, 0, length);
-                    copy = trimmed;
-                    if (length <= 0) return;
-                }
+                    if (_disposed) return;
+                    if (_fault != null) throw new IOException("顺序落盘已失败：" + _fault.Message, _fault);
 
-                // 窗口放得下才收（背压）
-                if (_pendingBytes + length <= _maxWindowBytes || _pendingBytes == 0)
-                {
-                    byte[] existing;
-                    if (_pending.TryGetValue(position, out existing))
+                    // 已经完全在已刷盘区域内的数据 → 丢弃（重复覆盖）
+                    if (position + length <= _flushed) return;
+
+                    // 部分重叠：裁掉已刷盘的前缀
+                    if (position < _flushed)
                     {
-                        _pendingBytes -= existing.Length;
+                        int skip = (int)(_flushed - position);
+                        position += skip;
+                        length -= skip;
+                        if (length <= 0) return;
+                        byte[] trimmed = ByteArrayPool.Rent(length);
+                        Buffer.BlockCopy(copy, skip, trimmed, 0, length);
+                        ByteArrayPool.Return(copy);
+                        copy = trimmed;
                     }
-                    _pending[position] = copy;
-                    _pendingBytes += length;
-                    accepted = true;
+
+                    // 窗口放得下才收（背压）
+                    if (_pendingBytes + length <= _maxWindowBytes || _pendingBytes == 0)
+                    {
+                        byte[] existing;
+                        if (_pending.TryGetValue(position, out existing))
+                        {
+                            _pendingBytes -= existing.Length;
+                            ByteArrayPool.Return(existing);
+                        }
+                        _pending[position] = copy;
+                        _pendingBytes += length;
+                        accepted = true;
+                        handedOff = true;
+                    }
                 }
-            }
 
             if (accepted) break;
 
@@ -231,10 +240,18 @@ public sealed class SequentialFileStorage : IChunkStorage
             }
         }
 
-        TryFlushDrain();
+            TryFlushDrain();
 
-        if (!fireAndForget)
-            await FlushAsync().ConfigureAwait(false);
+            if (!fireAndForget)
+                await FlushAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            // copy 没交给 _pending（被丢弃/重复/异常）→ 必须还回池，
+            // 否则每次重叠裁剪或重复覆盖都会漏掉一块 64KB。
+            if (!handedOff)
+                ByteArrayPool.Return(copy);
+        }
     }
 
     /// <summary>
@@ -266,6 +283,8 @@ public sealed class SequentialFileStorage : IChunkStorage
                     _file.Seek(_flushed, SeekOrigin.Begin);
                     _file.Write(block, 0, block.Length);
                     _flushed += block.Length;
+                    // 同步写完即归还（_file.Write 返回时数据已经在 OS 缓冲里）。
+                    ByteArrayPool.Return(block);
                 }
             }
             catch (Exception ex)
@@ -427,6 +446,9 @@ public sealed class SequentialFileStorage : IChunkStorage
 
         lock (_gate)
         {
+            // 清空前把还没刷盘的数据块还回池，否则每次取消/失败都会漏一批 64KB。
+            foreach (var kv in _pending)
+                ByteArrayPool.Return(kv.Value);
             _pending.Clear();
             _pendingBytes = 0;
         }
