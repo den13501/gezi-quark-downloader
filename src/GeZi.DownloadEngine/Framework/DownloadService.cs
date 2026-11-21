@@ -224,7 +224,11 @@ public class DownloadService : AbstractDownloadService
     /// </summary>
     private void UpdateEndgameCap(ChunkQueue queue, ConcurrentDictionary<string, Chunk> active)
     {
-        int target = Options.ParallelCount;
+        // 与 workerCount 同口径：多链时目标并发也要按链数放大，否则收尾期会把
+        // 512 个 worker 压回 256，等于把多链的并发优势又收回去了。
+        int linkCount = (Options.AlternateUrls != null && Options.AlternateUrls.Count > 1)
+            ? Options.AlternateUrls.Count : 1;
+        int target = Options.ParallelCount * linkCount;
         if (target < 1) target = 1;
         if (target > ChunkSplitter.MaxRealConcurrency) target = ChunkSplitter.MaxRealConcurrency;
 
@@ -2166,7 +2170,12 @@ public class DownloadService : AbstractDownloadService
         // 片数不够时 worker 会自然阻塞在 queue.TryTake 上（50ms 轮询），
         // 一旦补片切出新片就立刻能领到活 —— 这正是 refs/YunX「线程按需创建」的同一思路。
         // 空转成本极低：每个空闲 worker 每 50ms 醒一次，几百个也只是几微秒。
-        int workerCount = Options.ParallelCount;
+        // 多直链时**每条链各吃一份并发**：用户设 256 路、两条链就是 512 个 worker。
+        // 分片按 Chunk.Start % 链数 落到各条链上，所以 worker 池要按链数放大，
+        // 否则 256 个 worker 平分给两条链，每条只有 128 —— 用户明确要的是「每链 256」。
+        int linkCount = (Options.AlternateUrls != null && Options.AlternateUrls.Count > 1)
+            ? Options.AlternateUrls.Count : 1;
+        int workerCount = Options.ParallelCount * linkCount;
         if (workerCount < 1) workerCount = 1;
         if (workerCount > ChunkSplitter.MaxRealConcurrency)
             workerCount = ChunkSplitter.MaxRealConcurrency;
