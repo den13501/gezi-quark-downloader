@@ -735,6 +735,18 @@ namespace GeZi.DownloadEngine
                 // 只有真正卡死的流才会被回收 —— 该修的还得修，但不再误伤正常波动。
                 // h1 保持 0.34 不变，那套逻辑在那边是对的。
                 PreemptSpeedRatio = job.UseH2 ? 0.01 : 0.34,
+                // 🚨🚨 2026-11-21：h2 下停用「相对动态阈值」，只保留 4KB/s 的死亡地板。
+                //
+                // 看门狗原来是「中位数 × DynamicSlowRatio(0.5)」，512 路时中位数约 32.5KB/s，
+                // 算出 16.25KB/s —— 日志里「分片 9 速度 8354 B/s 低于下限 16253 B/s」就是它。
+                // 而 h2 下一条 TCP 扛着六十多条流，单流 8KB/s 是这条连接当轮带宽分配的结果，
+                // 不是这条流坏了。杀掉重连换的还是这 8 条连接里的某一条，纯属空转，
+                // 却会向服务端发 RST_STREAM，正是把连接搞崩的起点。
+                //
+                // 设为 0 之后 EffectiveFloor 会退回 absoluteFloor（2KB/s）与 DeathFloor（4KB/s）
+                // 取大者 = 4KB/s：只有真正低于 4KB/s 的流才叫死。
+                // 「连接整体烂了」由 H2ChunkTransport 的连接级看门狗负责识别，那才是有效的换连接。
+                DynamicSlowRatio = job.UseH2 ? 0 : 0.5,
                 ResumeStore = FileResumeStore.Instance,
                 Validator = IfRangeValidator.Instance,
                 // 2026-11-04：把「源文件指纹」传进下载服务，写入 .geziresume 的 sourcekey 行。

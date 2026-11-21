@@ -51,7 +51,7 @@ namespace GeZi.DownloadEngine.Transport
         public const int InitialConnections = 8;
 
         /// <summary>每个 host 最多开几条 h2 连接（够 32×48=1536 路并发）。</summary>
-        public const int MaxConnections = 16;
+        public const int MaxConnections = 48;
 
         /// <summary>
         /// 单条连接允许的在途流数，96 = 服务端上限（128）的 75%。
@@ -206,6 +206,7 @@ namespace GeZi.DownloadEngine.Transport
             long last = Interlocked.Read(ref _lastReviveTicks);
             if (now - last < TimeSpan.TicksPerSecond) return;
             if (Interlocked.CompareExchange(ref _lastReviveTicks, now, last) != last) return;
+            WatchConnectionThroughput();
             ReviveAll();
         }
 
@@ -307,6 +308,12 @@ namespace GeZi.DownloadEngine.Transport
             public int Failures;
             public volatile bool Retired;
 
+            /// <summary>本秒内这条连接收到的字节数（看门狗采样，每秒清零）。</summary>
+            public long BytesIn;
+
+            /// <summary>连续多少秒吞吐低于该连接应得的量。</summary>
+            public int LowSec;
+
             /// <summary>
             /// 真正释放。**只能在在途请求归零之后调用**。
             /// <para>
@@ -362,7 +369,105 @@ namespace GeZi.DownloadEngine.Transport
                         pool[i] = Create();
                         old.Dispose();
                     }
+
+                    TrimIdle(pool);
                 }
+            }
+        }
+
+        /// <summary>
+        /// 收缩：把用不上的空闲连接还回去。
+        /// <para>
+        /// 为什么需要：<c>Grow</c> 只会增不会减。1024 路跑过一次扩到 11 条之后，
+        /// 再切成 512 路，那 11 条会全部留着 —— 日志里「连接数=16 在途分布
+        /// 93/96/96/96/96/32/0/0/0/…」就是 6 条在跑、10 条常年读数为 0。
+        /// 闲置连接不占带宽，但占着服务端的「每 IP 连接数」配额，
+        /// 而夸克的额度是**按连接发**的（记忆 64:1326 实测单连接稳定 8~12KB/s），
+        /// 一堆空连接只会让服务端更早认定这是个异常客户端。
+        /// </para>
+        /// <para>
+        /// 判据用「在途为 0 的连接数」而不是总连接数：留一条富余，
+        /// 只在多出 3 条以上空闲时才收，避免在临界点反复增删。
+        /// </para>
+        /// </summary>
+        /// <summary>
+        /// 连接级慢判定：一条 TCP 的**总吞吐**低于它那几路应得的量，才认为这条连接落了坏节点。
+        /// <para>
+        /// 为什么必须按连接而不是按流：h2 下一条连接扛几十条流，单流 8KB/s 在这条连接里
+        /// 完全正常，按流判定会把它们全判死（512 路日志里「低于下限 16253 B/s」成片出现
+        /// 就是这个原因）。但一条连接的**总吞吐**低是另一回事 —— 记忆 64:1326 实测
+        /// 夸克单连接稳定在 8~12KB/s 量级，一条扛 60 路的连接却只有 200KB/s，
+        /// 说明这条 TCP 本身有问题，换掉才有效。这正是 h1 时代
+        /// 「慢速重连 126.6s → 22.5s」的收益来源，只是度量单位从流换成了连接。
+        /// </para>
+        /// <para>阈值按该连接实际在途流数折算：每流 8KB/s，下限 64KB/s；连续 10 秒不达标才退役。</para>
+        /// </summary>
+        private static void WatchConnectionThroughput()
+        {
+            var inst = Instance;
+            lock (inst._gate)
+            {
+                foreach (var kv in inst._pools)
+                {
+                    List<Conn> pool = kv.Value;
+                    for (int i = 0; i < pool.Count; i++)
+                    {
+                        Conn c = pool[i];
+                        long got = Interlocked.Exchange(ref c.BytesIn, 0);
+                        if (c.Retired) { c.LowSec = 0; continue; }
+
+                        int inflight = Volatile.Read(ref c.InFlight);
+                        if (inflight <= 0) { c.LowSec = 0; continue; }
+
+                        long expect = (long)inflight * 8L * 1024;
+                        if (expect < 64L * 1024) expect = 64L * 1024;
+
+                        if (got < expect)
+                        {
+                            c.LowSec++;
+                            if (c.LowSec >= 10)
+                            {
+                                c.Retired = true;
+                                c.LowSec = 0;
+                                WriteLog("[h2] 连接吞吐长期偏低（" + (got / 1024) + " KB/s，"
+                                    + inflight + " 路，期望 " + (expect / 1024) + " KB/s），退役重建");
+                            }
+                        }
+                        else
+                        {
+                            c.LowSec = 0;
+                        }
+                    }
+                }
+            }
+        }
+
+        private static void TrimIdle(List<Conn> pool)
+        {
+            if (pool.Count <= InitialConnections) return;
+
+            int idle = 0;
+            for (int i = 0; i < pool.Count; i++)
+            {
+                Conn c = pool[i];
+                if (!c.Retired && Volatile.Read(ref c.InFlight) == 0) idle++;
+            }
+            // 只保留 3 条空闲做余量，其余收回。
+            while (idle > 3 && pool.Count > InitialConnections)
+            {
+                int victim = -1;
+                for (int i = pool.Count - 1; i >= 0; i--)
+                {
+                    Conn c = pool[i];
+                    if (c.Retired || Volatile.Read(ref c.InFlight) > 0) continue;
+                    victim = i;
+                    break;
+                }
+                if (victim < 0) break;
+                Conn dead = pool[victim];
+                pool.RemoveAt(victim);
+                try { dead.Dispose(); } catch { }
+                idle--;
             }
         }
 
@@ -697,10 +802,12 @@ namespace GeZi.DownloadEngine.Transport
             return null;
         }
 
-        /// <summary>给 <see cref="H2BodyStream"/> 上报读取字节数（AIMD 采样用）。</summary>
-        internal static void NoteRead(int bytes)
+        /// <summary>给 <see cref="H2BodyStream"/> 上报读取字节数（AIMD 采样 + 连接级看门狗）。</summary>
+        internal static void NoteRead(object conn, int bytes)
         {
             AddSample(bytes);
+            var c = conn as Conn;
+            if (c != null) Interlocked.Add(ref c.BytesIn, bytes);
         }
 
         /// <summary>给 <see cref="H2BodyStream"/> 归还流槽用（响应体释放时调用）。</summary>
@@ -751,14 +858,14 @@ namespace GeZi.DownloadEngine.Transport
         public override int Read(byte[] buffer, int offset, int count)
         {
             int n = _inner.Read(buffer, offset, count);
-            if (n > 0) H2ChunkTransport.NoteRead(n);
+            if (n > 0) H2ChunkTransport.NoteRead(_conn, n);
             return n;
         }
 
         public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken ct)
         {
             int n = await _inner.ReadAsync(buffer, offset, count, ct).ConfigureAwait(false);
-            if (n > 0) H2ChunkTransport.NoteRead(n);
+            if (n > 0) H2ChunkTransport.NoteRead(_conn, n);
             return n;
         }
 
