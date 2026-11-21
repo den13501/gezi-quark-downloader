@@ -79,14 +79,59 @@ namespace GeZi.DownloadEngine.Transport
 
         private static int _successSinceRetire;
 
+        /// <summary>诊断日志出口（由 FusionDownloader 注入）。只在档位变化时写，不刷屏。</summary>
+        public static Action<string> Log;
+
+        private static long _lastStepDownTicks;
+
+        /// <summary>探测式回升的间隔：每这么长时间无条件试升一档。</summary>
+        private const int ProbeUpMs = 10_000;
+
+        private static void WriteLog(string msg)
+        {
+            var h = Log;
+            if (h == null) return;
+            try { h(msg); } catch { }
+        }
+
         /// <summary>降一档（连接因故障退役时调用）。</summary>
         private static void StepDown()
         {
             Interlocked.Exchange(ref _successSinceRetire, 0);
+            Interlocked.Exchange(ref _lastStepDownTicks, DateTime.UtcNow.Ticks);
             int cur = Volatile.Read(ref _limitPerConn);
             int next = cur * 3 / 4;
             if (next < MinStreamsPerConnection) next = MinStreamsPerConnection;
-            if (next < cur) Volatile.Write(ref _limitPerConn, next);
+            if (next < cur)
+            {
+                Volatile.Write(ref _limitPerConn, next);
+                WriteLog("[h2] 连接故障，在途上限降到 " + next + " 流/连接（" + ConnectionsPerHost + " 连接共 "
+                    + (next * ConnectionsPerHost) + " 路）");
+            }
+        }
+
+        /// <summary>
+        /// 探测式回升：降档之后每隔 <see cref="ProbeUpMs"/> 无条件试升一档。
+        /// <para>
+        /// 为什么必须「无条件」试：
+        /// 只靠「连续成功 N 次」回升，一旦进入低速稳定态，成功次数攒得很慢，
+        /// 就永远卡在最低档 —— 实测用户看到速度断崖跌到 4.15MB/s 后一路平稳不回升，
+        /// 正是这个原因。试升一档被服务端按下去就再降回来，
+        /// 最终会自己收敛到服务端愿意给的那一档。
+        /// </para>
+        /// </summary>
+        private static void MaybeProbeUp()
+        {
+            int cur = Volatile.Read(ref _limitPerConn);
+            if (cur >= MaxStreamsPerConnection) return;
+            long last = Interlocked.Read(ref _lastStepDownTicks);
+            if (last == 0) return;
+            if (DateTime.UtcNow.Ticks - last < ProbeUpMs * TimeSpan.TicksPerMillisecond) return;
+            Interlocked.Exchange(ref _lastStepDownTicks, DateTime.UtcNow.Ticks);
+            int next = cur + 8;
+            if (next > MaxStreamsPerConnection) next = MaxStreamsPerConnection;
+            Volatile.Write(ref _limitPerConn, next);
+            WriteLog("[h2] 探测回升，在途上限升到 " + next + " 流/连接");
         }
 
         /// <summary>成功打开一个请求后调用；攒够就升一档。</summary>
@@ -189,6 +234,7 @@ namespace GeZi.DownloadEngine.Transport
 
             while (true)
             {
+                MaybeProbeUp();
                 Conn pick = null;
                 int bestInFlight = int.MaxValue;
 

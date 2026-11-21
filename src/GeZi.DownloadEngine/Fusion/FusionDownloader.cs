@@ -188,6 +188,10 @@ namespace GeZi.DownloadEngine
                     // 把框架内部的分级日志接到调用方的回调：续传命中/丢弃、内容校验结果、
                     // 抢占切分这些「静默分支」全靠它才看得出为什么。
                     service.AddLogger(new ActionLogger(log));
+
+                    // h2 通道的档位变化（在途上限升降）也走这条线 ——
+                    // 否则「速度为什么稳在 4MB/s 不回升」只能靠猜。
+                    if (job.UseH2) H2ChunkTransport.Log = log;
                 }
 
                 service.DownloadFileCompleted += (sender, e) =>
