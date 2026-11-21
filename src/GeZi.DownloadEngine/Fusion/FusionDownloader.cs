@@ -367,8 +367,15 @@ namespace GeZi.DownloadEngine
                             bool absArmed = peakSmoothBps >= AbsoluteFloorBps;
                             bool lowAbs = absArmed && smoothNow < AbsoluteFloorBps;
 
-                            // 判据二（兜底）：瞬时跌破本轮峰值 40%（原来的相对判据）。
-                            bool lowRel = peakBps > 0 && bpsNow < peakBps * 0.4;
+                            // 判据二（兜底）：瞬时跌破本轮峰值的 30%。
+                            //
+                            // 🚨 2026-11-21 从 40% 放到 30%。上一轮（20:35-20:37）实测：
+                            //   两次自愈里**第一次是这条相对判据触发的**，不是绝对阈值 ——
+                            //   峰值 16.6 时 40% 算出 6.64，比新定的 5 MB/s 绝对线还高，
+                            //   所以永远抢先触发，绝对阈值降到 5 等于白改。
+                            //   放到 30% 后同一个峰值下判据线变成 4.98，两者才真正一致；
+                            //   峰值 27 时线是 8.1，介于 5 和旧值之间，不会漏掉真掉速。
+                            bool lowRel = peakBps > 0 && bpsNow < peakBps * 0.3;
 
                             // 爬升期豁免：换链后的头 12 秒不算降速。这段时间连接刚重建、
                             // 分片还在排队，速度天然很低，判了只会连环换链。
@@ -622,9 +629,12 @@ namespace GeZi.DownloadEngine
                         job.AlternateUrls = null;
                         cancelled = false;
                         healFailStreak = 0;
-                        // 本轮换链前平滑峰值摸到过 9 兆 → 换链有效，清零；
-                        // 否则说明这条线路给不到 9 兆，换链救不回来，累计退避。
-                        if (peakSmoothBps >= 9.0 * 1024 * 1024) healFutileStreak = 0;
+                        // 本轮换链前平滑峰值摸到过 5 兆 → 换链有效，清零；
+                        // 否则说明这条线路给不到 5 兆，换链救不回来，累计退避。
+                        // ⚠️ 这个 5 必须与上面 AbsoluteFloorBps 保持一致：那边降到 5 之后，
+                        // 峰值只有 5~9 的轮次其实是「有救的」，再用 9 当判据会把它误判成
+                        // 「换链无效」，于是 neededStreak 被拉到 8/15，换链窗口反而越拖越长。
+                        if (peakSmoothBps >= 5.0 * 1024 * 1024) healFutileStreak = 0;
                         else healFutileStreak++;
                         log?.Invoke(string.Format(
                             "降速自愈：{0}，继续续传（第 {1} 次，不限次数；池内剩余 {2} 条）",
