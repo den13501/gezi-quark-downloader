@@ -602,10 +602,13 @@ namespace GeZi.DownloadEngine
                 //    并发上到 1024 路后乱序堆积能到 900MB 量级，窗口不够就会
                 //    大面积等磁盘 —— 表现是「冲到一半卡住不动」，而这跟网络无关。
                 //    分档而不是一律放宽，是为了让 128 路这类小任务别白占内存。
-                long windowCap = eff <= 128 ? 128L * 1024 * 1024
-                    : eff <= 512 ? 256L * 1024 * 1024
-                    : eff <= 1024 ? 512L * 1024 * 1024
-                    : 768L * 1024 * 1024;   // 3000 路档：乱序堆积能到 1GB 量级
+                // 🚨 2026-11-21：再降一档。512 路每路一个 64KB 块，即使全部乱序到极致
+                //    也只有 512 × 64KB = 32MB，而窗口给的是 并发 × 512KB = 256MB ——
+                //    八倍余量，纯属白占。乱序深度由 worker 调度决定，实测远小于"每路一整块"，
+                //    128MB 对 512 路已经足够宽裕；窗口太小才会背压，宁可留 4 倍也不要 8 倍。
+                long windowCap = eff <= 512 ? 128L * 1024 * 1024
+                    : eff <= 1024 ? 256L * 1024 * 1024
+                    : 384L * 1024 * 1024;   // 3000 路档
                 if (effWindow > windowCap) effWindow = windowCap;
             }
 
@@ -716,6 +719,22 @@ namespace GeZi.DownloadEngine
                 // 降到 2KB/s 后判据由「中位数 × PreemptSpeedRatio」主导：
                 // 全员 10KB/s → 阈值 5KB/s → 全员合格；真掉队的照抓。
                 PreemptMinBps = job.UseH2 ? H2SlowFloorBps : 12L * 1024,
+                // 🚨🚨 2026-11-21：h2 下把「慢」的相对判据压到地板，实质等于停掉抢占。
+                //
+                // 抢占的全部收益建立在「换一条 TCP 连接可能落到更快的边缘节点」上 —— 这是
+                // h1 的模型（一条连接一个分片）。h2 下 512 个分片只压在 8 条 TCP 上，
+                // AcquireAsync 换到的永远是这 8 条之一，取消一个流再开一个流，物理链路
+                // 半点没变，那个「慢」是这条连接当前的带宽分配决定的，重连不可能变快。
+                //
+                // 而它每次都有实打实的代价：取消 h2 流要向服务端发 RST_STREAM。
+                // 512 路下同一时刻十几二十个流被抢，就是一串 RST 砸向同一台 Tengine，
+                // 服务端判定客户端异常后回 GOAWAY，整条连接上剩下的流一起失败，
+                // 抛出的 HttpRequestException 又会把整轮任务带走（见 ExceptionHelper）。
+                //
+                // 相对判据取 0.01：中位数 24KB/s 时阈值 = max(2KB/s, 240B) = 2KB/s，
+                // 只有真正卡死的流才会被回收 —— 该修的还得修，但不再误伤正常波动。
+                // h1 保持 0.34 不变，那套逻辑在那边是对的。
+                PreemptSpeedRatio = job.UseH2 ? 0.01 : 0.34,
                 ResumeStore = FileResumeStore.Instance,
                 Validator = IfRangeValidator.Instance,
                 // 2026-11-04：把「源文件指纹」传进下载服务，写入 .geziresume 的 sourcekey 行。
