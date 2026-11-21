@@ -514,8 +514,11 @@ internal class ChunkDownloader
                             // 判慢线计算已抽成纯函数（GeZi.Core.Support.SlowWatchdog），
                             // 那边有完整的自检与「为什么用中位数、为什么不 max 绝对线」的长注释。
                             // 这里只负责把本分片的实测速度喂进去。
+                            // 死亡底线用配置里的实时值（DownloadService 每轮按同伴中位数收缩），
+                            // 不再用固定的 4 KB/s —— 限速期固定底线会把全员判慢（见
+                            // DownloadConfiguration.SlowDeathFloorBps 的注释）。
                             long lowestSpeed = GeZi.Core.Support.SlowWatchdog.EffectiveFloor(
-                                dynamicFloor, absoluteFloor, GeZi.Core.Support.SlowWatchdog.DeathFloorBps);
+                                dynamicFloor, absoluteFloor, _configuration.SlowDeathFloorBps);
                             // 剩余量太少就不值得重连：重连要付 TCP+TLS 握手和
                             // 重发请求头的代价（实测 200~600ms）。
                             // 🚨 判据必须按「时间」而不是「字节数」：

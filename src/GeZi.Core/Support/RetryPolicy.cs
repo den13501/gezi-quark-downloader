@@ -85,6 +85,19 @@ namespace GeZi.Core.Support
             if (msg.IndexOf("意外结束", StringComparison.OrdinalIgnoreCase) >= 0) return true;
             if (msg.IndexOf("意外的结束", StringComparison.OrdinalIgnoreCase) >= 0) return true;
 
+            // 🚨🚨 2026-11-21：h2 通道下还有两种网络错误会被误判成「写盘失败」。
+            //
+            // ① "The read operation failed, see inner exception."
+            //    HttpClient 响应流读到一半被服务端掐断时抛的就是它（GOAWAY / RST_STREAM 之后），
+            //    用户日志 19:58:05 原文如此，却顶着「写盘失败：」前缀。
+            // ② "h2 连接池已满且全部占用"
+            //    H2ChunkTransport.AcquireAsync 在流槽耗尽时抛的 IOException，
+            //    本质是并发压满，跟磁盘半点关系没有（16:34 那次整任务失败也是它）。
+            //
+            // 两者都是「换个时机重试就可能好」的传输层问题，必须归到网络侧。
+            if (msg.IndexOf("read operation failed", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            if (msg.IndexOf("连接池已满", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+
             return false;
         }
 

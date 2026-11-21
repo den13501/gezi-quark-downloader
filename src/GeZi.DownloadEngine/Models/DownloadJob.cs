@@ -374,13 +374,33 @@ namespace GeZi.DownloadEngine.Models
     /// </summary>
     public static class H2Switch
     {
-        private static readonly bool _on =
-            string.Equals(Environment.GetEnvironmentVariable("GEZI_H2"), "1", StringComparison.Ordinal);
+        private static readonly string _env =
+            Environment.GetEnvironmentVariable("GEZI_H2");
 
-        /// <summary>GEZI_H2=1 时走 h2 通道；否则维持现有的 h1 通道。</summary>
+        /// <summary>
+        /// 配置文件的默认值，由宿主（<c>MainWindow</c>）在加载设置后注入。
+        /// 环境变量没设时用它决定走哪条通道。
+        /// </summary>
+        public static bool ConfiguredDefault { get; set; }
+
+        /// <summary>
+        /// 环境变量 <c>GEZI_H2</c> 显式给了 1/0 就听它的（方便同一个 exe 来回对比），
+        /// 否则用配置文件里的默认值。
+        ///
+        /// <para>
+        /// 2026-11-21 改：原来是「只有环境变量能开」。结果用户自己双击启动就是 h1，
+        /// 只有跑特定脚本才是 h2 —— 日志里同一份配置出现两种通道，
+        /// 排查时根本分不清哪一轮跑的是什么。现在默认值进配置文件，双击就生效。
+        /// </para>
+        /// </summary>
         public static bool Enabled
         {
-            get { return _on; }
+            get
+            {
+                if (string.Equals(_env, "1", StringComparison.Ordinal)) return true;
+                if (string.Equals(_env, "0", StringComparison.Ordinal)) return false;
+                return ConfiguredDefault;
+            }
         }
     }
 }

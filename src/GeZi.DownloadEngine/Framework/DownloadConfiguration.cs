@@ -139,6 +139,11 @@ public class DownloadConfiguration : ICloneable, INotifyPropertyChanged
     private volatile bool _suppressSlowReconnect;
     /// <summary>2026-11-08：收尾期标志（在飞连接数已很少），由 DownloadService 每轮 PreemptRound 维护，供 ChunkDownloader 放缓慢重连。</summary>
     private volatile bool _endgameNow;
+    /// <summary>
+    /// 2026-11-21：本轮生效的「死亡底线」字节/秒，由 DownloadService 每轮按同伴中位数收缩。
+    /// 默认 4 KB/s；限速期会降到 2 KB/s 甚至 512 B/s，避免把「整条链路被限速」误判成「每条流都死了」。
+    /// </summary>
+    private long _slowDeathFloorBps = GeZi.Core.Support.SlowWatchdog.DeathFloorBps;
     /// <summary>2026-11-05：慢分片判定的绝对下限，默认 12 KB/s。</summary>
     private long _preemptMinBps = 12L * 1024;
     /// <summary>2026-11-05：收尾期在飞连接数门槛，默认 3。</summary>
@@ -601,6 +606,34 @@ public class DownloadConfiguration : ICloneable, INotifyPropertyChanged
         {
             if (value == _suppressSlowReconnect) return;
             _suppressSlowReconnect = value;
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>
+    /// 本轮生效的「死亡底线」（字节/秒），低于它的连接不管同伴多慢都会被断开重连。
+    /// 由 <c>DownloadService</c> 每轮按在飞连接速度的中位数收缩，默认
+    /// <see cref="GeZi.Core.Support.SlowWatchdog.DeathFloorBps"/>（4 KB/s）。
+    ///
+    /// <para>
+    /// 🚨 2026-11-21 用户日志坐实的问题：h2 下 512 条流压在 8 条 TCP 上，
+    /// 服务端一旦把整条 IP 的配额压到 2~4 MB/s，单流就只有 3~4 KB/s ——
+    /// 正好卡在固定 4 KB/s 死亡底线附近，于是几百条流轮番被判慢、断开、重连。
+    /// 日志里「分片 0010 速度 3133 B/s 低于下限 4096 B/s」成片出现，
+    /// 每次重连都要重发 HEADERS 抢窗口，反而把总速压得更低。
+    /// </para>
+    /// <para>
+    /// 底线跟着中位数收缩后：正常期（中位数 30 KB/s）仍是 4 KB/s，判据不变；
+    /// 限速期（中位数 4 KB/s）降到 2 KB/s，只抓真正卡死的流。
+    /// </para>
+    /// </summary>
+    public long SlowDeathFloorBps
+    {
+        get { return _slowDeathFloorBps; }
+        set
+        {
+            if (value == _slowDeathFloorBps) return;
+            _slowDeathFloorBps = value;
             OnPropertyChanged();
         }
     }

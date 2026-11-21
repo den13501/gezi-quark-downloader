@@ -2757,6 +2757,22 @@ public class DownloadService : AbstractDownloadService
         Options.DynamicSlowThresholdBps = GeZi.Core.Support.SlowWatchdog.DynamicFloorFromMedian(
             median, Options.DynamicSlowRatio);
 
+        // 🚨🚨 2026-11-21：死亡底线也随中位数收缩。
+        //
+        // 固定 4 KB/s 的假设是「正常 CDN 单连接最低也有 40~80 KB/s」，
+        // 但 h2 下 512 条流压在 8 条 TCP 上，服务端把整条 IP 压到 3 MB/s 时，
+        // 单流就是 3 KB/s —— 全员都在死亡底线附近，于是轮番断开重连，
+        // 每次重发 HEADERS 抢窗口，越救越慢（用户日志里成片「低于下限 4096 B/s」）。
+        //
+        // 规则：min(4 KB/s, max(512 B/s, 中位数 × 0.5))。
+        //   · 正常期中位数 30 KB/s → 15 KB/s > 4 KB/s → 仍是 4 KB/s，判据不变；
+        //   · 限速期中位数 4 KB/s  → 2 KB/s → 只抓真正卡死的流；
+        //   · 极慢期中位数 1 KB/s  → 512 B/s → 几乎不再误伤。
+        long deathFloor = GeZi.Core.Support.SlowWatchdog.DeathFloorBps;
+        long shrunkFloor = (long)(median * 0.5);
+        if (shrunkFloor < 512L) shrunkFloor = 512L;
+        Options.SlowDeathFloorBps = shrunkFloor < deathFloor ? shrunkFloor : deathFloor;
+
         // 3) 慢的判定阈值 = max(绝对下限, 中位数 × 比例)。
         //
         // 🚨 绝对下限 PreemptMinBps(12KB/s) 不是可选项：

@@ -606,6 +606,16 @@ namespace GeZi
         /// <summary>直链短时缓存（TTL 600s），避免重复取链触发夸克限流。见 LinkCache。</summary>
         private readonly LinkCache _linkCache = new LinkCache();
 
+        /// <summary>
+        /// 2026-11-21：一旦确认「取多次也拿不到不同的直链」，本轮就不再尝试建池。
+        /// <para>
+        /// 取链是最容易被 23018 风控盯上的动作。凑不出 2 条唯一链时如果每次自愈都再打
+        /// N 次接口，等于用风控风险换一个注定建不起来的池子。置位后本轮只走单链，
+        /// 下次程序启动重新判断。
+        /// </para>
+        /// </summary>
+        private bool _altLinksUnavailable;
+
 
         // ---------------- 「入队」可终止（2026-10-11） ----------------
         // 用户反馈：「点击下载后一直卡在『入队中』」。
@@ -841,6 +851,11 @@ namespace GeZi
             _capacityTimer.Start();
 
             _settings = SettingsStore.Load();
+
+            // 2026-11-21：h2 通道的默认值从「只有环境变量」改成「配置文件」。
+            // 之前双击启动永远走 h1、只有跑特定脚本才是 h2，同一份配置下两种通道混着跑，
+            // 日志对比根本没法看。环境变量仍可强制覆盖（GEZI_H2=1 / 0）。
+            GeZi.DownloadEngine.Models.H2Switch.ConfiguredDefault = _settings.UseH2;
 
             // 历史记录文件读坏时（state.json 损坏/被占用）HistoryStore 会把它改名留档，
             // 但那个类不依赖 UI，只能通过这个回调把话传到日志面板，否则用户

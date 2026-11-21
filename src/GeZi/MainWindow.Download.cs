@@ -2184,21 +2184,42 @@ namespace GeZi
         /// </summary>
         private async Task<IList<string>> ResolveAlternateUrlsAsync(DownloadItem item, CancellationToken ct)
         {
+            // 2026-11-21：开关从「只能靠环境变量」改成「读配置文件，环境变量可临时覆盖」。
+            // 原来只有跑特定启动脚本才会带 GEZI_ALT_LINKS，用户自己双击开程序就是单链 ——
+            // 实测两轮下载都因为这个原因没跑上链池，白改一场。
+            if (_altLinksUnavailable)
+            {
+                LogDetail("多直链：本轮已确认拿不到多条不同链，不再重试（换链走单链取链）。");
+                return null;
+            }
+
             int want = 1;
+            string env = null;
             try
             {
-                string env = Environment.GetEnvironmentVariable("GEZI_ALT_LINKS");
+                env = Environment.GetEnvironmentVariable("GEZI_ALT_LINKS");
                 int n;
                 if (!string.IsNullOrEmpty(env) && int.TryParse(env, out n)) want = n;
+                else if (_settings != null) want = _settings.AltLinks;
             }
-            catch { }
+            catch { want = 1; }
 
-            if (want < 2) return null;
+            if (want < 2)
+            {
+                // 这条以前是静默返回的，结果整轮下载跑完都不知道多链到底有没有开起来。
+                LogDetail("多直链：配置 AltLinks=" + (_settings == null ? "?" : _settings.AltLinks.ToString())
+                    + "，环境变量=" + (env ?? "未设置") + " → 实际 " + want + " 条，走单链。");
+                return null;
+            }
             if (want > 5) want = 5;   // 再多就是明显的异常客户端特征
 
             // 只给大文件分流：小文件几秒就下完，多取两次链不划算，
             // 一次下几百个小文件时还会把取链接口打成热点。
-            if (item == null || item.Size < 200L * 1024 * 1024) return null;
+            if (item == null || item.Size < 200L * 1024 * 1024)
+            {
+                LogDetail("多直链：文件小于 200 MB（" + (item == null ? -1 : item.Size) + " 字节），不取多链。");
+                return null;
+            }
 
             var list = new List<string>(want);
             for (int i = 0; i < want; i++)
@@ -2206,15 +2227,38 @@ namespace GeZi
                 try
                 {
                     string u = await RefreshLinkAsync(item, ct).ConfigureAwait(true);
-                    if (!string.IsNullOrEmpty(u) && !list.Contains(u)) list.Add(u);
+                    if (string.IsNullOrEmpty(u))
+                    {
+                        LogDetail("多直链：第 " + (i + 1) + "/" + want + " 次取链返回空。");
+                        continue;
+                    }
+                    if (list.Contains(u))
+                    {
+                        // 关键判据：如果每次都落在这里，说明服务端对同一 fid
+                        // 短时间内返回同一条签名，「一次取 N 条不同链」这条路不成立。
+                        LogDetail("多直链：第 " + (i + 1) + "/" + want + " 次取到 "
+                            + LinkFingerprint(u) + "，与前序重复，丢弃。");
+                        continue;
+                    }
+                    list.Add(u);
+                    LogDetail("多直链：第 " + (i + 1) + "/" + want + " 次取到 " + LinkFingerprint(u) + "，新链。");
                 }
-                catch
+                catch (Exception ex)
                 {
                     // 单次取链失败不算错，能凑几条算几条
+                    LogDetail("多直链：第 " + (i + 1) + "/" + want + " 次取链异常：" + ex.Message);
                 }
             }
 
-            if (list.Count < 2) return null;
+            if (list.Count < 2)
+            {
+                // 本轮不再试了。否则每次自愈都会再打 N 次取链接口，
+                // 恰好是 23018 风控最敏感的行为 —— 拿不到就该老实退回去。
+                _altLinksUnavailable = true;
+                LogDetail("多直链：只拿到 " + list.Count + " 条唯一链（要 ≥2 才建池），"
+                    + "退回单链，本轮不再尝试。");
+                return null;
+            }
             // 连接池是按 host 分的：只有落在不同 host 上的链才会各自建池、各吃一份连接额度。
             // 同一个 host 的多条链只是换个签名，能不能叠加额度就全看服务端怎么算 —— 这条日志是判断依据。
             var hosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -2226,6 +2270,27 @@ namespace GeZi
             LogDetail("多直链分流：已取到 " + list.Count + " 条直链，分布在 " + hosts.Count
                 + " 个主机（" + string.Join("、", hosts) + "），分片按起点取模分配。");
             return list;
+        }
+
+        /// <summary>
+        /// 直链的不可逆指纹：只用于日志判断「两次取链拿到的是不是同一条」。
+        /// 直链本身不落盘、不打印，这里只留 host 和 URL 哈希的前 8 位。
+        /// </summary>
+        private static string LinkFingerprint(string url)
+        {
+            try
+            {
+                var u = new Uri(url);
+                using (var md5 = System.Security.Cryptography.MD5.Create())
+                {
+                    byte[] h = md5.ComputeHash(System.Text.Encoding.UTF8.GetBytes(url));
+                    return u.Authority + "#" + BitConverter.ToString(h, 0, 4).Replace("-", "").ToLowerInvariant();
+                }
+            }
+            catch
+            {
+                return "无法解析";
+            }
         }
 
         private async Task<string> RefreshLinkAsync(DownloadItem item, CancellationToken ct)
