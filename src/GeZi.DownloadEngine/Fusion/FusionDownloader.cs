@@ -165,6 +165,24 @@ namespace GeZi.DownloadEngine
             bool wasCancelled = false;
             var sw = Stopwatch.StartNew();
 
+            // ---------------- 降速自愈 ----------------
+            //
+            // 现象（2026-11-21 实测）：每轮开局十秒能到 18~19 MB/s，之后回落到 4~8，
+            // 且降速本身不会触发任何恢复动作 —— 引擎只会在 401/403/412 时重新取链，
+            // 而服务端降速时回的是正常 206，永远走不到那条路。
+            //
+            // 做法：观察到速度跌到本轮峰值的一半以下、且连续 30 秒没起色，
+            // 就中断当轮、重新取一条直链、用新链续传。取链只要零点几秒，
+            // 而服务端把「新签名 + 新连接」当成一次新的下载会话，会把突发窗口重新打开。
+            //
+            // 三重限流，防止反过来把风控惹毛：
+            //   · 冷却 5 分钟（直链本身 300 秒有效，比这更勤只会白取）
+            //   · 全程最多 3 次
+            //   · 只降速时才动，正常下载一次都不触发
+            int selfHealCount = 0;
+            int selfHealNeeded = 0;
+            DateTime lastHealUtc = DateTime.MinValue;
+
             while (true)
             {
                 Exception failure = null;
@@ -175,6 +193,11 @@ namespace GeZi.DownloadEngine
 
                 DownloadConfiguration options = BuildOptions(
                     job, eff, storageMode, sequentialWindowBytes, expectedMd5, expectedSha1, expectedSha256);
+
+                // 每轮重新起算峰值 —— 重连之后速度曲线是新的，拿上一轮的峰值比会立刻误判。
+                double peakBps = 0;
+                int lowStreak = 0;
+                long lastEvalTicks = 0;
 
                 var service = new DownloadService(options);
                 if (onServiceReady != null)
@@ -226,6 +249,37 @@ namespace GeZi.DownloadEngine
                     {
                         return;
                     }
+                    // ---- 降速自愈采样：每 10 秒评估一次，连续 3 次（30 秒）低于峰值一半才动手 ----
+                    try
+                    {
+                        double bpsNow = e.BytesPerSecondSpeed;
+                        if (bpsNow > peakBps) peakBps = bpsNow;
+
+                        long nowTicks = Environment.TickCount;
+                        if (nowTicks - lastEvalTicks >= 10000)
+                        {
+                            lastEvalTicks = nowTicks;
+                            bool low = peakBps > 0 && bpsNow < peakBps * 0.5;
+                            lowStreak = low ? lowStreak + 1 : 0;
+
+                            if (lowStreak >= 3
+                                && selfHealCount < 3
+                                && (DateTime.UtcNow - lastHealUtc).TotalSeconds >= 300
+                                && Interlocked.CompareExchange(ref selfHealNeeded, 1, 0) == 0)
+                            {
+                                log?.Invoke(string.Format(
+                                    "降速自愈：本轮峰值 {0:0.0} MB/s，当前 {1:0.0} MB/s，"
+                                    + "已持续 30 秒，中断本轮重新取链…",
+                                    peakBps / 1048576.0, bpsNow / 1048576.0));
+                                try { service.CancelAsync(); } catch { }
+                            }
+                        }
+                    }
+                    catch
+                    {
+                        // 采样失败绝不能影响下载
+                    }
+
                     if (progress != null)
                     {
                         try
@@ -346,7 +400,50 @@ namespace GeZi.DownloadEngine
                     pauseWatchCts.Dispose();
                 }
 
-                if (cancel.IsCancellationRequested || cancelled)
+                if (cancel.IsCancellationRequested)
+                {
+                    wasCancelled = true;
+                    break;
+                }
+
+                // 自愈中断：不是用户取消，重新取链后用新直链继续（已下部分全部保留）。
+                if (Interlocked.Exchange(ref selfHealNeeded, 0) == 1)
+                {
+                    selfHealCount++;
+                    lastHealUtc = DateTime.UtcNow;
+
+                    string healed = null;
+                    if (job.LinkRefresher != null)
+                    {
+                        try
+                        {
+                            healed = await job.LinkRefresher(cancel).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            wasCancelled = true;
+                            break;
+                        }
+                        catch (Exception ex)
+                        {
+                            log?.Invoke("降速自愈重新取链失败：" + ex.Message);
+                        }
+                    }
+
+                    if (!string.IsNullOrEmpty(healed))
+                    {
+                        currentUrl = healed;
+                        cancelled = false;
+                        log?.Invoke(string.Format(
+                            "降速自愈：已换新直链，继续续传（第 {0}/3 次）", selfHealCount));
+                        continue;
+                    }
+
+                    log?.Invoke("降速自愈：没拿到新直链，保持原链继续。");
+                    cancelled = false;
+                }
+
+                if (cancelled)
                 {
                     wasCancelled = true;
                     break;
