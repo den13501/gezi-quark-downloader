@@ -333,10 +333,12 @@ namespace GeZi.DownloadEngine
                             bool low = !inRampUp && (lowAbs || lowRel);
                             lowStreak = low ? lowStreak + 1 : 0;
 
-                            // 这一轮还有没有希望：本轮平滑峰值要接近全局峰值。
+                            // 这一轮还有没有希望：本轮平滑峰值必须真的摸到过 9 兆。
                             // 用平滑值而不是瞬时值 —— 瞬时峰值在爬升期会虚高（曾经冲到 14
                             // 而平滑只有 8），拿它当证据会让「换链救不回来」的轮次反复触发。
-                            bool worthHealing = globalPeakBps <= 0 || peakSmoothBps >= globalPeakBps * 0.6;
+                            // 也不拿全局峰值比：历史峰值 40 时那个 0.6 门槛会让每轮都判「不值得」，
+                            // 用户要的是「这一轮掉速就换」，不是「和历史最好成绩比」。
+                            bool worthHealing = peakSmoothBps >= AbsoluteFloorBps;
 
                             // 换链**不限次数**（用户 2026-11-21 要求：大文件可能降速很多次）。
                             // 但连续取链失败、或连续换链后仍爬不到 9 兆时，逐步拉长窗口。
