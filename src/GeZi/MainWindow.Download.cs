@@ -1086,6 +1086,7 @@ namespace GeZi
                     SourceKey = BuildSourceKey(item.Size, (int)srcKind, item.Fid),
                     LinkRefresher = ct => RefreshLinkAsync(item, ct),
                     AlternateUrls = await ResolveAlternateUrlsAsync(item, CancellationToken.None).ConfigureAwait(true),
+                    AlternateUrlsRefresher = c => ResolveAlternateUrlsAsync(item, c),
                     // 免转存（从分享直接取链）→ 续传取不到新链，失败文案别承诺"可续传"
                     ResumeCannotRefresh = item.FromShare,
                     Pending = new PendingInfo
@@ -2208,7 +2209,16 @@ namespace GeZi
             }
 
             if (list.Count < 2) return null;
-            LogDetail("多直链分流：已取到 " + list.Count + " 条独立直链，分片将按起点取模分配。");
+            // 连接池是按 host 分的：只有落在不同 host 上的链才会各自建池、各吃一份连接额度。
+            // 同一个 host 的多条链只是换个签名，能不能叠加额度就全看服务端怎么算 —— 这条日志是判断依据。
+            var hosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string u in list)
+            {
+                try { hosts.Add(new Uri(u).Authority); }
+                catch { }
+            }
+            LogDetail("多直链分流：已取到 " + list.Count + " 条直链，分布在 " + hosts.Count
+                + " 个主机（" + string.Join("、", hosts) + "），分片按起点取模分配。");
             return list;
         }
 

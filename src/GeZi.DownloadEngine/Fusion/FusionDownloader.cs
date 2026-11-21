@@ -424,7 +424,30 @@ namespace GeZi.DownloadEngine
                     selfHealCount++;
 
                     string healed = null;
-                    if (job.LinkRefresher != null)
+                    // 多链模式：一次把 N 条全换掉（第 0 条当主链）。分开换会留下过期备链，
+                    // 而分片与链是取模绑定的，旧链过期 = 那一批分片永久失败。
+                    if (job.AlternateUrlsRefresher != null)
+                    {
+                        try
+                        {
+                            System.Collections.Generic.IList<string> fresh = await job.AlternateUrlsRefresher(cancel).ConfigureAwait(false);
+                            if (fresh != null && fresh.Count > 0)
+                            {
+                                job.AlternateUrls = fresh;
+                                healed = fresh[0];
+                            }
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            wasCancelled = true;
+                            break;
+                        }
+                        catch (Exception ex)
+                        {
+                            log?.Invoke("降速自愈重取多链失败：" + ex.Message);
+                        }
+                    }
+                    if (string.IsNullOrEmpty(healed) && job.LinkRefresher != null)
                     {
                         try
                         {
@@ -439,6 +462,8 @@ namespace GeZi.DownloadEngine
                         {
                             log?.Invoke("降速自愈重新取链失败：" + ex.Message);
                         }
+                        // 只拿到一条 —— 旧备链已不可信，索性退回单链，别让它们继续吃分片。
+                        if (!string.IsNullOrEmpty(healed)) job.AlternateUrls = null;
                     }
 
                     if (!string.IsNullOrEmpty(healed))

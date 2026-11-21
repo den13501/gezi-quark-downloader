@@ -148,6 +148,16 @@ namespace GeZi.DownloadEngine
         public IList<string> AlternateUrls { get; set; }
 
         /// <summary>
+        /// 降速自愈时一次性重取全部直链（主链 = 返回列表的第 0 条）。
+        /// <para>
+        /// 🚨 必须整批换：只换主链会让备用链保留旧签名，而分片是按起点取模
+        /// 绑在某条链上的，旧链一过期就是**整片永续失败** —— 比不开多链更糟。
+        /// </para>
+        /// <para>返回 null 表示没开多链（或没取够 2 条），调用方退回单链 <see cref="LinkRefresher"/>。</para>
+        /// </summary>
+        public Func<CancellationToken, Task<IList<string>>> AlternateUrlsRefresher { get; set; }
+
+        /// <summary>
         /// 为 true 时，失败文案**不再承诺"可续传"**。
         /// 免转存的续传取链依赖分享 stoken，而续传**不会重新换 stoken**（只在解析分享时取一次），
         /// stoken 过期就永远取不到新链 → 提示必须改成"需重新解析分享"。
