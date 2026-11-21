@@ -689,7 +689,9 @@ namespace GeZi.DownloadEngine.Transport
         {
             if (request == null) throw new ArgumentNullException("request");
 
-            Conn conn = await AcquireAsync(request.Host, cancel).ConfigureAwait(false);
+            // 多直链按链分池；单链走原来的 host 池，行为逐字不变。
+            string poolKey = string.IsNullOrEmpty(request.PoolKey) ? request.Host : request.PoolKey;
+            Conn conn = await AcquireAsync(poolKey, cancel).ConfigureAwait(false);
             HttpResponseMessage resp = null;
             try
             {

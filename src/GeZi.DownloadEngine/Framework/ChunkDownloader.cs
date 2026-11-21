@@ -319,6 +319,9 @@ internal class ChunkDownloader
         int linkIndex;
         chunkRequest.Url = PickChunkUrl(downloadRequest.Address.AbsoluteUri, out linkIndex);
         _linkIndex = linkIndex;
+        // 多链时按链分池：同域名也能各走各的 TCP 连接，否则三条链挤一个池等于没分流。
+        if (linkIndex > 0)
+            chunkRequest.PoolKey = chunkRequest.Host + "#" + (linkIndex + 1);
 
         var startOffset = Chunk.Start + Chunk.Position;
         chunkRequest.Start = startOffset;

@@ -64,6 +64,17 @@ namespace GeZi.DownloadEngine.Transport
             get { return new Uri(Url).Host; }
         }
 
+        /// <summary>
+        /// 连接池键。null = 按 <see cref="Host"/> 分池（单链的老行为）。
+        /// <para>
+        /// 多直链要显式给一个「host + 链序号」的键：三条链同域名时只按 host 分池，
+        /// 会让它们挤进同一个 8 连接池，服务端在一条 TCP 连接上看到的还是同一个
+        /// 客户端，额度完全不叠加（实测三链各 5 MB/s，总和恰好等于单链总配额）。
+        /// 按链分池后每条链有自己的 TCP 身份，服务端按连接限速时才能真正并行。
+        /// </para>
+        /// </summary>
+        public string PoolKey;
+
         /// <summary>路径 + 查询串。</summary>
         public string PathAndQuery
         {
