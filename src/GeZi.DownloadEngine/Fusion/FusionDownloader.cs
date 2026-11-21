@@ -350,11 +350,20 @@ namespace GeZi.DownloadEngine
                                 }
                             }
 
-                            // 判据一（用户 2026-11-21 指定）：平滑速度跌破 9 MB/s。
-                            // 只在「本轮平滑峰值已经摸到 9 兆」之后才启用 —— 换链后速度是从
-                            // 0 慢慢爬的，爬升期平滑值必然低于 9，那时判定就是自杀：
-                            // 刚换完链还没爬上去又被判降速，于是无限换链、进度永远卡住。
-                            const double AbsoluteFloorBps = 9.0 * 1024 * 1024;
+                            // 判据一：平滑速度跌破 5 MB/s。
+                            //
+                            // 🚨🚨 2026-11-21 从 9 降到 5。当晚实测（20:10-20:25 那轮）：
+                            //   高速期 12~18 MB/s，真正完蛋是掉到 2~4，而 4~9 这段是「半速但仍在跑」。
+                            //   换链的代价是实打实的：每次中断在途连接、速度归零 3~5 秒再爬升，
+                            //   14 次换链光空转就吃掉 8% 的时长。对比 QuarkAutoDownloader
+                            //   （同类项目）的策略是「低于 10 MB/s 且短时间下不完才换，最多 2 次」。
+                            //   把线降到 5，4~9 的半速期不再触发换链，换链次数应该砍一半。
+                            //
+                            // 仍然只在「本轮平滑峰值摸到 5 兆」之后才启用 —— 换链后速度是从 0 慢慢爬的，
+                            // 爬升期平滑值必然低于 5，那时判定就是自杀：刚换完链还没爬上去又被判降速，
+                            // 于是无限换链、进度永远卡住。也不拿全局峰值比：历史峰值 40 时那个门槛
+                            // 会让每轮都判「不值得」，用户要的是「这一轮掉速就换」。
+                            const double AbsoluteFloorBps = 5.0 * 1024 * 1024;
                             bool absArmed = peakSmoothBps >= AbsoluteFloorBps;
                             bool lowAbs = absArmed && smoothNow < AbsoluteFloorBps;
 
@@ -388,7 +397,9 @@ namespace GeZi.DownloadEngine
                                 log?.Invoke(string.Format(
                                     "降速自愈：{0}，平滑 {1:0.0} MB/s（本轮峰值 {2:0.0}，全局 {3:0.0}），"
                                     + "持续 {4:0} 秒，中断本轮重新取链（第 {5} 次，不限次数）…",
-                                    lowAbs ? "跌破 9 MB/s" : "跌破本轮峰值 40%",
+                                    lowAbs
+                                        ? ("跌破 " + (AbsoluteFloorBps / 1048576.0).ToString("0") + " MB/s")
+                                        : "跌破本轮峰值 40%",
                                     smoothNow / 1048576.0, peakBps / 1048576.0, globalPeakBps / 1048576.0,
                                     neededStreak * 2, selfHealCount + 1));
                                 try { service.CancelAsync(); } catch { }

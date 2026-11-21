@@ -2729,6 +2729,16 @@ public class DownloadService : AbstractDownloadService
         // 关闭后重连成本统一回到 ReconnectCostMs=1000ms，由 ShouldReconnect 按剩余字节自行判断。
         // （endgameNow 局部变量仍用于下面「收尾期允许 1 个样本抢占」的早退，那个是对的，保留。）
         // Options.EndgameNow = endgameNow;
+
+        // 🚨 2026-11-21：收尾期放宽「每片可换连接次数」3 → 8。
+        //
+        // 收尾时剩余分片已经切到最小（16 KB 起），每个片能拿到的带宽就是它那一条流的
+        // 全部分配。aria2 issue #1950 的结论是「最后一块永远由最慢的那条链接决定」，
+        // 而作者给的解法就是「断开重连」——那条 socket 往往已经被中间设备降了优先级。
+        // 每片只给 3 次换连接机会，在 99% 之后明显不够用。
+        // 非收尾期保持原值，避免正常下载时被换连接打断。
+        Options.MaxSpeedReconnects = endgameNow ? 8 : 3;
+
         if (speeds.Count < 2 && !(endgameNow && speeds.Count == 1))
             return;
 
@@ -3127,13 +3137,27 @@ public class DownloadService : AbstractDownloadService
             //
             // baseSlice 取自适应值（单连接 5 秒能下完的量，夹 [minBytes, 4MB]），
             // 取不到速度时退回 TailRefillMinBytes —— 不能让「还没测出速度」把块算成 0。
-            long baseSlice = AdaptiveTailSliceBytes();
-            if (baseSlice < Options.TailRefillMinBytes)
-                baseSlice = Options.TailRefillMinBytes;
+            // 🚨🚨 2026-11-21：末段的最小份从 64 KB 降到 16 KB。
+            //
+            // 末段的物理极限是「剩余字节 ÷ 最小分片」——剩 5 MB、最小 64 KB，
+            // 最多只能切出 78 片，512 路里 434 个 worker 无事可做，
+            // 于是速度塌成「78 × 单连接速度」。日志里「99.9% 时 83 KB/s」就是这条线。
+            // 把最小份降到 16 KB 后同样 5 MB 能铺开 312 片，末段能真正跑满并发。
+            //
+            // 代价是每个小片都要发一次 Range 请求（h2 下只是新开一条流，不握手），
+            // 而末段本来就没别的活可干，用这点请求成本换并发是值的。
+            // 只在剩余 ≤ 32 MB 时生效 —— 更大的剩余量用 64 KB 更划算，别把中间段切碎。
+            long effMinBytes = Options.TailRefillMinBytes;
+            if (remainTotal <= 32L * 1024 * 1024 && effMinBytes > 16L * 1024)
+                effMinBytes = 16L * 1024;
 
-            long sliceBytes = GeZi.Core.Support.DownloadSizing.TailShrink(remainTotal, target, baseSlice, Options.TailRefillMinBytes);
+            long baseSlice = AdaptiveTailSliceBytes();
+            if (baseSlice < effMinBytes)
+                baseSlice = effMinBytes;
+
+            long sliceBytes = GeZi.Core.Support.DownloadSizing.TailShrink(remainTotal, target, baseSlice, effMinBytes);
             if (sliceBytes <= 0)
-                sliceBytes = Options.TailRefillMinBytes;
+                sliceBytes = effMinBytes;
 
             // 按「份」切：从剩余量最大的片开始，每片切出 sliceBytes 一段塞回队列。
             //
@@ -3153,7 +3177,7 @@ public class DownloadService : AbstractDownloadService
                     break;
 
                 // candidates 已按剩余量降序：这个不够切，后面只会更小 → 真的收工。
-                if (RemainingOf(c) < sliceBytes + Options.TailRefillMinBytes)
+                if (RemainingOf(c) < sliceBytes + effMinBytes)
                     break;
 
                 // 从尾部切出 sliceBytes 一段（不是切一半）。切失败换下一个，不整体退出。

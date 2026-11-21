@@ -47,8 +47,28 @@ namespace GeZi.DownloadEngine.Transport
         /// <summary>共享单例。</summary>
         public static readonly H2ChunkTransport Instance = new H2ChunkTransport();
 
-        /// <summary>每个 host 初始开几条 h2 连接（不够时按需增长）。</summary>
-        public const int InitialConnections = 8;
+        /// <summary>
+        /// 每个 host 初始开几条 h2 连接（不够时按需增长）。
+        ///
+        /// <para>
+        /// 🚨 2026-11-21 从 8 提到 16。依据是 HTTP/2 的连接级流控窗口：
+        /// 接收窗口默认 65,535 字节，吞吐被「窗口 ÷ RTT」卡住（RFC 9113 §5.2.3：
+        /// 窗口小于带宽时延积就成为瓶颈）。8 条 × 64 KB 在 25 ms RTT 下约 21 MB/s，
+        /// 而当晚各轮峰值是 20.73 / 23.66 / 25.8 / 27.8 —— 全部贴在这条线上，
+        /// 说明高峰期的瓶颈是窗口总量而不是服务端配额。
+        /// 16 条把窗口总量翻倍，天花板抬到 40 MB/s 上下。
+        /// </para>
+        /// <para>
+        /// ⚠️ 这与「填满优先」不冲突：流仍然先塞满前面的连接，只是池子里多了 8 条
+        /// 可以承接溢出的连接，512 路下每条分到 32 流，数据密度仍够跑慢启动。
+        /// 2026-11-21 曾实测 24 条 × 21 流 = 5.12 MB/s，是 2048 路时摊得太薄；
+        /// 512 路的 16 条不是那个场景。
+        /// </para>
+        /// <para>
+        /// 如果实测峰值没涨反而跌，改回 8 即可 —— 这一行是唯一的旋钮。
+        /// </para>
+        /// </summary>
+        public const int InitialConnections = 16;
 
         /// <summary>每个 host 最多开几条 h2 连接（够 32×48=1536 路并发）。</summary>
         public const int MaxConnections = 48;
