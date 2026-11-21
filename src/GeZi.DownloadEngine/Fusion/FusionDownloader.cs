@@ -181,7 +181,12 @@ namespace GeZi.DownloadEngine
             //   · 只降速时才动，正常下载一次都不触发
             int selfHealCount = 0;
             int selfHealNeeded = 0;
-            DateTime lastHealUtc = DateTime.MinValue;
+            // 跨轮次的全局峰值：只增不减。用它判断「这一轮还有没有希望」。
+            // 原来这里是 5 分钟时间冷却，实测太钝 —— 用户一轮测试根本跑不满 5 分钟，
+            // 于是只换了一次就再无动作。改成按速度判断后，换不换只取决于两件事：
+            //   ① 这一轮开局是否还接近全局峰值（否则是服务端整体变慢，换了也白换）
+            //   ② 当前速度是否已跌到本轮峰值的 40% 以下且持续 6 秒
+            double globalPeakBps = 0;
 
             while (true)
             {
@@ -254,23 +259,30 @@ namespace GeZi.DownloadEngine
                     {
                         double bpsNow = e.BytesPerSecondSpeed;
                         if (bpsNow > peakBps) peakBps = bpsNow;
+                        if (bpsNow > globalPeakBps) globalPeakBps = bpsNow;
 
+                        // 2 秒一次、连续 3 次 = 6 秒确认，满足「降速后尽快反应」。
                         long nowTicks = Environment.TickCount;
-                        if (nowTicks - lastEvalTicks >= 10000)
+                        if (nowTicks - lastEvalTicks >= 2000)
                         {
                             lastEvalTicks = nowTicks;
-                            bool low = peakBps > 0 && bpsNow < peakBps * 0.5;
+                            bool low = peakBps > 0 && bpsNow < peakBps * 0.4;
                             lowStreak = low ? lowStreak + 1 : 0;
 
+                            // 这一轮还有没有希望：开局就得接近全局峰值。
+                            // 挡掉的是「服务端整体变慢」——那种情况换多少次都是同样的低速度，
+                            // 只会把时间耗在取链上，还会让连接池反复重建。
+                            bool worthHealing = globalPeakBps <= 0 || peakBps >= globalPeakBps * 0.6;
+
                             if (lowStreak >= 3
-                                && selfHealCount < 3
-                                && (DateTime.UtcNow - lastHealUtc).TotalSeconds >= 300
+                                && worthHealing
+                                && selfHealCount < 12
                                 && Interlocked.CompareExchange(ref selfHealNeeded, 1, 0) == 0)
                             {
                                 log?.Invoke(string.Format(
-                                    "降速自愈：本轮峰值 {0:0.0} MB/s，当前 {1:0.0} MB/s，"
-                                    + "已持续 30 秒，中断本轮重新取链…",
-                                    peakBps / 1048576.0, bpsNow / 1048576.0));
+                                    "降速自愈：本轮峰值 {0:0.0} MB/s（全局 {1:0.0}），当前 {2:0.0} MB/s，"
+                                    + "已持续 6 秒，中断本轮重新取链…",
+                                    peakBps / 1048576.0, globalPeakBps / 1048576.0, bpsNow / 1048576.0));
                                 try { service.CancelAsync(); } catch { }
                             }
                         }
@@ -410,7 +422,6 @@ namespace GeZi.DownloadEngine
                 if (Interlocked.Exchange(ref selfHealNeeded, 0) == 1)
                 {
                     selfHealCount++;
-                    lastHealUtc = DateTime.UtcNow;
 
                     string healed = null;
                     if (job.LinkRefresher != null)
@@ -435,7 +446,7 @@ namespace GeZi.DownloadEngine
                         currentUrl = healed;
                         cancelled = false;
                         log?.Invoke(string.Format(
-                            "降速自愈：已换新直链，继续续传（第 {0}/3 次）", selfHealCount));
+                            "降速自愈：已换新直链，继续续传（第 {0}/12 次）", selfHealCount));
                         continue;
                     }
 
@@ -891,6 +902,8 @@ namespace GeZi.DownloadEngine
                 //    共享会让 A 任务的偶发 200 累加到 B 任务上，把好好的任务作废。
                 //    语义见 RangeDowngradeGate：窗口内 ≤3 次只重试，超过才判致命。
                 RangeDowngrade = new GeZi.Core.Support.RangeDowngradeGate(),
+                // 多直链分流：分片按起点取模分给不同直链，各吃各的额度。
+                AlternateUrls = job.AlternateUrls,
             };
         }
 

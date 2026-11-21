@@ -809,11 +809,11 @@ namespace GeZi
 
             // 导出动作只在这里发生：读页签当前选中的种类。
             copyAll.Click += (s, e) => ExportLinksFromDialog(win, items, chosen);
-            dlBtn.Click += (s, e) =>
+            dlBtn.Click += async (s, e) =>
             {
                 win.Close();
                 // 直接复用已取到的链接入队（避免二次取链）
-                StartDownloadFromItems(items);
+                await StartDownloadFromItems(items);
             };
             close.Click += (s, e) => win.Close();
 
@@ -1028,7 +1028,7 @@ namespace GeZi
         /// 用**已取到的链接**直接建任务入队（不再重新取链）。
         /// 给「获取直链」对话框的「下载这些文件」按钮用。
         /// </summary>
-        private void StartDownloadFromItems(List<DownloadItem> items)
+        private async Task StartDownloadFromItems(List<DownloadItem> items)
         {
             // 🚨 归属判定必须用 DownloadPanKind（分享看 _panKind、我的网盘看 _activeKind）。
             // 以前这里直接用 _panKind，而 _panKind **只在「解析分享」时被赋值**，
@@ -1085,6 +1085,7 @@ namespace GeZi
                     // 2026-11-04：源文件指纹，写进 .geziresume，防止「同一路径换成另一个源文件」时串进度。
                     SourceKey = BuildSourceKey(item.Size, (int)srcKind, item.Fid),
                     LinkRefresher = ct => RefreshLinkAsync(item, ct),
+                    AlternateUrls = await ResolveAlternateUrlsAsync(item, CancellationToken.None).ConfigureAwait(true),
                     // 免转存（从分享直接取链）→ 续传取不到新链，失败文案别承诺"可续传"
                     ResumeCannotRefresh = item.FromShare,
                     Pending = new PendingInfo
@@ -2166,6 +2167,51 @@ namespace GeZi
         /// 重新获取某个文件的直链。下载中直链签名过期时由下载器回调触发。
         /// 按这个文件当初走的是哪条路径取链（分享免转存 / 我的网盘），保证刷新方式一致。
         /// </summary>
+        /// <summary>
+        /// 取多条备用直链，供分片分流使用。返回 null 表示只有一条（不启用分流）。
+        /// <para>
+        /// 2026-11-21 实测：降速后重新取链能把速度从 2 MB/s 拉回 20 MB/s，
+        /// 证明服务端额度是按**直链/会话**发的。既然如此，同时挂 N 条直链
+        /// 就应该是 N 份额度 —— 分片按起点取模分给不同链，各降各的、各换各的。
+        /// </para>
+        /// <para>
+        /// 条数由环境变量 <c>GEZI_ALT_LINKS</c> 控制，默认 1（关闭，行为与改造前一致）。
+        /// 想试就设成 3；发现账号被限得更狠就设回 0。
+        /// </para>
+        /// </summary>
+        private async Task<IList<string>> ResolveAlternateUrlsAsync(DownloadItem item, CancellationToken ct)
+        {
+            int want = 1;
+            try
+            {
+                string env = Environment.GetEnvironmentVariable("GEZI_ALT_LINKS");
+                int n;
+                if (!string.IsNullOrEmpty(env) && int.TryParse(env, out n)) want = n;
+            }
+            catch { }
+
+            if (want < 2) return null;
+            if (want > 5) want = 5;   // 再多就是明显的异常客户端特征
+
+            var list = new List<string>(want);
+            for (int i = 0; i < want; i++)
+            {
+                try
+                {
+                    string u = await RefreshLinkAsync(item, ct).ConfigureAwait(true);
+                    if (!string.IsNullOrEmpty(u) && !list.Contains(u)) list.Add(u);
+                }
+                catch
+                {
+                    // 单次取链失败不算错，能凑几条算几条
+                }
+            }
+
+            if (list.Count < 2) return null;
+            LogDetail("多直链分流：已取到 " + list.Count + " 条独立直链，分片将按起点取模分配。");
+            return list;
+        }
+
         private async Task<string> RefreshLinkAsync(DownloadItem item, CancellationToken ct)
         {
             if (item == null || string.IsNullOrEmpty(item.Fid))

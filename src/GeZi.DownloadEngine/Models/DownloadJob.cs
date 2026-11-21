@@ -136,6 +136,18 @@ namespace GeZi.DownloadEngine
         public Func<CancellationToken, Task<string>> LinkRefresher { get; set; }
 
         /// <summary>
+        /// 备用直链（同一文件的另外几条独立直链）。
+        /// <para>
+        /// 2026-11-21 实测结论：降速后重新取链能把速度从 2 MB/s 拉回 20 MB/s，
+        /// 说明服务端的带宽额度是**按直链/会话**发，不是按账号。既然如此，
+        /// 同时挂几条直链就该是几份额度 —— 分片按起点取模分给不同的链，
+        /// 每条链各自降速、各自自愈，互不牵连。
+        /// </para>
+        /// <para>为空或只有一条时行为与原来完全一致（只用主直链）。</para>
+        /// </summary>
+        public IList<string> AlternateUrls { get; set; }
+
+        /// <summary>
         /// 为 true 时，失败文案**不再承诺"可续传"**。
         /// 免转存的续传取链依赖分享 stoken，而续传**不会重新换 stoken**（只在解析分享时取一次），
         /// stoken 过期就永远取不到新链 → 提示必须改成"需重新解析分享"。

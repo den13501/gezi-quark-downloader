@@ -288,10 +288,29 @@ internal class ChunkDownloader
     /// 把 bezzad 的 Request + 当前分片状态翻译成一次取流请求。
     /// Range 语义与原来的 SetRequestRange 保持一致。
     /// </summary>
+    /// <summary>
+    /// 给这个分片挑一条直链。
+    /// <para>
+    /// 按分片起点取模而不是按 Id 哈希：同一条直链拿到的始终是同一批分片，
+    /// 断点续传时「哪个分片属于哪条链」不会变，重连后行为可复现。
+    /// </para>
+    /// <para>没有备用链（或只有一条）时直接返回主地址，行为与改造前逐字一致。</para>
+    /// </summary>
+    private string PickChunkUrl(string primary)
+    {
+        IList<string> alts = _configuration.AlternateUrls;
+        if (alts == null || alts.Count < 2) return primary;
+
+        int idx = (int)(Chunk.Start % alts.Count);
+        if (idx < 0) idx = 0;
+        string picked = alts[idx];
+        return string.IsNullOrEmpty(picked) ? primary : picked;
+    }
+
     private ChunkRequest BuildChunkRequest(Request downloadRequest)
     {
         var chunkRequest = new ChunkRequest();
-        chunkRequest.Url = downloadRequest.Address.AbsoluteUri;
+        chunkRequest.Url = PickChunkUrl(downloadRequest.Address.AbsoluteUri);
 
         var startOffset = Chunk.Start + Chunk.Position;
         chunkRequest.Start = startOffset;

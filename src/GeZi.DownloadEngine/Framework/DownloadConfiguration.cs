@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using GeZi.DownloadEngine.Planning;
@@ -916,6 +917,12 @@ public class DownloadConfiguration : ICloneable, INotifyPropertyChanged
     /// <summary>
     /// Check disk available size for download file before starting the download.
     /// </summary>
+    /// <summary>
+    /// 备用直链列表。非空且元素多于一个时，分片按 <c>Chunk.Start % Count</c> 分配到不同直链，
+    /// 每条直链独立享受服务端额度。空 = 只用请求本身的主地址（原行为）。
+    /// </summary>
+    public IList<string> AlternateUrls { get; set; }
+
     public bool CheckDiskSizeBeforeDownload
     {
         get => _checkDiskSizeBeforeDownload;
