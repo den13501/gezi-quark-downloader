@@ -1061,6 +1061,7 @@ namespace GeZi
                     UserAgent = OwnDownloadUserAgent,
                     Origin = OwnDownloadOrigin,
                     UseOpenSsl = OwnDownloadUseOpenSsl,
+                    UseH2 = GeZi.DownloadEngine.Models.H2Switch.Enabled,
                     // 按「本任务来自哪家网盘」限流，不能按 _activeKind（当前登录账号）：
                     // 登录夸克却解析 UC 分享时 _activeKind 仍是 Quark，UC 的 256 上限会失效；
                     // 迅雷更危险 —— 32 条就大面积 503，按夸克（不限）跑必然失败。
@@ -1740,6 +1741,7 @@ namespace GeZi
                     UserAgent = OwnDownloadUserAgent,
                     Origin = OwnDownloadOrigin,
                     UseOpenSsl = OwnDownloadUseOpenSsl,
+                    UseH2 = GeZi.DownloadEngine.Models.H2Switch.Enabled,
                     // 同上：按任务实际来源网盘限流，不按当前登录账号。
                     MaxParallelCount = ThreadsFor(srcKind),
                     // 全场总速上限（0 = 不限）：用户报「全家网络卡」时靠它压住出口带宽。

@@ -79,6 +79,15 @@ namespace GeZi.DownloadEngine
         /// </summary>
         public bool UseOpenSsl { get; set; }
 
+        /// <summary>
+        /// 是否走 HTTP/2 多路复用通道（<see cref="GeZi.DownloadEngine.Transport.H2ChunkTransport"/>）。
+        /// <para>
+        /// 默认 false：h2 在夸克 CDN 上可用（实测 128 流/连接），但「4 条连接能否顶住
+        /// 512 条 h1 连接的吞吐」必须实测比对过才敢默认打开。用 GEZI_H2=1 环境变量开启。
+        /// </para>
+        /// </summary>
+        public bool UseH2 { get; set; }
+
         /// <summary>0 表示用默认线程数。</summary>
         public int Threads { get; set; } = 0;
 
@@ -329,6 +338,27 @@ namespace GeZi.DownloadEngine
                 return GeZi.Core.Models.ResumePolicy.CanResume(
                     Dest, Fid, FromShare, Token, PwdId, Stoken, PanKind);
             }
+        }
+    }
+}
+
+namespace GeZi.DownloadEngine.Models
+{
+    /// <summary>
+    /// HTTP/2 通道的开关。刻意用环境变量而不是设置项：
+    /// 阶段 3 的灰度比对需要「同一个 exe、两种通道」来回切，
+    /// 环境变量最省事，也不用为一个还没定论的开关改设置页。
+    /// 定论之后再决定是常开、还是做成设置项。
+    /// </summary>
+    public static class H2Switch
+    {
+        private static readonly bool _on =
+            string.Equals(Environment.GetEnvironmentVariable("GEZI_H2"), "1", StringComparison.Ordinal);
+
+        /// <summary>GEZI_H2=1 时走 h2 通道；否则维持现有的 h1 通道。</summary>
+        public static bool Enabled
+        {
+            get { return _on; }
         }
     }
 }

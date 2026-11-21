@@ -605,9 +605,11 @@ namespace GeZi.DownloadEngine
                 Planner = AdaptiveChunkPlanner.Instance,
                 // UC 的 CDN 按 TLS ClientHello 指纹拦 SChannel，必须走 OpenSSL 桥；
                 // 其余网盘的 CDN 不查指纹，走原生 HttpWebRequest 更快。
-                Transport = job.UseOpenSsl
-                    ? (IChunkTransport)OpenSslChunkTransport.Instance
-                    : HttpChunkTransport.Instance,
+                Transport = job.UseH2
+                    ? (IChunkTransport)H2ChunkTransport.Instance
+                    : job.UseOpenSsl
+                        ? (IChunkTransport)OpenSslChunkTransport.Instance
+                        : HttpChunkTransport.Instance,
                 StorageMode = storageMode,
                 SequentialWindowBytes = effWindow,
                 // 🚨 必须预分配（2026-10-24 修的真 bug，直接决定「边下边看」能不能用）。

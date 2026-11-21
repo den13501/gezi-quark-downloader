@@ -1691,6 +1691,7 @@ namespace GeZi
                             UserAgent = DownloadUserAgentFor(kind),
                             Origin = DownloadOriginFor(kind),
                             UseOpenSsl = DownloadUseOpenSslFor(kind),
+                            UseH2 = GeZi.DownloadEngine.Models.H2Switch.Enabled,
                             MaxParallelCount = ThreadsFor((PanKind)p.PanKindValue),
                             SlowFloorBps = SlowFloorFor((PanKind)p.PanKindValue),
                             // 全场总速上限（0 = 不限）：续传也要跟随设置，否则「限速」只对新任务生效。

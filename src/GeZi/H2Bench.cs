@@ -113,6 +113,7 @@ namespace GeZi
             }
             Append("account=" + acc.DisplayName + " slice=" + (SliceBytes / 1024) + "KB secs=" + seconds);
 
+            string cookie = acc.Cookie;
             var cli = new QuarkClient(acc.Cookie);
             try
             {
@@ -142,10 +143,52 @@ namespace GeZi
             }
             Append("file=" + target.Name + " size=" + target.Size);
 
-            var links = await cli.GetShareDownloadAsync(
-                new List<string> { target.Fid },
-                new List<string> { target.Token ?? "" },
-                pwdId, stoken).ConfigureAwait(false);
+            // 免转存直链（sharepage/download 那条）在这个账号上会被 CDN 判 412，
+            // 而产品真实走的是「转存 → /file/download」。两条路都给出来，实测对比。
+            List<DownloadLink> links = null;
+            string via = "share";
+            var ownFiles = new List<QuarkFileEntry>();
+            try
+            {
+                var root = await cli.ListDirAsync("0", 3).ConfigureAwait(false);
+                Append("rootCount=" + (root == null ? -1 : root.Count));
+                int shown = 0;
+                foreach (var f in root)
+                {
+                    if (shown++ < 10)
+                        Append("  entry " + (f.IsDir ? "[dir] " : "") + f.Name + " size=" + f.Size);
+                    if (!f.IsDir && f.Size > 20L * 1024 * 1024) ownFiles.Add(f);
+                }
+            }
+            catch (Exception ex) { Append("listOwn=ERR " + ex.GetType().Name); }
+
+            if (ownFiles.Count > 0)
+            {
+                ownFiles.Sort((a, b) => b.Size.CompareTo(a.Size));
+                var pick = ownFiles[0];
+                Append("ownFile=" + pick.Name + " size=" + pick.Size);
+                via = "own";
+                links = await cli.GetDownloadAsync(new List<string> { pick.Fid }).ConfigureAwait(false);
+            }
+            else
+            {
+                string tmpFid = null;
+                try
+                {
+                    tmpFid = await cli.PathFidAsync("/GeZiBenchTmp").ConfigureAwait(false);
+                    if (string.IsNullOrEmpty(tmpFid))
+                        tmpFid = await cli.MkdirAsync("/GeZiBenchTmp").ConfigureAwait(false);
+                }
+                catch { }
+                if (string.IsNullOrEmpty(tmpFid)) tmpFid = "0";
+                var saved = await cli.SaveShareAndGetFidsAsync(
+                    new List<string> { target.Fid },
+                    new List<string> { target.Token ?? "" },
+                    tmpFid, pwdId, stoken).ConfigureAwait(false);
+                if (saved == null || saved.Count == 0) { Append("NO_SAVE 转存失败"); return; }
+                via = "saved";
+                links = await cli.GetDownloadAsync(saved).ConfigureAwait(false);
+            }
             var link = links == null ? null : links.FirstOrDefault(l => !string.IsNullOrEmpty(l.DownloadUrl));
             if (link == null)
             {
@@ -153,8 +196,14 @@ namespace GeZi
                 return;
             }
 
+            // 🚨 必须用会话构建出来的完整 Cookie，不能用账号文件里的原始串：
+            // QuarkSession 在处理过程中会补 __puus 等字段，CDN 校验时缺了就回 412。
+            // （这正是「程序里能下、裸取链下不了」的差别。）
+            cookie = cli.CookieStr;
+            Append("cookieLen=" + (cookie == null ? 0 : cookie.Length));
+
             var profile = PanClientProfile.For(PanKind.Quark);
-            Append("link=ok host=" + new Uri(link.DownloadUrl).Host);
+            Append("link=ok via=" + via + " host=" + new Uri(link.DownloadUrl).Host);
             // 临时：把直链写到本机临时文件，供独立探针判断是链接问题还是传输问题。
             try { File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "link.tmp"), link.DownloadUrl); } catch { }
 
@@ -265,7 +314,7 @@ namespace GeZi
                                     UserAgent = profile.DownloadUserAgent,
                                     Referer = profile.Referer,
                                     Origin = profile.Origin,
-                                    Cookie = null,
+                                    Cookie = cookie,
                                     ConnectionLimit = phase.Workers,
                                     TimeoutMs = 20000,
                                     ExtraHeaders = extra,
@@ -331,6 +380,8 @@ namespace GeZi
                                     if (!string.IsNullOrEmpty(profile.Origin))
                                         req.Headers.TryAddWithoutValidation("Origin", profile.Origin);
 
+                                    if (!string.IsNullOrEmpty(cookie))
+                                        req.Headers.TryAddWithoutValidation("Cookie", cookie);
                                     foreach (var kv in extra)
                                     {
                                         if (string.Equals(kv.Key, "Cookie", StringComparison.OrdinalIgnoreCase)) continue;

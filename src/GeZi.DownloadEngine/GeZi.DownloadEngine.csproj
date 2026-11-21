@@ -21,6 +21,11 @@
 
   <ItemGroup>
     <Reference Include="System.Net.Http" />
+    <!-- HTTP/2 通道：.NET Framework 上没有别的方式拿到 h2（SslStream 不暴露 ALPN）。 -->
+    <Reference Include="System.Net.Http.WinHttpHandler">
+      <HintPath>..\..\lib\net48\System.Net.Http.WinHttpHandler.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
   </ItemGroup>
 
 </Project>
