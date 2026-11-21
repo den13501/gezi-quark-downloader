@@ -340,9 +340,8 @@ namespace GeZi
                 // 这里不再回填任何控件。
                 // ⚠️ 不要顺手把 PartsRoot 也清空 —— 老配置里它可能指向一个真实存在的老分片目录，
                 //    AllPartsRoots() 还要靠它去扫历史 .qparts 残留（见 MainWindow.Download.cs）。
-                // 🚨 2026-11-07：设置页不再有落盘方式单选（用户明确「不要顺序写了」）。
-                //    这里只把旧值归一到共写，保证老配置读进来后写回去也是 1。
-                _settings.StorageMode = 1;
+                // 2026-11-21：落盘方式恢复三选，回填到控件（不触发 OnStorageModeChanged）。
+                SyncStorageModeRadios();
                 CloseActionBox.SelectedIndex = (int)_settings.OnCloseButton;
                 // 剪贴板自动解析（默认开）。注意这里**只回填控件**：真正的注册在窗口句柄
                 // 建好之后由 AttachWindowHooks→ApplyClipboardListener 做。
@@ -707,6 +706,38 @@ namespace GeZi
             ApplySpeedTierVisual(false);
         }
 
+        /// <summary>落盘方式三选变更（0=顺序、1=共写、2=自动）。</summary>
+        private void OnStorageModeChanged(object sender, RoutedEventArgs e)
+        {
+            if (_applyingSettings) return;
+
+            int mode;
+            if (ReferenceEquals(sender, StorageSequentialRadio)) mode = 0;
+            else if (ReferenceEquals(sender, StorageSharedRadio)) mode = 1;
+            else if (ReferenceEquals(sender, StorageAutoRadio)) mode = 2;
+            else mode = _settings.StorageMode;   // 不认识的来源 → 保持原值
+
+            _settings.StorageMode = mode;
+        }
+
+        /// <summary>把配置里的落盘方式回填到三个单选上（不触发 OnStorageModeChanged）。</summary>
+        private void SyncStorageModeRadios()
+        {
+            bool prev = _applyingSettings;
+            _applyingSettings = true;
+            try
+            {
+                int mode = _settings.StorageMode;
+                StorageAutoRadio.IsChecked = mode == 2;
+                StorageSequentialRadio.IsChecked = mode == 0;
+                StorageSharedRadio.IsChecked = mode == 1;
+            }
+            finally
+            {
+                _applyingSettings = prev;
+            }
+        }
+
         /// <summary>在一组候选档位里找与 <paramref name="value"/> 最接近的下标。</summary>
         private static int PresetIndexIn(int[] presets, int value)
         {
@@ -808,9 +839,9 @@ namespace GeZi
                 _settings.StrictVerify = StrictVerifyCheck.IsChecked == true;
                 // 2026-11-01（方案 B）：输入框已删除，这里不再取值、不再改写 PartsRoot，
                 // 也不再调 RegisterPartsDirHistory（没有入口能再改它，记历史已无意义）。
-                // 🚨 2026-11-07：落盘方式固定共写（用户明确「不要顺序写了」）。
-                //    机械盘友好由共写侧的大批量写合并 + HddMaxConcurrency 自动完成。
-                _settings.StorageMode = 1;
+                // 2026-11-21：落盘方式从三选控件取值（0=顺序、1=共写、2=自动）。
+                _settings.StorageMode = StorageAutoRadio.IsChecked == true ? 2
+                    : StorageSequentialRadio.IsChecked == true ? 0 : 1;
                 // 机械盘连接上限：用户自己选档位（32~256）。固态盘任务不受影响。
                 int hddIdx = HddThreadsBox.SelectedIndex;
                 if (hddIdx < 0 || hddIdx >= HddThreadPresets.Length) hddIdx = 3;   // 默认 128

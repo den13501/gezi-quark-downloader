@@ -180,7 +180,15 @@ public class ConcurrentStream : TaskStateManagement, IDisposable
         if (IsFaulted && Exception is not null)
             throw Exception;
 
-        bool added = await _inputBuffer.TryAdd(new Packet(position, bytes, length));
+        // 🚨 2026-11-21：这里必须拷贝。
+        //   调用方（ChunkDownloader）会复用同一个读缓冲，而 Packet 是异步消费的 ——
+        //   不拷贝的话，Watcher 还没写完，下一轮读取就把数据覆盖了，文件内容会错。
+        //   顺序写存储（SequentialFileStorage）一直是这么做的，共写这边漏了。
+        //   拷贝从池里借，Packet.Dispose 时归还，热路径上几乎不再产生 GC 垃圾。
+        byte[] copy = GeZi.Core.Support.ByteArrayPool.Rent(length);
+        Buffer.BlockCopy(bytes, 0, copy, 0, length);
+
+        bool added = await _inputBuffer.TryAdd(new Packet(position, copy, length) { Pooled = true });
         if (!added)
         {
             // 以前这里直接忽略返回值：包没进缓冲区也没人知道，

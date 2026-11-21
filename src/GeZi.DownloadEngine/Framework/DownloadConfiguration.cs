@@ -130,6 +130,12 @@ public class DownloadConfiguration : ICloneable, INotifyPropertyChanged
     private int _overallSlowHoldMs = 30_000;
     /// <summary>2026-11-05：整体限速进行中的实时标记（由 DownloadService 监控任务维护）。</summary>
     private volatile bool _overallSlowActive;
+    /// <summary>
+    /// 2026-11-21：整体限速时是否**抑制慢连接重连**（由 DownloadService 维护，只读）。
+    /// 与 <see cref="OverallSlowActive"/> 分开是刻意的：后者有「绝不能外泄给别的机制」
+    /// 的历史教训（老引擎用它拦假死抢救 → 自我锁定），这里只开一个语义明确的窄口子。
+    /// </summary>
+    private volatile bool _suppressSlowReconnect;
     /// <summary>2026-11-08：收尾期标志（在飞连接数已很少），由 DownloadService 每轮 PreemptRound 维护，供 ChunkDownloader 放缓慢重连。</summary>
     private volatile bool _endgameNow;
     /// <summary>2026-11-05：慢分片判定的绝对下限，默认 12 KB/s。</summary>
@@ -567,6 +573,33 @@ public class DownloadConfiguration : ICloneable, INotifyPropertyChanged
         {
             if (value == _overallSlowActive) return;
             _overallSlowActive = value;
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>
+    /// 「整体限速」进行中时，**抑制因慢而重连**（2026-11-21 新增，只读）。
+    ///
+    /// <para>
+    /// 为什么单独一个开关、不复用 <see cref="OverallSlowActive"/>：
+    /// 后者历史上被老引擎拿去拦「假死抢救」，造成自我锁定，注释里明确写了
+    /// 「绝不能外泄给别的机制」。这里只放开一个**语义精确**的口子 ——
+    /// 只拦「这条连接比同伴慢」这一种重连。
+    /// </para>
+    ///
+    /// <para>
+    /// ⚠️ **不影响错误重连**：超时、断连、服务端掐断这些真故障仍然照常重连。
+    /// 被抑制的只是「慢但还活着」的连接 —— 它们会继续慢慢啃，
+    /// 总比反复握手、每次都从零开始强。
+    /// </para>
+    /// </summary>
+    public bool SuppressSlowReconnect
+    {
+        get { return _suppressSlowReconnect; }
+        set
+        {
+            if (value == _suppressSlowReconnect) return;
+            _suppressSlowReconnect = value;
             OnPropertyChanged();
         }
     }

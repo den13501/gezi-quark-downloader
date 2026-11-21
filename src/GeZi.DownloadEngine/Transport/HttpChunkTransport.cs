@@ -122,6 +122,9 @@ namespace GeZi.DownloadEngine.Transport
                     result.LastModified = http.Headers["Last-Modified"];
                 }
 
+                // 只读诊断：记一条活跃连接，ChunkResponse.Dispose 里配对减掉。
+                ConnectionCounter.OnOpened();
+                result.Counted = true;
                 return result;
             }
         }

@@ -135,6 +135,9 @@ namespace GeZi.DownloadEngine.Transport
             // 否则连接不会归还连接池（每次泄漏一条连接，跑一会儿就卡死）。
             result.Stream = new OwnedStream(result.Stream, resp);
 
+            // 只读诊断：记一条活跃连接，ChunkResponse.Dispose 里配对减掉。
+            ConnectionCounter.OnOpened();
+            result.Counted = true;
             return result;
         }
 

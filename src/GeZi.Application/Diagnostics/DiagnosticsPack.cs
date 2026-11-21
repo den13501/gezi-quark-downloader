@@ -126,6 +126,7 @@ namespace GeZi.Services
             catch { }
             sb.Append("GC 已用托管内存: ").Append(GC.GetTotalMemory(false) / (1024 * 1024)).Append(" MB\n");
             AppendMemorySection(sb);
+            AppendConnectionSection(sb);
 
             if (extraInfo != null)
             {
@@ -210,6 +211,34 @@ namespace GeZi.Services
             }
 
             sb.Append("说明: 工作集含 GC 未归还的页与碎片；累计分配高、存活托管低 = 分配速率大，不是泄漏。\n");
+        }
+
+        /// <summary>
+        /// 连接分项（2026-11-21 新增，只读诊断，不改变任何行为）。
+        ///
+        /// <para>
+        /// 用户报「开高线程时全家网络都卡」时，光看内存看不出问题出在网络上。
+        /// 这一节把两件对网络影响完全不同的事分开：
+        /// </para>
+        /// <list type="bullet">
+        /// <item><b>活跃连接数</b>高 = 同时占着路由器 NAT 表的 TCP 连接多，直接挤占全家带宽。</item>
+        /// <item><b>每秒新建连接数</b>高 = 连接在反复重建（握手风暴），
+        /// 即使活跃数不高也会把路由器打爆 —— 这是「越换越慢」的量化证据。</item>
+        /// </list>
+        /// </summary>
+        private static void AppendConnectionSection(StringBuilder sb)
+        {
+            try
+            {
+                sb.Append("活跃连接: ").Append(ConnectionCounter.Active).Append(" 条\n");
+                sb.Append("累计新建连接: ").Append(ConnectionCounter.TotalOpened).Append(" 条\n");
+                sb.Append("每秒新建连接: ").Append(ConnectionCounter.ConnectionsPerSecond().ToString("F1", CultureInfo.InvariantCulture)).Append(" 条/秒\n");
+                sb.Append("说明: 活跃连接高 = 占满路由器 NAT 表；每秒新建高 = 连接在反复重建（握手风暴）。\n");
+            }
+            catch
+            {
+                sb.Append("活跃连接: 查询失败\n");
+            }
         }
 
         private static string SafeCurrentDirectory()

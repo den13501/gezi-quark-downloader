@@ -2094,10 +2094,10 @@
                                                 </ComboBox>
                                             </Grid>
 
-                                            <!-- 🚨 2026-11-07：用户明确「不要顺序写了」。
-                                                 落盘方式不再给用户选，统一共写；机械盘靠左侧
-                                                 「机械盘连接上限」+ 共写侧大批量写合并自动照顾。
-                                                 删掉两个单选，改成一行说明，保持现代简约、不占额外高度。 -->
+                                            <!-- 2026-11-21：落盘方式恢复成三选。
+                                                 自动 = 按介质选（机械→顺序、固态→共写）；
+                                                 顺序写 = 机械盘最友好，但不支持边下边看；
+                                                 共写 = 多连接各写偏移，支持边下边看。 -->
                                             <Grid Style="{StaticResource SettingsRow3}" Margin="0">
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="160"/>
@@ -2105,10 +2105,29 @@
                                                 </Grid.ColumnDefinitions>
                                                 <TextBlock Grid.Column="0" Text="落盘方式"
                                                            Style="{StaticResource SettingsRowLabel}"/>
-                                                <TextBlock Grid.Column="1" Text="共写 · 自动适配固态盘与机械盘"
-                                                           Style="{StaticResource SettingsRowHint}"
-                                                           Margin="0,8,0,0"
-                                                           ToolTip="多连接各写最终偏移，写合并成连续大段；机械盘自动放大批次并降低并发。无需手动选择。"/>
+                                                <StackPanel Grid.Column="1" Orientation="Horizontal"
+                                                            VerticalAlignment="Center">
+                                                    <RadioButton x:Name="StorageAutoRadio" Content="自动"
+                                                                 GroupName="StorageMode"
+                                                                 Style="{StaticResource AppRadioButton}"
+                                                                 Checked="OnStorageModeChanged"
+                                                                 AutomationProperties.Name="自动选择落盘方式"
+                                                                 ToolTip="按目标盘自动选：机械盘→顺序写，固态盘→共写。"/>
+                                                    <RadioButton x:Name="StorageSequentialRadio" Content="顺序写"
+                                                                 GroupName="StorageMode"
+                                                                 Style="{StaticResource AppRadioButton}"
+                                                                 Checked="OnStorageModeChanged"
+                                                                 Margin="20,0,0,0"
+                                                                 AutomationProperties.Name="顺序写落盘"
+                                                                 ToolTip="单连接按偏移递增写，机械盘磁头几乎不跳。⚠️ 不支持边下边看。"/>
+                                                    <RadioButton x:Name="StorageSharedRadio" Content="共写"
+                                                                 GroupName="StorageMode"
+                                                                 Style="{StaticResource AppRadioButton}"
+                                                                 Checked="OnStorageModeChanged"
+                                                                 Margin="20,0,0,0"
+                                                                 AutomationProperties.Name="共写落盘"
+                                                                 ToolTip="多连接各写最终偏移，写合并成连续大段。支持边下边看。"/>
+                                                </StackPanel>
                                             </Grid>
 
 

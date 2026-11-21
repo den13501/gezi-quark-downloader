@@ -436,11 +436,17 @@ internal class ChunkDownloader
                     // 2026-11-14：这一轮真的读进数据了，把「连续零进展」熔断计数清零
                     Chunk.TouchProgress();
 
+                    // 🚨 2026-11-21：不再每次进度都复制一份字节数组。
+                    //   这里原来是 `buffer.Take(readSize).ToArray()`，每次读取（默认 1KB）
+                    //   都新建一个数组 —— 256 并发下每秒数千次分配，纯垃圾，而且
+                    //   全仓唯一的消费者 FusionDownloader 只读 ReceivedBytesSize /
+                    //   TotalBytesToReceive / BytesPerSecondSpeed / DisplaySpeed / Phase，
+                    //   从不读 ReceivedBytes。留 null 即符合「没有 live streaming 消费者」的现状。
                     OnDownloadProgressChanged(new DownloadProgressChangedEventArgs(Chunk.Id) {
                         TotalBytesToReceive = Chunk.Length,
                         ReceivedBytesSize = Chunk.Position,
                         ProgressedByteSize = readSize,
-                        ReceivedBytes = buffer.Take(readSize).ToArray()
+                        ReceivedBytes = null
                     });
 
                     if (speedWatchEnabled)
@@ -497,7 +503,12 @@ internal class ChunkDownloader
                                 _configuration.EndgameNow
                                     ? GeZi.Core.Support.SlowWatchdog.EndgameReconnectCostMs
                                     : GeZi.Core.Support.SlowWatchdog.ReconnectCostMs);
+                            // 🚨 2026-11-21：整体限速时**不因慢而重连**。
+                            //   服务端按 IP 限速时，换一条连接只是再握一次手，换完还是慢；
+                            //   每换一次都丢掉 200~600ms 的握手时间，反而让总速更低。
+                            //   只拦「慢但还活着」，错误重连（超时/断连）不受影响。
                             if (bps < lowestSpeed && worthReconnect &&
+                                !_configuration.SuppressSlowReconnect &&
                                 Chunk.SpeedReconnectCount < _configuration.MaxSpeedReconnects &&
                                 SpeedReconnectGovernor.TryAcquire())
                             {

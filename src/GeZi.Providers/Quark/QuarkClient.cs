@@ -362,6 +362,16 @@ namespace GeZi.Providers.Quark
                     msg = msg.Substring(0, 200);
                 object code = Get(d, "code");
                 object status = Get(d, "status");
+                // 需要提取码是正常业务分支，不是故障：让上层能提示用户填码，
+                // 而不是把它记成「解析失败」让人以为链接坏了。
+                if (AsLong(code) == QuarkErrorCode.PasscodeRequired
+                    || msg.IndexOf("提取码", StringComparison.Ordinal) >= 0)
+                {
+                    var data = AsDict(Get(d, "data"));
+                    string title = AsString(Get(data, "title"));
+                    throw new PasscodeRequiredException(
+                        "该分享需要提取码", title, code, status);
+                }
                 if (msg.Contains("user NOT real name"))
                     throw new QuarkApiException("账号未实名无法分享，请前往夸克官方进行实名", code, status);
                 if (IsCapacityMessage(msg) || IsCapacityCode(code))

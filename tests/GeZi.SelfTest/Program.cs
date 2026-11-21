@@ -130,6 +130,10 @@ namespace GeZi.SelfTest
     Run("delete_remove_shared_batch", TestDeleteRemoveAndSharedBatch);
     Run("sequential_moov_policy", TestSequentialMoovPolicy);
     Run("storage_mode_shared_only", TestStorageModeSharedOnly);
+    Run("connection_counter", TestConnectionCounter);
+    Run("passcode_required", TestPasscodeRequired);
+    Run("suppress_slow_reconnect", TestSuppressSlowReconnect);
+    Run("byte_array_pool", TestByteArrayPool);
     Run("planned_concurrency", TestPlannedConcurrency);
     Run("pan_bucket_budget", TestPanBucketBudget);
     Run("pan_conn_budget", TestPanConnBudget);
@@ -2474,6 +2478,86 @@ namespace GeZi.SelfTest
                 GeZi.DownloadEngine.Storage.DiskMedia.RecommendedModeForPath("C:\\x") ==
                     GeZi.DownloadEngine.Storage.StorageMode.Shared,
                 "机械盘推荐也必须恒为共写（靠批次参数照顾）");
+        }
+
+        /// <summary>
+        /// 2026-11-21：字节数组池的借还语义 —— 同长度必须复用同一块，
+        /// 超上限的大数组不许进池，清空后计数归零。
+        /// </summary>
+        private static void TestByteArrayPool()
+        {
+            ByteArrayPool.Clear();
+            Check("pool.initial_empty", ByteArrayPool.Count == 0);
+
+            var a = ByteArrayPool.Rent(64 * 1024);
+            Check("pool.rent_size", a.Length == 64 * 1024);
+            ByteArrayPool.Return(a);
+            Check("pool.count_one", ByteArrayPool.Count == 1);
+
+            var b = ByteArrayPool.Rent(64 * 1024);
+            Check("pool.reuse_same_block", ReferenceEquals(a, b));
+            ByteArrayPool.Return(b);
+
+            // 超过 1MB 上限的大数组不进池，避免池本身变成内存黑洞
+            var big = ByteArrayPool.Rent(2 * 1024 * 1024);
+            ByteArrayPool.Return(big);
+            Check("pool.big_not_pooled", ByteArrayPool.Count == 1);
+
+            ByteArrayPool.Clear();
+            Check("pool.cleared", ByteArrayPool.Count == 0);
+        }
+
+        /// <summary>
+        /// 2026-11-21：连接计数器（只读诊断）的配对与防负数。
+        /// </summary>
+        private static void TestConnectionCounter()
+        {
+            ConnectionCounter.Reset();
+            Check("conn_counter.initial_zero",
+                ConnectionCounter.Active == 0 && ConnectionCounter.TotalOpened == 0);
+
+            ConnectionCounter.OnOpened();
+            ConnectionCounter.OnOpened();
+            Check("conn_counter.active_two", ConnectionCounter.Active == 2);
+            Check("conn_counter.total_two", ConnectionCounter.TotalOpened == 2);
+
+            ConnectionCounter.OnClosed();
+            Check("conn_counter.active_one", ConnectionCounter.Active == 1);
+            ConnectionCounter.OnClosed();
+            ConnectionCounter.OnClosed();   // 多关一次，不得打成负数
+            Check("conn_counter.not_negative", ConnectionCounter.Active == 0);
+            Check("conn_counter.total_kept", ConnectionCounter.TotalOpened == 2);
+
+            ConnectionCounter.Reset();
+            Check("conn_counter.reset", ConnectionCounter.Active == 0 && ConnectionCounter.TotalOpened == 0);
+        }
+
+        /// <summary>
+        /// 2026-11-21：提取码异常必须能被 QuarkApiException 的 catch 分支接住，
+        /// 同时携带标题与业务码，供 UI 提示「需要提取码」。
+        /// </summary>
+        private static void TestPasscodeRequired()
+        {
+            var ex = new PasscodeRequiredException("该分享需要提取码", "测试标题", 41008, 404);
+            Check("passcode.is_quark_exception", ex is QuarkApiException);
+            Check("passcode.title", ex.ShareTitle == "测试标题");
+            Check("passcode.code", Convert.ToInt64(ex.Code) == 41008);
+            Check("passcode.status", Convert.ToInt64(ex.Status) == 404);
+            Check("passcode.message", ex.Message == "该分享需要提取码");
+        }
+
+        /// <summary>
+        /// 2026-11-21：整体限速时抑制慢连接重连 —— 默认必须是 false，
+        /// 否则一上来就抑制会把「个别慢节点」也一起放过。
+        /// </summary>
+        private static void TestSuppressSlowReconnect()
+        {
+            var cfg = new DownloadConfiguration();
+            Check("suppress.default_false", !cfg.SuppressSlowReconnect);
+            cfg.SuppressSlowReconnect = true;
+            Check("suppress.set_true", cfg.SuppressSlowReconnect);
+            cfg.SuppressSlowReconnect = false;
+            Check("suppress.reset_false", !cfg.SuppressSlowReconnect);
         }
 
         /// <summary>

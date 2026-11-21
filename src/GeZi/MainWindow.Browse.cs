@@ -466,6 +466,18 @@ namespace GeZi
                         ? "共 " + _files.Count + " 个文件。双击托盘图标打开窗口即可下载。"
                         : "该分享的当前目录是空的（文件可能在子目录里）。双击托盘图标打开窗口查看。");
             }
+            catch (PasscodeRequiredException pex)
+            {
+                // 需要提取码是正常业务分支，不是故障 —— 别再让用户对着
+                // 「解析失败」反复重试同一个链接。直接把光标放到提取码框。
+                string title = string.IsNullOrEmpty(pex.ShareTitle) ? "" : "：" + pex.ShareTitle;
+                Log("该分享需要提取码" + title + "，请在提取码框填写后重试");
+                NoticeParse("该分享需要提取码，请在提取码框填写后重试");
+                if (PassBox != null)
+                {
+                    try { PassBox.Focus(); } catch { }
+                }
+            }
             catch (Exception ex)
             {
                 Log("解析失败: " + ex.Message);

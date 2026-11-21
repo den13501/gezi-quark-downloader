@@ -8,6 +8,7 @@
 // 也能走 OpenSSL 3.5.7（UC 的 CDN 会按 TLS ClientHello 指纹拒绝 SChannel）。
 
 using System;
+using GeZi.Core.Support;
 
 namespace GeZi.DownloadEngine.Transport
 {
@@ -104,9 +105,20 @@ namespace GeZi.DownloadEngine.Transport
         /// <summary>响应头里的 <c>Last-Modified</c>（没有则 null）。</summary>
         public string LastModified;
 
+        /// <summary>
+        /// 这个响应是否已在 <see cref="ConnectionCounter"/> 里记过一条活跃连接。
+        /// 只有记过的才在 <see cref="Dispose"/> 里配对减掉，避免把活跃数打成负数。
+        /// </summary>
+        internal bool Counted;
+
         /// <summary>释放响应流。</summary>
         public void Dispose()
         {
+            if (Counted)
+            {
+                Counted = false;
+                ConnectionCounter.OnClosed();
+            }
             if (Stream != null)
             {
                 try { Stream.Dispose(); }

@@ -2798,6 +2798,9 @@ public class DownloadService : AbstractDownloadService
             //    只按「相对同伴」判慢 —— 否则 16KB/s 的绝对线会把全员判慢，
             //    整体限速判定白做（实测日志里 151 次重连全是这么来的）。
             Options.OverallSlowActive = _overallSlow.Active;
+            // 2026-11-21：整体限速时同时抑制「因慢而重连」—— 服务端按 IP 限速时，
+            // 换连接只是再握一次手，换完还是慢，纯属自伤。
+            Options.SuppressSlowReconnect = _overallSlow.Active;
             return;
         }
 
@@ -2806,6 +2809,7 @@ public class DownloadService : AbstractDownloadService
             _logger?.LogInfo("整体限速已缓解，恢复慢连接抢占。");
         }
         Options.OverallSlowActive = false;
+        Options.SuppressSlowReconnect = false;
 
         // 3) 挑最慢的分片：**先请求换连接，换不动才切片**
         //

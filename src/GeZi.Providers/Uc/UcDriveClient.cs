@@ -745,6 +745,14 @@ namespace GeZi.Providers.Uc
             string msg = PanJson.AsString(PanJson.Get(d, "message"))
                          ?? PanJson.AsString(PanJson.Get(d, "msg"))
                          ?? "";
+            // 需要提取码是正常业务分支：让上层提示用户填码，而不是记成「解析失败」。
+            if (code == QuarkErrorCode.PasscodeRequired
+                || msg.IndexOf("提取码", StringComparison.Ordinal) >= 0)
+            {
+                string title = PanJson.AsString(
+                    PanJson.GetPath(res, "data", "title")) ?? "";
+                throw new PasscodeRequiredException("该分享需要提取码", title);
+            }
             throw new QuarkApiException(string.Format("{0}失败（code={1}）：{2}", what, code, msg));
         }
 
