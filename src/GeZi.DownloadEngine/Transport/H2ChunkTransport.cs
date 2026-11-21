@@ -87,6 +87,34 @@ namespace GeZi.DownloadEngine.Transport
         /// <summary>探测式回升的间隔：每这么长时间无条件试升一档。</summary>
         private const int ProbeUpMs = 10_000;
 
+        private static long _lastPoolReportTicks;
+
+        /// <summary>
+        /// 每 20 秒打一次「在途分布」。
+        /// <para>
+        /// 用来分辨两种完全不同的低俗现象 —— 没有这行日志只能靠猜：
+        /// · 8 条连接都在跑、每条只分到 0.6MB/s → 服务端按 IP 限总速，认了；
+        /// · 只有 1 条连接在跑、其余 7 条是 0        → 连接池出问题，要修。
+        /// </para>
+        /// </summary>
+        private static void MaybeReportPool(string host, Conn[] pool)
+        {
+            long now = DateTime.UtcNow.Ticks;
+            long last = Interlocked.Read(ref _lastPoolReportTicks);
+            if (last != 0 && now - last < 20 * TimeSpan.TicksPerMillisecond * 1000) return;
+            Interlocked.Exchange(ref _lastPoolReportTicks, now);
+
+            int retired = 0;
+            var parts = new List<string>(pool.Length);
+            foreach (var c in pool)
+            {
+                if (c.Retired) { retired++; parts.Add("退"); continue; }
+                parts.Add(Volatile.Read(ref c.InFlight).ToString());
+            }
+            WriteLog("[h2] " + host + " 在途分布 " + string.Join("/", parts)
+                + " 上限=" + Volatile.Read(ref _limitPerConn) + " 退役=" + retired);
+        }
+
         private static void WriteLog(string msg)
         {
             var h = Log;
@@ -235,6 +263,7 @@ namespace GeZi.DownloadEngine.Transport
             while (true)
             {
                 MaybeProbeUp();
+                MaybeReportPool(host, pool);
                 Conn pick = null;
                 int bestInFlight = int.MaxValue;
 
