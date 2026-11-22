@@ -1294,11 +1294,23 @@ public class DownloadService : AbstractDownloadService
         }
         if (!hasNow && hasOld)
         {
-            // 本次拿不到资源标识 = 无法证明"还是那个文件"。
+            // 本次拿不到资源标识 = 光靠响应头证明不了"还是那个文件"。
             // 旧版这里是静默放行，结果同名不同文件会串进度。
-            _logger?.LogWarning("本次未取到资源标识，无法确认与旧续传状态是否同一文件，丢弃旧状态重下");
-            await ClearResumeAsync().ConfigureAwait(false);
-            return null;
+            //
+            // 🚨 2026-11-22：但也**不能**一律丢弃 —— CDN 不回 ETag、走 OpenSSL 桥、
+            //   探测超时都会让这里一个标识都拿不到，而本地源文件指纹
+            //   （总长|网盘|Fid，必然有值）本来就足以证明是同一个源文件。
+            //   原来这条把「探测不到」当成「换了文件」，用户白下几 GB 才发现的
+            //   「续传又坏了」，多数就是这里造成的。
+            bool sameSource = SourceKeyRule.Same(state.SourceKey, _sourceKeyValue);
+            if (!sameSource)
+            {
+                _logger?.LogWarning("本次未取到资源标识，本地指纹也无法确认是同一文件，丢弃旧状态重下");
+                await ClearResumeAsync().ConfigureAwait(false);
+                return null;
+            }
+            _logger?.LogInfo("本次未取到资源标识，但本地源文件指纹一致（"
+                + _sourceKeyValue + "），保留续传进度");
         }
 
         // 🚨🚨 2026-11-04 第二道保险：**源文件指纹**（本地算的，必然存在）。
@@ -1308,9 +1320,11 @@ public class DownloadService : AbstractDownloadService
         //   下到同一目录，UniquePath 把后者落成「示例视频 (1)」，
         //   而 .geziresume 按路径定位 → 长度若恰好相同就会串进度。
         //   空串表示旧版本写的状态（没这个字段）或调用方没提供 → 跳过，向后兼容。
-        if (!string.IsNullOrEmpty(_sourceKeyValue)
-            && !string.IsNullOrEmpty(state.SourceKey)
-            && !string.Equals(state.SourceKey, _sourceKeyValue, StringComparison.Ordinal))
+        // 🚨 2026-11-22：用 SourceKeyRule.Same 而不是整串比较 ——
+        //   总长那一段可能是 "?"（建记录时还不确定大小），整串比会把它当成换了文件。
+        bool sourceKeyKnown = !string.IsNullOrEmpty(_sourceKeyValue)
+            && !string.IsNullOrEmpty(state.SourceKey);
+        if (sourceKeyKnown && !SourceKeyRule.Same(state.SourceKey, _sourceKeyValue))
         {
             _logger?.LogWarning(string.Format(
                 "源文件指纹不一致（旧 {0} / 新 {1}）→ 这不是同一个源文件，丢弃旧续传状态重下",

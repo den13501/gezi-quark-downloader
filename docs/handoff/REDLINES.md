@@ -129,3 +129,9 @@ bash（MSYS）下恒定 `MSB3883: 意外的异常` + `拒绝访问`，根因是 
 ③ 失败提示必须说真实原因（缺登录态 / 取链失败 / 账号可能不同），**不许像原来那样一律写成「需要登录」**
 （`SkippedResume.NeedLogin` 决定走哪句）。
 位置：`MainWindow.Pending.cs` 的 `ComputeAccountTag` / `CheckAccountMismatch` / `SkippedResume` / `ResumePendingBatchAsync` 的汇总分支。
+
+**33. 续传进度不许因为「元数据缺失」被丢弃 —— 没有证据就不能判它是另一个文件。**
+ETag 探测不到、文件总长当时还没测出来，都是**常态**（CDN 不回 ETag、OpenSSL 桥、刚点下载就崩），
+不是「换了文件」的证据。判「换了文件」只允许两种情况：总长两边都已知且不等，或 `总长|网盘|fid` 里的网盘/Fid 明确不同。
+指纹比较一律走 `SourceKeyRule.Same`，不许再手写 `string.Equals` 整串比 —— `?|3|fid` 与 `8666546176|3|fid` 是同一个文件。
+位置：`GeZi.DownloadEngine/Resume/SourceKeyRule.cs`、`DownloadService.LoadResumeAsync`。

@@ -1446,6 +1446,9 @@ namespace GeZi
                     // 这条任务这次取链失败时的**真实**原因（别再把一切都写成"需要登录"）。
                     string failWhy = null;
                     bool failLogin = false;
+                    // 账号疑似不同（只作提示用，见 CheckAccountMismatch）。
+                    // 单独存：取链失败的真实原因更重要，不能被这句话覆盖掉。
+                    string accHint = null;
                     try
                     {
                         // 🚨🚨 2026-11-14 先校验账号：换账号续传会拿错凭证取链
@@ -1459,7 +1462,7 @@ namespace GeZi
                             //   用户只看到一句"用另一个账号下的"。现在只记不拦：照常取链，
                             //   真换了账号时取链必然失败，那时再拿这句话归因才准确。
                             Log("[" + (p.Name ?? "?") + "] 提示：" + accMismatch);
-                            failWhy = accMismatch;
+                            accHint = accMismatch;
                         }
                         // 🚨 2026-10-26：取链**必须有超时**。
                         //   原来这里传的是 default(CancellationToken)，而 QuarkSession 的 HttpClient
@@ -1699,7 +1702,8 @@ namespace GeZi
                             skipped.Add(new SkippedResume
                             {
                                 Name = p.Name ?? "?",
-                                Reason = failWhy ?? "没重新取到直链（分享可能已失效或链接过期）",
+                                Reason = (failWhy ?? "没重新取到直链（分享可能已失效或链接过期）")
+                                    + (string.IsNullOrEmpty(accHint) ? "" : "（另外：" + accHint + "）"),
                                 NeedLogin = failLogin,
                             });
                             continue;

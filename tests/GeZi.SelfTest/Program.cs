@@ -117,6 +117,7 @@ namespace GeZi.SelfTest
         Run("chunk_queue", TestChunkQueue);
         Run("resume_gaps", TestResumeGaps);
         Run("resume_source_key", TestResumeSourceKey);
+        Run("resume_source_key_rule", TestSourceKeyRule);
         Run("chunk_external_reconnect", TestChunkExternalReconnect);
         Run("adaptive_slow_threshold", TestAdaptiveSlowThreshold);
     Run("overall_slow_gate", TestOverallSlowGate);
@@ -3815,6 +3816,34 @@ namespace GeZi.SelfTest
             cfg2.OverallSlowActive = true;    // 重复设同一个值，不应再通知
             Check("overall.active_notify_once", changed == 1,
                 "OverallSlowActive 只在真正变化时通知，实际通知 " + changed + " 次");
+        }
+
+
+        private static void TestSourceKeyRule()
+        {
+            // 2026-11-22：续传「源文件指纹」的比较规则。
+            // 现场教训：`.geziresume` 里是 8666546176|3|VPa，本次算出 ?|3|VPa，
+            // 整串比较就判成「换了文件」，几 GB 进度白丢。
+            Func<string, string, bool> same = GeZi.DownloadEngine.Resume.SourceKeyRule.Same;
+
+            Check("sourcekey_rule.same_exact", same("100|3|VPa", "100|3|VPa"),
+                "完全相同的指纹必须判为同一文件");
+            Check("sourcekey_rule.same_unknown_len", same("?|3|VPa", "8666546176|3|VPa"),
+                "一侧总长未知时不该判成换了文件");
+            Check("sourcekey_rule.same_unknown_len_both", same("?|3|VPa", "?|3|VPa"),
+                "两侧都未知但网盘+Fid 一致 → 同一文件");
+            Check("sourcekey_rule.diff_fid", !same("100|3|VPa", "100|3|VPb"),
+                "Fid 不同必须判否");
+            Check("sourcekey_rule.diff_kind", !same("100|0|VPa", "100|1|VPa"),
+                "网盘不同必须判否");
+            Check("sourcekey_rule.diff_len", !same("100|0|VPa", "200|0|VPa"),
+                "两侧总长都已知且不同必须判否");
+            Check("sourcekey_rule.diff_len_with_unknown", same("?|0|VPa", "200|0|VPa"),
+                "总长未知 + 网盘Fid 一致 → 仍算同一文件（长度由 TotalBytes 兜底）");
+            Check("sourcekey_rule.empty", !same("", "100|0|VPa") && !same(null, null),
+                "空指纹不能判为同一文件");
+            Check("sourcekey_rule.malformed", !same("abc", "100|0|VPa"),
+                "段数不足必须判否");
         }
 
 
