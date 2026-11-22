@@ -929,7 +929,7 @@ FlushWrite → WriteCore` 抛 IOException —— **终结器里抛异常无法�
 **验证（实测）**：Rebuild 0 错误（仅既有 MSB3836）；`SELFTEST_OK` 772 → **782** 项
 （`split.seq_fits_window` 4 档大小 × 6 档并发、`watch.instant_throttle_*` 4 条、
 `forced_reconnect.*` 5 条；`split.shared_unchanged` 等共写断言继续通过）；
-部署 md5 `af5cd8de` 一致。
+部署 md5 `d68fa49a` 一致。
 
 **什么没验证**：真机吞吐 —— 顺序写大文件能否从 1.4 MB/s 回到十几兆、前缀是否几秒内开始推进、
 限速期重连次数是否真的下降、换链后是否真的全断重连，**都没跑过**。
