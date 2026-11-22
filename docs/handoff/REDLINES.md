@@ -273,13 +273,14 @@ UC 单 IP 总带宽 7~8 MB/s、阿里单 IP 2.5 MB/s 硬限，换链换不掉 IP
 用全局峰值才能既判得出「该不该换」、又让 `healFutileStreak` 节流正常工作。
 位置：`FusionDownloader` 热切换分支、`TaskItem.DisplaySpeed` / `ActiveConnections`。
 
-**51. 直链池是「带冷却的轮换」，不是「一路往前消费」。**
-夸克给每条直链的配额是阶段性的：新签名一进来就快（实测新任务 11 秒 28 MB/s、换链后 11 秒 16 MB/s），
-抽干后压到 9 KB/s，过一阵又能恢复。所以池必须记住「这条链上次用是什么时候、冷却够不够」，
-选「已过冷却且最久没用」的那条；三条都在冷却才打取链接口取新的（池容量 6）。
-结算用**平均**速度不用峰值 —— 全断重连后的初始冲高会让峰值永远判「有效」，节流失效就成了连环换链。
-采样必须跳过换链后前 5 秒。
-位置：`GeZi.Core.Support.LinkRotationPool`、`FusionDownloader.ResolveNextLinkAsync`。
+**51. 直链池是「单向消费」：用完一批立刻取新的一批。**
+实测否定过「带冷却的轮换」（2026-11-22 15:27~15:31）：七次换链全复用池内旧链，
+「上一条均速」7.2 / 4.1 / 4.3 / 3.7 / 4.6 —— 一次都没过 5 MB/s 掉速线；
+而同一天用新链时单次冲 16.11、新任务 28.10。**快的是新签发的链，不是「哪条链」**，
+复用旧链即使全断重连也还是低配额。
+规则：`List<string>` + cursor 一路往前，用完立刻调 `AlternateUrlsRefresher` 重新取三条
+（一次取 N 条是为了摊薄接口调用，不是为了让池常驻）。别再引入「冷却复用」这套结构。
+位置：`FusionDownloader` 的 `linkPool` / `ResolveNextLinkAsync`。
 
 **52. 「一次性全断」必须真的断干净：重置重连额度 + 覆盖抢占切片。**
 `RequestExternalReconnect` 打上的标记，在 `ReadStream` 里要过 `MaxSpeedReconnects` 这关 ——

@@ -126,7 +126,6 @@ namespace GeZi.SelfTest
         Run("chunk_stall_cooldown", TestChunkStallCooldown);
         Run("progress_percent_guard", TestProgressPercentGuard);
         Run("pan_heal_policy", TestPanHealPolicy);
-        Run("link_rotation_pool", TestLinkRotationPool);
         Run("adaptive_slow_threshold", TestAdaptiveSlowThreshold);
     Run("overall_slow_gate", TestOverallSlowGate);
     Run("slow_start_gate", TestSlowStartGate);
@@ -2101,85 +2100,6 @@ namespace GeZi.SelfTest
                 "连续置位后第一次应取到");
             Check("chunk.ext_double_second", !c.TakeExternalReconnectRequest(),
                 "标志是布尔语义，连续置位不应留下第二次请求");
-        }
-
-
-        /// <summary>
-        /// 2026-11-22：带冷却的直链轮换池（用户的假设是「每条直链有阶段性配额，
-        /// 刚开始给很大流量然后限速，等一段时间复用又能快」）。
-        /// <para>
-        /// 这里钉住五个容易写错的点：挑「已过冷却且最久没用」的、全在冷却时返回 null、
-        /// 标记使用就进冷却、结算快就复原慢就翻倍、容量满淘汰最久没用的。
-        /// </para>
-        /// </summary>
-        private static void TestLinkRotationPool()
-        {
-            var pool = new GeZi.Core.Support.LinkRotationPool
-            {
-                Capacity = 3,
-                BaseCooldownMs = 30000,
-                MaxCooldownMs = 180000,
-            };
-
-            pool.Add("A", 0);
-            pool.Add("B", 0);
-            pool.Add("C", 0);
-            pool.Add("A", 0);   // 重复
-            Check("pool.add_dedup", pool.Count == 3, "重复添加同一条不应增加池容量");
-
-            // 三条都没用过 → 选最久没用的（LastUsed=0 的任意一条；排除当前链）
-            var picked = pool.SelectNext(null, 1000);
-            Check("pool.first_pick", picked != null && picked.Url == "A",
-                "都没用过时选第一条");
-
-            pool.MarkUsed("A", 1000);
-            var excluded = pool.SelectNext("A", 1000);
-            Check("pool.exclude_current", excluded != null && excluded.Url != "A",
-                "必须排除当前正在用的那条");
-
-            // A 冷却到 31000；此时 B/C 从未用过（LastUsed=0）
-            var afterMark = pool.SelectNext(null, 20000);
-            Check("pool.skip_cooling",
-                afterMark != null && afterMark.Url != "A",
-                "冷却中的链不该被选中（A 冷却到 31000，now=20000）");
-
-            // 全部标记使用 → 全在冷却里
-            pool.MarkUsed("B", 20000);
-            pool.MarkUsed("C", 20000);
-            Check("pool.none_when_all_cooling", pool.SelectNext(null, 21000) == null,
-                "三条都在冷却时返回 null（调用方据此去取新链）");
-
-            // 冷却到期后又能选中
-            var afterCooldown = pool.SelectNext(null, 60000);
-            Check("pool.select_after_cooldown", afterCooldown != null,
-                "冷却到期后必须能重新选中");
-
-            // 结算：快到掉速线以上 → 冷却复原到基础值
-            var snap = pool.Snapshot();
-            GeZi.Core.Support.LinkRotationPool.Entry entryA = null;
-            foreach (var e in snap) if (e.Url == "A") entryA = e;
-            Check("pool.snapshot_has_a", entryA != null, "快照必须能取到已加入的链");
-
-            // 先让 A 的冷却被拉长（判无效），再判有效复原
-            pool.ReportResult("A", 1.0 * 1024 * 1024, 5.0 * 1024 * 1024);
-            pool.ReportResult("A", 1.0 * 1024 * 1024, 5.0 * 1024 * 1024);
-            var slow = pool.Snapshot();
-            int slowCooldown = 0;
-            foreach (var e in slow) if (e.Url == "A") slowCooldown = e.CooldownMs;
-            Check("pool.slow_doubles", slowCooldown == 120000,
-                "连续两次判无效应翻倍到 120000，实际 " + slowCooldown);
-
-            pool.ReportResult("A", 9.0 * 1024 * 1024, 5.0 * 1024 * 1024);
-            var fast = pool.Snapshot();
-            int fastCooldown = 0;
-            foreach (var e in fast) if (e.Url == "A") fastCooldown = e.CooldownMs;
-            Check("pool.fast_resets", fastCooldown == 30000,
-                "一次判有效应复原到基础冷却，实际 " + fastCooldown);
-
-            // 容量淘汰
-            pool.Add("D", 70000);
-            Check("pool.capacity_evict", pool.Count == 3,
-                "超过容量必须淘汰一条，实际 " + pool.Count);
         }
 
 

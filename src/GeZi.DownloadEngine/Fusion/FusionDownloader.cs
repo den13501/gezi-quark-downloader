@@ -204,31 +204,38 @@ namespace GeZi.DownloadEngine
             // 代价：同一时间只用一条链，不再并行分流。并行分流本来就没有收益
             // （同 IP 共用配额，日志里三链峰值 16.7 低于单链 20.95），
             // 还要多付几个连接池的握手成本，所以这里直接退回单链。
-            // 🚨 2026-11-22：池从「单向消费」改成「带冷却的轮换」（用户实测假设）——
-            //   夸克给每条直链的配额看起来是阶段性的：新签名一进来就快（新任务 11 秒到 28 MB/s、
-            //   第 6 次全断后 11 秒冲到 16 MB/s），抽干后被压到 9 KB/s 附近，过一阵又能恢复。
-            //   原来的池只会一路往前消费，用过的链永不回头，等于把三条可轮换的资源当三次消耗品。
-            //   现在：优先挑「已过冷却、最久没用」的那条；三条都在冷却才取新链。
-            var linkPool = new GeZi.Core.Support.LinkRotationPool();
+            // 🚨🚨 2026-11-22 定稿：池保持**单向消费**（一路往前、用完再取新的）。
+            //
+            // 中途试过「带冷却的轮换」（用户假设：每条直链有阶段性配额，歇一阵复用又能快），
+            // 实测否定：15:27~15:31 那轮七次换链全是池内复用，上一条均速 7.2 / 4.1 / 4.3 / 3.7 / 4.6
+            // —— 一次都没过 5 MB/s 掉速线；而同一天用「新链」时单次能冲到 16.11，新任务能到 28.10。
+            // 结论：**快的是新签发的链，不是「哪条链」**。复用旧链即使全断重连也还是低配额。
+            // 所以池就按最朴素的方式用：三条轮流消费，用完立刻重新取三条新的。
+            // 取链频率仍由「一次取 N 条」摊薄（换链勤、接口调用少），这一点没变。
+            var linkPool = new System.Collections.Generic.List<string>();
+            int linkPoolCursor = 0;
+            // 热切换换链会在任务线程里取链，而外层重建路径也在动这两个字段 —— 用一把锁互斥开。
+            var linkPoolGate = new object();
             if (job.AlternateUrls != null)
             {
                 foreach (string u in job.AlternateUrls)
                 {
-                    if (!string.IsNullOrEmpty(u)) linkPool.Add(u, Environment.TickCount);
+                    if (!string.IsNullOrEmpty(u)) linkPool.Add(u);
                 }
             }
             if (linkPool.Count > 0)
             {
-                GeZi.Core.Support.LinkRotationPool.Entry firstEntry =
-                    linkPool.SelectNext(null, Environment.TickCount);
-                if (firstEntry != null)
-                {
-                    currentUrl = firstEntry.Url;
-                    linkPool.MarkUsed(currentUrl, Environment.TickCount);
-                }
+                currentUrl = linkPool[0];
+                linkPoolCursor = 1;
                 // 清掉多链配置：轮换模式下同一时间只跑一条链，
                 // 否则引擎会把分片按取模摊到 N 条链上，等于并行消耗同一批突发窗口。
                 job.AlternateUrls = null;
+            }
+
+            /// <summary>池里还剩几条没消费（日志用）。</summary>
+            int PoolLeft()
+            {
+                lock (linkPoolGate) return Math.Max(0, linkPool.Count - linkPoolCursor);
             }
 
             // ---- 换链后的采样窗口（结算「这条链到底行不行」用）----
@@ -240,13 +247,24 @@ namespace GeZi.DownloadEngine
             int sampleCount = 0;
             const long SampleSkipMs = 5000;
 
-            // ---- 取下一条链：池轮换优先，池里都在冷却才打取链接口 ----
+            // ---- 取下一条链：池里轮换（单向消费），池用完才打取链接口重新取 ----
             async System.Threading.Tasks.Task<(string Url, bool FromPool)> ResolveNextLinkAsync()
             {
-                GeZi.Core.Support.LinkRotationPool.Entry pick =
-                    linkPool.SelectNext(currentUrl, Environment.TickCount);
-                if (pick != null) return (pick.Url, true);
+                lock (linkPoolGate)
+                {
+                    while (linkPoolCursor < linkPool.Count)
+                    {
+                        string pooled = linkPool[linkPoolCursor];
+                        linkPoolCursor++;
+                        if (!string.IsNullOrEmpty(pooled)
+                            && !string.Equals(pooled, currentUrl, StringComparison.Ordinal))
+                        {
+                            return (pooled, true);
+                        }
+                    }
+                }
 
+                // 池空：重新取一批（多链取链器一次给 N 条，取链次数因此降到 1/N）。
                 if (job.AlternateUrlsRefresher != null)
                 {
                     try
@@ -255,13 +273,25 @@ namespace GeZi.DownloadEngine
                             await job.AlternateUrlsRefresher(cancel).ConfigureAwait(false);
                         if (fresh != null && fresh.Count > 0)
                         {
-                            foreach (string u in fresh)
+                            lock (linkPoolGate)
                             {
-                                if (!string.IsNullOrEmpty(u)) linkPool.Add(u, Environment.TickCount);
+                                linkPool.Clear();
+                                foreach (string u in fresh)
+                                {
+                                    if (!string.IsNullOrEmpty(u)) linkPool.Add(u);
+                                }
+                                linkPoolCursor = 0;
+                                while (linkPoolCursor < linkPool.Count)
+                                {
+                                    string pooled = linkPool[linkPoolCursor];
+                                    linkPoolCursor++;
+                                    if (!string.IsNullOrEmpty(pooled)
+                                        && !string.Equals(pooled, currentUrl, StringComparison.Ordinal))
+                                    {
+                                        return (pooled, true);
+                                    }
+                                }
                             }
-                            GeZi.Core.Support.LinkRotationPool.Entry again =
-                                linkPool.SelectNext(currentUrl, Environment.TickCount);
-                            if (again != null) return (again.Url, true);
                         }
                     }
                     catch (OperationCanceledException) { throw; }
@@ -275,7 +305,7 @@ namespace GeZi.DownloadEngine
                         string one = await job.LinkRefresher(cancel).ConfigureAwait(false);
                         if (!string.IsNullOrEmpty(one))
                         {
-                            linkPool.Add(one, Environment.TickCount);
+                            lock (linkPoolGate) linkPool.Add(one);
                             return (one, false);
                         }
                     }
@@ -551,14 +581,8 @@ namespace GeZi.DownloadEngine
                                             //   于是 6 秒一次连环换链（15:13 那轮连换 7 次就是这么来的）。
                                             //   采样也刻意跳过换链后的前 5 秒冲高期。
                                             double linkAvgBps = sampleCount > 0 ? sampleSumBps / sampleCount : 0;
-                                            if (sampleCount > 0 && !string.IsNullOrEmpty(sampleUrl))
-                                            {
-                                                linkPool.ReportResult(sampleUrl, linkAvgBps,
-                                                    GeZi.Core.Support.PanHealPolicy.FloorBpsFor(job.PanKind));
-                                            }
 
                                             currentUrl = healed;
-                                            linkPool.MarkUsed(healed, Environment.TickCount);
                                             sampleUrl = healed;
                                             sampleStartTicks = Environment.TickCount;
                                             sampleSumBps = 0;
@@ -601,7 +625,7 @@ namespace GeZi.DownloadEngine
                                                 + "（第 {2} 次；上一条均速 {3:0.0} MB/s；池内 {4} 条）",
                                                 fromPool ? "已切池内下一条直链" : "已换新直链",
                                                 reconnect, healAttempt, linkAvgBps / 1048576.0,
-                                                linkPool.Count));
+                                                PoolLeft()));
                                         }
                                         else
                                         {
@@ -783,7 +807,7 @@ namespace GeZi.DownloadEngine
                             "降速自愈：{0}，继续续传（第 {1} 次，不限次数；池内 {2} 条）",
                             fromPool ? "已切池内下一条直链" : "已换新直链",
                             selfHealCount,
-                            linkPool.Count));
+                            PoolLeft()));
                         continue;
                     }
 
@@ -899,9 +923,13 @@ namespace GeZi.DownloadEngine
                         currentUrl = fresh;
                         // 签名错误说明这一批直链真的过期了，池子里剩下的同批链也不可信，
                         // 清空池子免得下一轮自愈切到一条同样失效的链上。
-                        // 2026-11-22：池换成轮换结构后不再「整体清空」—— 直接换一个新池，
-                        // 旧链的冷却记录一并丢掉（它们确实不可信了）。
-                        linkPool = new GeZi.Core.Support.LinkRotationPool();
+                        // 签名错误说明这一批直链真的过期了，池子里剩下的同批链也不可信，
+                        // 清空池子免得下一轮自愈切到一条同样失效的链上。
+                        lock (linkPoolGate)
+                        {
+                            linkPool.Clear();
+                            linkPoolCursor = 0;
+                        }
                         // 不清空 package：进度在 .geziresume 里，下一次尝试会自动接续。
                         continue;
                     }
