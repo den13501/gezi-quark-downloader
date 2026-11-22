@@ -194,12 +194,6 @@ public class DownloadService : AbstractDownloadService
     /// </summary>
     private readonly OverallSlowGate _overallSlow = new OverallSlowGate();
 
-    /// <summary>
-    /// 即时限速抑制是否已经打过日志（2026-11-22）。
-    /// 用户要靠日志判断「限速期到底还在不在疯狂重连」，所以进出各记一次就够，
-    /// 不能每 2 秒一轮刷屏。
-    /// </summary>
-    private bool _instantThrottleLogged;
 
     /// <summary>
     /// 当前允许的**在飞连接上限**（0 = 尚未接管，等于不限）。
@@ -671,6 +665,7 @@ public class DownloadService : AbstractDownloadService
     {
         int n = 0;
         Chunk[] chunks = Package != null ? Package.Chunks : null;
+        bool forced = Options.StorageMode == StorageMode.Sequential;
 
         // 2026-11-22：顺序写时把「已刷盘 / 窗口内待写」记一行，换链后能直接看出
         // 有多少数据悬在内存窗口里（那也是「断流后磁盘不动」期间的真实数据量）。
@@ -699,8 +694,10 @@ public class DownloadService : AbstractDownloadService
                 //   ReadStream 消费标记时要过 MaxSpeedReconnects 那一关，额度用完的分片
                 //   会把标记丢掉、连接继续挂着旧链（日志里「第 2/3 次」一百多条）。
                 c.ResetSpeedReconnects();
-                // 🚨 2026-11-22：换链全断必须绕过限速期的两道闸（见 RequestForcedReconnect）。
-                c.RequestForcedReconnect();
+                // 2026-11-22：只有顺序写需要「强制绕过限速闸门」—— 它的落盘前缀必须跟上，
+                // 旧直链上挂着不换会永久卡住。共写不需要（每片独立位置，旧链能下就让它下），
+                // 而且强制全断在共写里是纯亏：池里往往只有一条同主机直链，断了也换不到东西。
+                if (forced) c.RequestForcedReconnect(); else c.RequestExternalReconnect();
                 n++;
             }
         }
@@ -712,7 +709,7 @@ public class DownloadService : AbstractDownloadService
             Chunk extra = kv.Value;
             if (extra == null || extra.IsDownloadCompleted()) continue;
             extra.ResetSpeedReconnects();
-            extra.RequestForcedReconnect();
+            if (forced) extra.RequestForcedReconnect(); else extra.RequestExternalReconnect();
             n++;
         }
         return n;
@@ -3050,7 +3047,13 @@ public class DownloadService : AbstractDownloadService
         if (shrunkFloor < 512L) shrunkFloor = 512L;
         Options.SlowDeathFloorBps = shrunkFloor < deathFloor ? shrunkFloor : deathFloor;
 
-        // 🚨🚨 2026-11-22：中位数已经塌到个位数 KB/s 时，**立刻**抑制慢重连。
+        // ❌ 2026-11-22 已撤销：下面这段「即时抑制」是全模式共用的，而且中位数在 6KB/s
+        //    边界上来回抖时会每隔几秒开关一次 —— 开着的时候把「换连接」这条自救手段关掉。
+        //    用户实测共写 2.3 MB/s 的一轮里它开/关/开/关四次，日志见 18:01:54 ~ 18:02:22。
+        //    共写的慢是服务端按 IP/会话限速，靠客户端抑制重连换不来速度，只会更糟。
+        //    顺序写的重连问题改由新的落盘层（分片独立落盘 + 流式合并）解决，
+        //    不再需要这个全局开关。
+        /* 旧实现（保留说明，不启用）
         //
         //    下面的 OverallSlowGate 要连续 30 秒（OverallSlowHoldMs）才肯抑制，理由是
         //    「别被瞬时抖动骗了」。可服务端按 IP 限速时，中位数从 30KB/s 掉到 4KB/s
@@ -3064,26 +3067,7 @@ public class DownloadService : AbstractDownloadService
         //    ⚠️ 收尾期豁免：那时在飞只剩几路，中位数天然低，抑制会拖死收尾。
         //    ⚠️ 只拦「慢→重连」，超时/断连与头片（顺序写咽喉）的换连接不受影响，
         //       见 ChunkDownloader 的两道闸与 isHeadChunk 例外。
-        if (GeZi.Core.Support.SlowWatchdog.InstantThrottle(
-                median, speeds.Count, Options.PreemptEndgameInflight))
-        {
-            Options.OverallSlowActive = true;
-            Options.SuppressSlowReconnect = true;
-            if (!_instantThrottleLogged)
-            {
-                _instantThrottleLogged = true;
-                _logger?.LogInfo(string.Format(
-                    "单连接中位数已塌到 {0}/s（{1} 路在飞），判定为服务端按 IP 限速："
-                    + "立即停止「慢→重连」，改为等带宽自己恢复（收尾期不适用）。",
-                    FmtBps(median), speeds.Count));
-            }
-            return;
-        }
-        if (_instantThrottleLogged)
-        {
-            _instantThrottleLogged = false;
-            _logger?.LogInfo("单连接速度已回到 6 KB/s 以上，解除即时限速抑制，恢复慢连接抢占。");
-        }
+        */
 
         // 3) 慢的判定阈值 = max(绝对下限, 中位数 × 比例)。
         //

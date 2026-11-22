@@ -3446,17 +3446,6 @@ namespace GeZi.SelfTest
             Check("watch.endgame_dead_still_reconnect",
                 SlowWatchdog.ShouldReconnect(0, 40 * 1024, SlowWatchdog.EndgameReconnectCostMs),
                 "收尾期读到 0 字节（彻底挂死）仍必须换，不受门槛抬高影响");
-
-            // ---- 即时限速判定（2026-11-22）：中位数塌到 6KB/s 以下立刻抑制慢重连 ----
-            // 实测 19 秒样本：中位数 4.5KB/s，几十路判慢、每秒数十次重连，全是自伤。
-            Check("watch.instant_throttle_fires", SlowWatchdog.InstantThrottle(4.5 * 1024, 400, 3),
-                "400 路中位数 4.5KB/s 属于被压死，必须立刻抑制慢重连");
-            Check("watch.instant_throttle_spares_normal", !SlowWatchdog.InstantThrottle(9 * 1024, 512, 3),
-                "512 路中位数 8~9KB/s 是正常限速期，不能抑制（抑制会停止抢占救慢片）");
-            Check("watch.instant_throttle_spares_endgame", !SlowWatchdog.InstantThrottle(1.5 * 1024, 4, 3),
-                "收尾期在飞只剩几路，中位数天然低，绝不能在收尾期抑制");
-            Check("watch.instant_throttle_zero", !SlowWatchdog.InstantThrottle(0, 400, 3),
-                "中位数 0（无样本）不该由这条判据接管");
         }
 
         /// <summary>

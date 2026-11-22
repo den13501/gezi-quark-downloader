@@ -1260,9 +1260,12 @@ namespace GeZi.DownloadEngine
                     : (job.SlowFloorBps > 0 ? job.SlowFloorBps : 16L * 1024),
                 LowestSpeedLimitSeconds = 10,
                 MaxSpeedReconnects = 3,
-                // 所有直链同一主机时给慢连接重连加一点退避（见该属性的注释）：
-                // 同一台机器上「换连接」只是重新握手，零退避只会把重连次数放大几十倍。
-                SlowReconnectDelayMs = AllLinksOneHost(job) ? 1500 : 0,
+                // 2026-11-22 已撤销「同主机 1500ms 退避」：
+                //    用户实测共写 512 路时日志里「慢连接换连接（1500ms 退避）」成片出现
+                //    （同类 163 / 350 条已合并），每次换完还要空等 1.5 秒 ——
+                //    512 路每 10 秒换一轮，等于 15% 的并发时间在退避，纯拖慢。
+                //    重连次数本身交给 MaxSpeedReconnects（每片 3 次）与全局限速闸门约束。
+                SlowReconnectDelayMs = 0,
                 // 整体限速判定（2026-11-05 恢复老引擎的机制）：
                 // 大多数连接同时低于阈值 → 是服务端按 IP 的整体配额低，抢占无用。
                 OverallSlowMinSamples = 4,
