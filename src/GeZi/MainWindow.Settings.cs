@@ -928,18 +928,25 @@ namespace GeZi
                 string media = DiskMedia.Describe(kind) + (usb ? "，走 USB 总线" : "");
                 string autoText = auto == 0 ? "顺序写" : "共写";
 
+                // 2026-11-22：两种方式的实际差别写进小字 —— 名字（顺序写 / 共写）不足以说明
+                // 「顺序写现在是分片落盘 + 按序合并、可以边下边看」这件事。
+                string seqDesc = "顺序写＝每片独立落盘、后台按序合并，机械盘友好、可边下边看（磁盘多写一遍）";
+                string sharedDesc = "共写＝预分配后各写各的位置，不多占磁盘空间，固态盘最快";
+
                 if (_settings.StorageModeExplicit)
                 {
                     string fixedText = _settings.StorageMode == 0 ? "顺序写" : "共写";
-                    StorageModeHint.Text = "已固定为「" + fixedText + "」。下载目录：" + media
+                    StorageModeHint.Text = "已固定为「" + fixedText + "」（"
+                        + (_settings.StorageMode == 0 ? seqDesc : sharedDesc) + "）。下载目录：" + media
                         + (auto == _settings.StorageMode
                             ? "。"
                             : "，按介质其实更适合「" + autoText + "」。");
                 }
                 else
                 {
-                    StorageModeHint.Text = "自动：" + media + " → 走「" + autoText
-                        + "」。点上面的选项就固定下来，不再自动。";
+                    StorageModeHint.Text = "自动：" + media + " → 走「" + autoText + "」（"
+                        + (auto == 0 ? seqDesc : sharedDesc)
+                        + "）。点上面的选项就固定下来，不再自动。";
                 }
             }
             catch (Exception)

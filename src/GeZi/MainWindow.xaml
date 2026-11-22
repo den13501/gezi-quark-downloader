@@ -2109,19 +2109,22 @@
                                                            Style="{StaticResource SettingsRowLabel}"/>
                                                 <StackPanel Grid.Column="1" VerticalAlignment="Center">
                                                     <StackPanel Orientation="Horizontal">
+                                                        <!-- 2026-11-22：顺序写的实现已经换成分片独立落盘 + 流式按序合并，
+                                                             旧 ToolTip 还写着「不支持边下边看」（那是旧内核的毛病）。
+                                                             名字保留（文件确实是顺序长成完整文件），描述改成新内核。 -->
                                                         <RadioButton x:Name="StorageSequentialRadio" Content="顺序写"
                                                                      GroupName="StorageMode"
                                                                      Style="{StaticResource AppRadioButton}"
                                                                      Checked="OnStorageModeChanged"
                                                                      AutomationProperties.Name="顺序写落盘"
-                                                                     ToolTip="单连接按偏移递增写，机械盘磁头几乎不跳。⚠️ 不支持边下边看。"/>
+                                                                     ToolTip="每片写自己的临时文件（&#x0a;文件名.geziparts 目录），后台按序拼成完整文件。机械盘磁头几乎不跳、可以边下边看；代价是磁盘多写一遍。"/>
                                                         <RadioButton x:Name="StorageSharedRadio" Content="共写"
                                                                      GroupName="StorageMode"
                                                                      Style="{StaticResource AppRadioButton}"
                                                                      Checked="OnStorageModeChanged"
                                                                      Margin="20,0,0,0"
                                                                      AutomationProperties.Name="共写落盘"
-                                                                     ToolTip="多连接各写最终偏移，写合并成连续大段。支持边下边看。"/>
+                                                                     ToolTip="先按总大小预分配，多连接各写自己的位置，写合并成连续大段。不多占磁盘空间，固态盘最快。"/>
                                                     </StackPanel>
                                                     <TextBlock x:Name="StorageModeHint"
                                                                Style="{StaticResource SettingsRowHint}"
