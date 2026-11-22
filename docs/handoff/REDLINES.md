@@ -165,3 +165,10 @@ ETag 探测不到、文件总长当时还没测出来，都是**常态**（CDN �
 断网、维护、分享失效、账号被切这些情况原来一律 skip，等于把「已下 90%」判死（红线 14）。
 **绝不允许**明文落盘 Cookie / 令牌：`SecretProtector.Protect` 失败就放弃快照，不许回退明文。
 位置：`src/GeZi.Core/Support/LinkSnapshot.cs`、`MainWindow.Pending.cs` 的 `SyncPending` / `ResumePendingBatchAsync`。
+
+**38. 资源标识（ETag / Last-Modified）变了，绝不能单独当作「换了文件」的证据。**
+换链换 CDN 节点时 ETag 跟着变是**常态**，而每次换链引擎都会重建服务实例、重新探测、重读续传状态 ——
+判据一错就是「每次换链都从头下」，用户看到的是进度倒退。
+规则：标识只能**证明相同**；要证明「不同」必须靠本地源文件指纹（`总长|网盘|fid`，与网络无关）。
+统一入口 `ResumeGuard.ValidatorUsable`，不许再手写 `hasNow && hasOld && !Equals` 这种东西（2026-11-04 与 11-22 各漏一次）。
+位置：`src/GeZi.DownloadEngine/Resume/ResumeGuard.cs`、`DownloadService.LoadResumeAsync`。

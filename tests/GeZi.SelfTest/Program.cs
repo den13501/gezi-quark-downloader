@@ -120,6 +120,7 @@ namespace GeZi.SelfTest
         Run("resume_source_key_rule", TestSourceKeyRule);
         Run("account_identity", TestAccountIdentity);
         Run("link_snapshot", TestLinkSnapshot);
+        Run("resume_guard", TestResumeGuard);
         Run("chunk_external_reconnect", TestChunkExternalReconnect);
         Run("adaptive_slow_threshold", TestAdaptiveSlowThreshold);
     Run("overall_slow_gate", TestOverallSlowGate);
@@ -3818,6 +3819,40 @@ namespace GeZi.SelfTest
             cfg2.OverallSlowActive = true;    // 重复设同一个值，不应再通知
             Check("overall.active_notify_once", changed == 1,
                 "OverallSlowActive 只在真正变化时通知，实际通知 " + changed + " 次");
+        }
+
+
+        private static void TestResumeGuard()
+        {
+            // 2026-11-22：换链后进度倒退的回归测试。
+            // 每换一次直链引擎都会重建服务实例、重新探测 ETag，而换链常换到另一个 CDN 节点。
+            // 标识变了不能单独当作「换了文件」的证据 —— 要本地指纹（总长|网盘|fid）说了算。
+            string key = "8666546176|3|VPa";
+
+            Check("resume_guard.same_validator",
+                GeZi.DownloadEngine.Resume.ResumeGuard.ValidatorUsable("E1", "E1", key, key),
+                "标识一致必须放行");
+
+            // ★ 这条就是用户报的 bug：换链后 ETag 变了，但指纹一致 → 必须保留进度
+            Check("resume_guard.validator_changed_same_source",
+                GeZi.DownloadEngine.Resume.ResumeGuard.ValidatorUsable("E1", "E2", key, key),
+                "标识变了但指纹一致 → 应保留续传（换链换节点的正常情况）");
+
+            Check("resume_guard.validator_changed_diff_source",
+                !GeZi.DownloadEngine.Resume.ResumeGuard.ValidatorUsable("E1", "E2", key, "8666546176|3|VPb"),
+                "标识变了且指纹不同 → 必须丢弃");
+
+            Check("resume_guard.no_now_validator_same_source",
+                GeZi.DownloadEngine.Resume.ResumeGuard.ValidatorUsable("E1", "", key, key),
+                "本次探测不到标识但指纹一致 → 保留（CDN 不回 ETag 是常态）");
+
+            Check("resume_guard.no_now_validator_no_source",
+                !GeZi.DownloadEngine.Resume.ResumeGuard.ValidatorUsable("E1", "", "abc", "def"),
+                "本次探测不到标识、指纹也对不上 → 必须丢弃");
+
+            Check("resume_guard.legacy_no_old_validator",
+                GeZi.DownloadEngine.Resume.ResumeGuard.ValidatorUsable("", "E1", "", key),
+                "老记录没有标识 → 放行（向后兼容，后面还有指纹与总长两道）");
         }
 
 

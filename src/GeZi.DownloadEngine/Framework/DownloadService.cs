@@ -1282,35 +1282,39 @@ public class DownloadService : AbstractDownloadService
         //     · 本次探测**有** validator → 必须与记录**完全一致**，否则作废；
         //     · 本次探测**没有** validator，但记录**有** → 无法证明是同一个文件 → 作废；
         //     · 两边都没有 → 只能靠 TotalBytes 判（上面已判过），放行。
-        bool hasNow = !string.IsNullOrEmpty(validatorValue);
-        bool hasOld = !string.IsNullOrEmpty(state.Validator);
-        if (hasNow && hasOld
-            && !string.Equals(state.Validator, validatorValue, StringComparison.Ordinal))
+        // 🚨🚨 2026-11-04 起这两关的职责：资源标识（ETag / Last-Modified）只用来
+        //   **证明相同**，不能单独用来**证明不同**。
+        //
+        //   真实事故（2026-11-04）：判据要求两边都非空才比对，于是本次探测不到标识时
+        //   校验被整个跳过，旧状态被无条件采信 —— 夸克的「示例视频」与 UC 的同名文件
+        //   长度恰好相同就会串进度。
+        //
+        //   🚨 2026-11-22 又一层（用户反馈「换链的时候进度倒退」）：
+        //   FusionDownloader 每换一次直链都会重新 new DownloadService，新实例重新探测标识；
+        //   而换链拿到的往往是另一个 CDN 节点的新签名地址，ETag 跟着变是常态。
+        //   原来「标识变了 → 清空续传」把这种正常情况当成「换了另一个文件」，
+        //   于是每换一次链就把已下进度删光从头来。
+        //
+        //   ⇒ 现在统一走 ResumeGuard.ValidatorUsable：
+        //     · 标识一致 → 放行；
+        //     · 标识不同 / 本次没探测到 → 由**本地源文件指纹**（总长|网盘|fid）裁决，
+        //       指纹一致就保留进度，指纹也说不一致才丢弃。
+        if (!ResumeGuard.ValidatorUsable(state.Validator, validatorValue,
+                state.SourceKey, _sourceKeyValue))
         {
-            _logger?.LogWarning("资源标识已变化（" + state.Validator + " → " + validatorValue
-                + "），丢弃旧续传状态");
+            _logger?.LogWarning(string.Format(
+                "资源标识与本地指纹都对不上（标识 {0} → {1}，指纹 {2} → {3}）→ 这不是同一个文件，丢弃旧续传状态重下",
+                state.Validator, validatorValue, state.SourceKey, _sourceKeyValue));
             await ClearResumeAsync().ConfigureAwait(false);
             return null;
         }
-        if (!hasNow && hasOld)
+        if (!string.IsNullOrEmpty(state.Validator) && !string.IsNullOrEmpty(validatorValue)
+            && !string.Equals(state.Validator, validatorValue, StringComparison.Ordinal))
         {
-            // 本次拿不到资源标识 = 光靠响应头证明不了"还是那个文件"。
-            // 旧版这里是静默放行，结果同名不同文件会串进度。
-            //
-            // 🚨 2026-11-22：但也**不能**一律丢弃 —— CDN 不回 ETag、走 OpenSSL 桥、
-            //   探测超时都会让这里一个标识都拿不到，而本地源文件指纹
-            //   （总长|网盘|Fid，必然有值）本来就足以证明是同一个源文件。
-            //   原来这条把「探测不到」当成「换了文件」，用户白下几 GB 才发现的
-            //   「续传又坏了」，多数就是这里造成的。
-            bool sameSource = SourceKeyRule.Same(state.SourceKey, _sourceKeyValue);
-            if (!sameSource)
-            {
-                _logger?.LogWarning("本次未取到资源标识，本地指纹也无法确认是同一文件，丢弃旧状态重下");
-                await ClearResumeAsync().ConfigureAwait(false);
-                return null;
-            }
-            _logger?.LogInfo("本次未取到资源标识，但本地源文件指纹一致（"
-                + _sourceKeyValue + "），保留续传进度");
+            // 走得到这里说明标识变了、但指纹证明是同一文件 —— 那就不许丢进度，只记一笔。
+            _logger?.LogWarning(string.Format(
+                "资源标识已变化（{0} → {1}，可能是换链换了 CDN 节点），但本地源文件指纹一致，保留续传进度",
+                state.Validator, validatorValue));
         }
 
         // 🚨🚨 2026-11-04 第二道保险：**源文件指纹**（本地算的，必然存在）。
