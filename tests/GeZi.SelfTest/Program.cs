@@ -3893,6 +3893,23 @@ namespace GeZi.SelfTest
                 GeZi.Core.Support.AccountIdentity.Fingerprint("__pus=abc", "X-1") == "aid:X-1",
                 "显式 id 应压过 Cookie 字段");
 
+            // ⑫ 可比性：只有同一类**可靠**身份才允许互相比较。
+            //   老记录里阿里/迅雷是 dev:（设备号），现在算出来是 aid:（账号 id），
+            //   比了就会把所有历史任务标成「可能换过账号」—— 这正是要避免的误报。
+            Func<string, string, bool> cmp = GeZi.Core.Support.AccountIdentity.Comparable;
+            Check("account_identity.cmp_aid", cmp("aid:A", "aid:A") && cmp("aid:A", "aid:B"),
+                "aid 之间必须可比（内容是否相同由调用方再判）");
+            Check("account_identity.cmp_aid_vs_dev", !cmp("aid:A", "dev:X"),
+                "aid 与 dev 不可比（历史记录兼容）");
+            Check("account_identity.cmp_pus", cmp("pus:x", "pus:y"),
+                "夸克 __pus 之间可比");
+            Check("account_identity.cmp_raw", !cmp("raw:abc", "raw:abc"),
+                "raw 整串含轮换 token，不可比");
+            Check("account_identity.cmp_dev", !cmp("dev:A", "dev:A"),
+                "设备号是登录方式级的，不可比");
+            Check("account_identity.cmp_empty", !cmp("", "aid:A") && !cmp(null, null),
+                "空指纹不可比");
+
             // ⑩ 兜底：完全认不出时退回整串（保持旧行为，只是不再优先）
             Check("account_identity.raw_fallback",
                 GeZi.Core.Support.AccountIdentity.Fingerprint("opaque-token-xyz") == "raw:opaque-token-xyz",

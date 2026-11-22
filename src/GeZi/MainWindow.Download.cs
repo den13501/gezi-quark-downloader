@@ -2537,6 +2537,10 @@ namespace GeZi
                 return "";
             if (string.Equals(now, item.AccountKey, StringComparison.Ordinal))
                 return "";
+            // 只有同一类可靠身份才比较（见 Pending 那边同款注释）：
+            // 老任务是 dev: 设备号，现在算出来是 aid: 账号 id，比了只会误报。
+            if (!GeZi.Core.Support.AccountIdentity.Comparable(now, item.AccountKey))
+                return "";
 
             string panName = PanUrlParser.DisplayNameOf(item.PanKind);
             string shortKey = item.AccountKey.Length > 8 ? item.AccountKey.Substring(0, 8) + "…" : item.AccountKey;

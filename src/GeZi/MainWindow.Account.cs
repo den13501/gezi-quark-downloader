@@ -2228,6 +2228,15 @@ namespace GeZi
                 string accountId = provider.AccountId;
                 if (string.IsNullOrEmpty(accountId))
                     accountId = AccountStore.AccountIdOf(credentialForArchive ?? "");
+                // 落盘：续传校验（ComputeAccountTag）要用它判断「现在登录的是不是同一个账号」。
+                // 空值不覆盖已有的 —— 一次失败的取资料不该把身份抹掉。
+                if (!string.IsNullOrEmpty(accountId))
+                {
+                    if (kind == PanKind.Aliyun && _settings.AliyunUserId != accountId)
+                        _settings.AliyunUserId = accountId;
+                    else if (kind == PanKind.Xunlei && _settings.XunleiWebSub != accountId)
+                        _settings.XunleiWebSub = accountId;
+                }
 
                 string acctKey = provider.AccountName;
                 if (string.IsNullOrEmpty(acctKey))

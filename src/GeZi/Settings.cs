@@ -389,6 +389,16 @@ namespace GeZi
         /// <summary>阿里云盘设备私钥（64 hex secp256k1），与 <see cref="AliyunDeviceId"/> 成对。</summary>
         public string AliyunDevicePrivateKey { get; set; } = "";
 
+        /// <summary>
+        /// 阿里云盘的账号 id（<c>/v2/user/get</c> 的 <c>user_id</c>），登录/校验成功时写入。
+        /// <para>
+        /// 用途是**账号身份**：昵称会重名、会被改，设备号换机器就变，
+        /// 只有这个 id 能稳定回答「是不是同一个人」。账号档案与续传校验都用它。
+        /// 不是秘密（公开的账号标识），明文保存。
+        /// </para>
+        /// </summary>
+        public string AliyunUserId { get; set; } = "";
+
         /// <summary>迅雷云盘的极验验证码 token（x-captcha-token），会过期，属于临时值。</summary>
         public string XunleiCaptchaToken { get; set; } = "";
 

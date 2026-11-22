@@ -2333,16 +2333,18 @@ namespace GeZi
             {
                 var kind = (PanKind)panKind;
 
-                // 🚨🚨 2026-11-22：阿里/迅雷**不参与**账号指纹校验，一律返回空串（=不校验）。
-                //   11-14 那次以为「设备号是账号级固定不变」，现场证明不成立：
-                //   同一个迅雷账号，令牌登录写的是 XunleiDeviceId、改成网页登录写的是
-                //   XunleiWebDeviceId —— 设备号是**登录方式级**的，用户每重登一次就换一个，
-                //   于是同一个账号被判成「另一个账号」，续传永远打不开
-                //   （现场日志：10:50 与 11:06 同一条任务反复「用另一个迅雷云盘账号下载的」）。
-                //   这两家也不需要这道校验：直链按 fid 取，换了账号 fid 在新账号里不存在，
-                //   取链自然失败，不会取到别人的同名文件 —— 拿它当门槛只会误伤。
+                // 🚨 2026-11-22：阿里/迅雷改用**真正的账号 id**（阿里 user_id / 迅雷 sub），
+                //   不再用设备号。设备号是登录方式级的（令牌登录与网页登录各一套，
+                //   网页登录还会重发），拿它当身份就是「每重登一次多出一个自己」。
+                //   还没有 id（老配置、或账号登录没拿到 sub）→ 返回空串 = **不校验**，
+                //   不能因为算不出身份就把任务判死（红线 14）。
                 if (kind == PanKind.Xunlei || kind == PanKind.Aliyun)
-                    return "";
+                {
+                    string aid = kind == PanKind.Aliyun
+                        ? (_settings.AliyunUserId ?? "")
+                        : (_settings.XunleiWebSub ?? "");
+                    return string.IsNullOrEmpty(aid) ? "" : "aid:" + aid;
+                }
 
                 // 夸克/UC：__pus 是长期登录态（不轮换），StableCookieFingerprint 能提取稳定指纹。
                 //
@@ -2381,6 +2383,11 @@ namespace GeZi
             // 现在算不出指纹（没凭证/凭证残缺）→ 也不拦，交给后面的取链去报真实原因
             if (string.IsNullOrEmpty(now)) return "";
             if (string.Equals(now, p.AccountTag, StringComparison.Ordinal)) return "";
+            // 🚨 2026-11-22：只有**同一类可靠身份**才比较。
+            //   老记录里阿里/迅雷存的是 dev:（设备号），现在算出来是 aid:（账号 id）——
+            //   格式不同、天然不等，比了就会把所有历史任务标成「可能换过账号」。
+            //   宁愿不说，也不许误判（红线 14）。
+            if (!GeZi.Core.Support.AccountIdentity.Comparable(now, p.AccountTag)) return "";
 
             string panName = PanUrlParser.DisplayNameOf((PanKind)p.PanKindValue);
             return "这条任务是用「另一个 " + panName + " 账号」下载的，当前登录的不是同一个账号。"

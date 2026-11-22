@@ -5,6 +5,28 @@
 
 ---
 
+## 2026-11-22 把「换账号续传」的提示开回来（带兼容判据）
+
+**为什么之前关掉了**：阿里/迅雷的账号指纹原先用设备号，同一账号换登录方式就变，误判成「换了账号」，所以 11-22 中午只能先把它整条关掉（返回空串＝不校验）。
+
+**现在有了可靠的 id**（阿里 `user_id`、迅雷 `sub`），可以开回来 —— 但不能直接开：历史待续传记录里的 `AccountTag` 是 `dev:xxx`，新算出来的是 `aid:xxx`，格式不同、天然不等，直接比会把**所有**老任务标成「可能换过账号」，正是这一整轮在修的误报。
+
+**改了什么**
+- `AccountIdentity.Comparable(a, b)`：前缀相同且属于稳定类（`aid:`/`pus:`/`uid:`/`ctk:`）才允许比较；`dev:`（登录方式级）与 `raw:`（含轮换 token）一律不可比。
+- `ComputeAccountTag`：阿里用 `_settings.AliyunUserId`、迅雷用 `_settings.XunleiWebSub`，算出 `aid:`；拿不到 id 仍返回空串（＝不校验，红线 14）。
+- 两处校验（`CheckAccountMismatch` 续传、`CheckItemAccountMismatch` 换链）在「不相等」之后加一道 `Comparable`：不可比就当没事，只记日志不提示。
+- `Settings.AliyunUserId` 新增；登录成功时落盘账号 id（空值不覆盖已有）。
+- 自检加 6 条 `account_identity.cmp_*`，共 **715** 项。
+
+**验证**：Rebuild 0 错误（仅既有 MSB3836）；`SELFTEST_OK` 715 项；部署 md5 `892bda23` 一致。
+
+**什么没验证**：没有真机走一遍「两个迅雷账号切换后续传」确认提示真的出现、且不误报 —— 这需要两个真实账号。另外 `XunleiWebSub` 只在**网页登录**路径写入，用令牌登录（短信那套）的账号算不出 `aid:`，仍然不校验；要让那条路也有身份，得把 `XunleiLoginResult.UserId` 也存下来。
+
+**下一步**：把 `XunleiLoginResult.UserId` 落盘（账号登录路径也能算身份），然后做一次双账号真机验证。
+
+
+---
+
 ## 2026-11-22 阿里的账号 id 接上：档案不再靠昵称和设备号
 
 **上一轮留下的洞**：迅雷的账号 id（`sub`）能从凭证串里解析了，但阿里的 `user_id` 不在凭证串里（凭证只有 `rt:…` / `at:…`），

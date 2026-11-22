@@ -156,3 +156,6 @@ ETag 探测不到、文件总长当时还没测出来，都是**常态**（CDN �
 新代码要账号身份时：① 先问 provider 的 `AccountId`（接口给的）；② 再让 `AccountIdentity` 从凭证串解析；③ 都没有才落设备号。
 **不许**再自己写 `ExtractDeviceId` 式的解析（历史上三份实现各自为政，改了 A 没改 B 就复发）。
 位置：`GeZi.Core/Api/PanProvider.cs` 的 `AccountId`，`GeZi.Core/Support/AccountIdentity.cs`，`AccountStore.Save(..., accountId)`。
+**比较前必须先判可比性**（`AccountIdentity.Comparable`）：只允许 `aid:`/`pus:`/`uid:`/`ctk:` 之间比较。
+`dev:` 与 `raw:` 一律不可比 —— 前者随登录方式变，后者含轮换 token。
+没有这道判据，新旧指纹格式一换，所有历史任务都会被标成「可能换过账号」（2026-11-22 差点这么干）。

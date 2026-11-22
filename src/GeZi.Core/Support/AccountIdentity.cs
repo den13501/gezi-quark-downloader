@@ -185,6 +185,37 @@ namespace GeZi.Core.Support
             return "raw:" + credential;
         }
 
+        /// <summary>
+        /// 两枚指纹**够不够格互相比较**（不比内容，只看它们是不是同一类可靠身份）。
+        /// <para>
+        /// 🚨 2026-11-22 为什么要这个：账号指纹的来源会随时间变化 ——
+        /// 老记录里阿里/迅雷存的是 <c>dev:xxx</c>（设备号），现在算出来的是
+        /// <c>aid:xxx</c>（账号 id）。两者格式不同、天然不相等，
+        /// 直接比就会把所有历史任务都标成「换过账号」—— 正是这一整轮在修的那种误报。
+        /// </para>
+        /// <para>
+        /// 规则：前缀相同、且属于**稳定类**（<c>aid:</c> / <c>pus:</c> / <c>uid:</c> / <c>ctk:</c>）才可比。
+        /// <c>dev:</c>（登录方式级）与 <c>raw:</c>（含轮换 token）一律不可比 —— 宁可不说，也不许误判。
+        /// </para>
+        /// </summary>
+        public static bool Comparable(string a, string b)
+        {
+            string pa = PrefixOf(a);
+            string pb = PrefixOf(b);
+            if (string.IsNullOrEmpty(pa) || !string.Equals(pa, pb, StringComparison.Ordinal))
+                return false;
+            return pa == "aid:" || pa == "pus:" || pa == "uid:" || pa == "ctk:";
+        }
+
+        /// <summary>指纹的前缀（含冒号）；没有前缀返回空串。</summary>
+        private static string PrefixOf(string tag)
+        {
+            if (string.IsNullOrEmpty(tag)) return "";
+            int colon = tag.IndexOf(':');
+            if (colon <= 0) return "";
+            return tag.Substring(0, colon + 1);
+        }
+
         /// <summary>在 JSON 文本里取一个字符串字段（不引入序列化依赖）。</summary>
         private static string JsonField(string json, string field)
         {
