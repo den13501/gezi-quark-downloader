@@ -1548,6 +1548,8 @@ public class DownloadService : AbstractDownloadService
         var clock = System.Diagnostics.Stopwatch.StartNew();
         int lastPercent = -1;
         long lastLogMs = -1;
+        long lastMerged = -1;
+        long lastChangeMs = 0;
 
         while (true)
         {
@@ -1572,6 +1574,21 @@ public class DownloadService : AbstractDownloadService
                 lastPercent = percent;
                 RaisePhaseProgress("正在合并分片：" + percent + "%（"
                     + FmtSize(merged) + " / " + FmtSize(total) + "）");
+            }
+
+            if (merged != lastMerged)
+            {
+                lastMerged = merged;
+                lastChangeMs = clock.ElapsedMilliseconds;
+            }
+            else if (clock.ElapsedMilliseconds - lastChangeMs >= 60000)
+            {
+                // 一分钟没有任何推进：把「谁没到」打出来，别让用户对着 100% 干等。
+                _logger?.LogWarning("合并已 60 秒无进展：已合并 "
+                    + FmtSize(merged) + " / " + FmtSize(total)
+                    + "，未合并 " + FmtSize(storage.UnmergedBytes)
+                    + "（通常是某个分片还没下完；真卡死会在 30 分钟上限处放行去校验）。");
+                lastChangeMs = clock.ElapsedMilliseconds;
             }
 
             if (clock.ElapsedMilliseconds - lastLogMs >= 10000)

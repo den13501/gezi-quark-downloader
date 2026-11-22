@@ -1032,3 +1032,28 @@ FlushWrite → WriteCore` 抛 IOException —— **终结器里抛异常无法�
 部署 md5 `58ff90fa` 一致。共写路径本轮零改动。
 
 **什么没验证**：真机没跑过；合并耗时、暂停/取消发生在合并阶段的表现、机械盘合并速度都只有推算。
+
+---
+
+## 2026-11-22 全量自检：共写回归核验、顺序写边界、结尾 99%
+
+**用户要求**：「检查所有功能是否完好，尤其共写没被修坏」「顺序写」「结尾是否会卡 99%，两个模式都要看」。
+
+**共写回归（逐条核验改动面）**
+- `RequestReconnectUnfinished`：`forced` 只在 `StorageMode.Sequential` 时为 true，共写仍走 `RequestExternalReconnect`。
+- `ChunkDownloader`：多一次 `TakeForcedReconnect()`（读并清除，共写永远为 false），条件退化成原逻辑。
+- `SlowReconnectDelayMs = 0`：退回 e9ff843 之前的零退避（实测 512 路每 10 秒一轮换连接 + 1.5 秒空等 = 15% 并发浪费）。
+- 即时限速抑制已整段删除；`ChunkSplitter.Split` 新参数共写不传；`AdaptiveChunkPlanner` 的片长约束只在 `zoomHead && !SequentialFragmentMerge`。
+- 自检里共写相关 15 条（`split.shared_unchanged`、`eff.shared_uses_counter`、`mode.shared_*`、`shared.hdd_*`、`seqmoov.shared_keeps_moov` 等）全绿。
+
+**顺序写装配矩阵**：共写/内存流/顺序写(新)/顺序写(回退)/总长未知(回退) 五种路径各自成立；
+小文件（300 KB，一个临时片）与真实形态（122,985,358 字节 / 片长 130,975 / 939 片乱序）都有测试。
+
+**结尾 99%**
+- 共写：进度 = 已接收/总长；收尾期 `MaxSpeedReconnects` 3→8、允许单样本抢占；完成帧钉 100%。
+- 顺序写：网络下完即 100%，随后阶段依次「正在合并分片：x%」→「正在写入磁盘…」→「正在校验文件完整性…」→ 完成钉 100%，不会停在 99%。
+- 新增：合并 60 秒无进展打一条告警（带未合并字节数），30 分钟上限放行去校验。
+
+**验证**：Rebuild 0 错误；`SELFTEST_OK` **790** 条；部署 md5 `0ee59e1b` 一致。
+
+**什么没验证**：共写与顺序写都**没有真机端到端跑过**（自检是存储层与纯函数级）；合并耗时、暂停/取消落在合并阶段的表现、机械盘合并速度都只有推算。

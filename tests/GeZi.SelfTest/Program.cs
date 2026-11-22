@@ -153,6 +153,7 @@ namespace GeZi.SelfTest
     Run("chunk_forced_reconnect", TestChunkForcedReconnect);
     Run("fragment_merge", TestFragmentMergeStorage);
     Run("fragment_real", TestFragmentMergeRealShape);
+    Run("fragment_small", TestFragmentMergeSmallFile);
     Run("connection_climber", TestConnectionClimber);
     Run("disk_conn_budget", TestDiskConnBudget);
     Run("range_downgrade_gate", TestRangeDowngradeGate);
@@ -3457,6 +3458,59 @@ namespace GeZi.SelfTest
             Check("watch.endgame_dead_still_reconnect",
                 SlowWatchdog.ShouldReconnect(0, 40 * 1024, SlowWatchdog.EndgameReconnectCostMs),
                 "收尾期读到 0 字节（彻底挂死）仍必须换，不受门槛抬高影响");
+        }
+
+        /// <summary>
+        /// 2026-11-22：小文件边界 —— 文件比一个临时片还小（300 KB，片长下限 1 MB）。
+        /// 这种情况下整个文件就是一个临时片，合并要一次成功，不能因为「片长大于文件」卡住。
+        /// </summary>
+        private static void TestFragmentMergeSmallFile()
+        {
+            const int total = 300 * 1024;
+            string dir = Path.Combine(_tmp, "fragment_small");
+            try { Directory.CreateDirectory(dir); } catch { }
+            string path = Path.Combine(dir, "small.bin");
+            try { if (File.Exists(path)) File.Delete(path); } catch { }
+
+            var expected = new byte[total];
+            for (int i = 0; i < total; i++) expected[i] = (byte)(i % 251);
+
+            var storage = new GeZi.DownloadEngine.Storage.FragmentMergeStorage(path, total);
+            // 故意分成两半、后一半先写，验证片内乱序也能拼对。
+            // ⚠️ WriteAsync 没有「数组内偏移」参数，必须自己切出对应的那段。
+            var second = new byte[total - total / 2];
+            Buffer.BlockCopy(expected, total / 2, second, 0, second.Length);
+            storage.WriteAsync(total / 2, second, second.Length).GetAwaiter().GetResult();
+            var first = new byte[total / 2];
+            Buffer.BlockCopy(expected, 0, first, 0, first.Length);
+            storage.WriteAsync(0, first, first.Length).GetAwaiter().GetResult();
+
+            long waited = 0;
+            while (storage.Length < total && waited < 3000)
+            {
+                Thread.Sleep(20);
+                waited += 20;
+            }
+            Check("fragment_small.merged", storage.Length == total,
+                "小文件（" + total + " 字节）必须合并完成，实际 " + storage.Length);
+
+            bool ok = false;
+            try
+            {
+                using (var rs = storage.OpenRead())
+                using (var ms = new MemoryStream())
+                {
+                    rs.CopyTo(ms);
+                    byte[] got = ms.ToArray();
+                    ok = got.Length == total;
+                    if (ok)
+                        for (int i = 0; i < total; i++)
+                            if (got[i] != expected[i]) { ok = false; break; }
+                }
+            }
+            catch { }
+            Check("fragment_small.content", ok, "小文件合并后内容必须逐字节一致");
+            storage.Dispose();
         }
 
         /// <summary>
