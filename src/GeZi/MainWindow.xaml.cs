@@ -1652,12 +1652,18 @@ namespace GeZi
                 // 现在前缀去掉：能不能续传看**复选框是否可用**（不可续传的复选框置灰），
                 // 以及后面那句说明；勾选与否完全由用户点复选框决定。
                 string size = (t != null && t.Size > 0) ? "   " + Util.FormatSize(t.Size) : "";
+                // 上次为什么没下完：落盘在 PendingTask.ResumeHint（见 SyncPending）。
+                // 行内只放一句短的（会被省略号截断），完整原因在 ToolTip 里。
+                string lastFail = t?.ResumeHint;
                 string why = CanResume ? "" : "   （信息不全，需重新下载）";
                 Display = (t?.Name ?? "(未知)") + size + why;
 
                 // 2026-11-01 重做续传界面：行模板改成三段式，需要拆开的字段。
                 FileName = t?.Name ?? "(未知)";
-                SubText = (t != null && t.Size > 0) ? Util.FormatSize(t.Size) : "大小未知";
+                string sizeText = (t != null && t.Size > 0) ? Util.FormatSize(t.Size) : "大小未知";
+                SubText = string.IsNullOrEmpty(lastFail)
+                    ? sizeText
+                    : sizeText + "   · 上次失败：" + lastFail;
 
                 // 🚨 2026-11-02：徽章只在**真正缺凭证**时才出现。
                 //   原来一律写「需重新解析」，但 Size=0（刚下载没写盘就重启）与「解析」
@@ -1679,7 +1685,9 @@ namespace GeZi
                 // 悬停看完整原因 + 下一步动作（行内放不下长文案）
                 TipText = chk != null && !chk.Can
                     ? ((chk.Reason ?? "") + (string.IsNullOrEmpty(chk.NextAction) ? "" : "\n\n" + chk.NextAction))
-                    : null;
+                    : (string.IsNullOrEmpty(lastFail)
+                        ? null
+                        : "上次失败：" + lastFail + "\n\n进度都在，勾选后点「继续下载」会从断点接着下。");
                 Display = FileName + size + (CanResumeValue ? "" : "   （" + (chk?.Badge ?? "不可续传") + "）");
 
                 // 2026-11-05：按「任务创建日期」分组。旧记录 CreatedAtTicks=0 → 归到「更早」，

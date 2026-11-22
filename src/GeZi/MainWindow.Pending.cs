@@ -242,6 +242,12 @@ namespace GeZi
                             StreamPlay = true,      // 共写模式已删除，恒可边下边播
                             StreamPlayMode = true,
                             Status = t.StatusText,
+                            // 🚨 2026-11-22：失败原因也要落盘。
+                            //   原来只写「失败」两个字，用户重开软件只能看到「这条不能续传」，
+                            //   完全不知道上次是怎么断的 —— 而 ResumeHint 这个字段早就为这件事
+                            //   设计好了（见 PendingTask.ResumeHint 的注释），却一直没人写。
+                            //   t.Error 是 ErrorText.DescribeDownloadError 翻好的人话，直接用。
+                            ResumeHint = t.State == JobState.Failed ? (t.Error ?? "") : "",
                             // ---- 续传所需（重启后重取链）----
                             PwdId = pi?.PwdId,
                             Stoken = pi?.Stoken,
@@ -546,7 +552,10 @@ namespace GeZi
                 return;
 
             foreach (var p in all)
-                LogDetail("  - " + p.Name + "  [" + (p.Status ?? "") + "]");
+            {
+                LogDetail("  - " + p.Name + "  [" + (p.Status ?? "") + "]"
+                    + (string.IsNullOrEmpty(p.ResumeHint) ? "" : "  " + p.ResumeHint));
+            }
 
             var resumable = all.Where(p => p != null && p.CanResume).ToList();
             var notResumable = all.Where(p => p == null || !p.CanResume).ToList();

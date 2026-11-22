@@ -135,3 +135,10 @@ ETag 探测不到、文件总长当时还没测出来，都是**常态**（CDN �
 不是「换了文件」的证据。判「换了文件」只允许两种情况：总长两边都已知且不等，或 `总长|网盘|fid` 里的网盘/Fid 明确不同。
 指纹比较一律走 `SourceKeyRule.Same`，不许再手写 `string.Equals` 整串比 —— `?|3|fid` 与 `8666546176|3|fid` 是同一个文件。
 位置：`GeZi.DownloadEngine/Resume/SourceKeyRule.cs`、`DownloadService.LoadResumeAsync`。
+
+**34. 失败原因必须落盘，不许只留在日志里。**
+用户不会翻日志。任务失败时 `SyncPending` 必须把 `t.Error`（已翻成人话）写进 `PendingTask.ResumeHint`，
+「未完成」窗口的行副文本与悬停提示都要显示它 + 下一步动作。
+原来只有「失败」两个字，用户重开软件完全不知道上次为什么断 —— `ResumeHint` 字段注释早就写明了这件事，却一直没人写它。
+写字段时记得**问一句：这个字段真的有人写、有人读吗**？设计齐全但没接上的字段比没有更糟（看着像已实现）。
+位置：`MainWindow.Pending.cs` 的 `SyncPending` / `ShowPendingOnStartup`，`MainWindow.xaml.cs` 的 `PendingRow`。
