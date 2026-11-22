@@ -1637,6 +1637,25 @@ public class DownloadService : AbstractDownloadService
             }
 
             long done = package.ReceivedBytesSize;
+
+            // 🚨 2026-11-22：顺序写时「已收」和「已落盘」会差很多 —— 窗口满时 worker 阻塞在
+            //   WriteAsync 里，而 `Chunk.Position += readSize` 是在写完**之后**才执行的，
+            //   于是网络侧字节数冻住，磁盘其实还在往前写。只看 ReceivedBytesSize 会把
+            //   正常背压误判成「这条链取不动了」，六分钟后白白换一次链。
+            //   共写模式文件是预分配的，Length 恒等于总长，那种情况不采信。
+            try
+            {
+                long flushed = package.Storage != null ? package.Storage.Length : 0;
+                if (flushed > done && flushed < package.TotalFileSize)
+                {
+                    done = flushed;
+                }
+            }
+            catch
+            {
+                // 存储读长度失败不影响判据：退回只用网络侧字节数
+            }
+
             if (_stallLastBytes < 0 || done > _stallLastBytes)
             {
                 _stallLastBytes = done;

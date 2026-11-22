@@ -334,6 +334,10 @@ namespace GeZi.DownloadEngine
             // 连续「换链后仍然爬不到 9 MB/s」的次数：换链救不回来时逐步拉长判定间隔，
             // 免得在一份给不动的配额上无限重建连接（那会把进度彻底卡死）。
             int healFutileStreak = 0;
+            // 🚨 2026-11-22：确认进入限速期之后不要永久停手，也不要几秒一换 ——
+            //   用户定的节奏是「5 分钟后再试一次，没提速就再等 5 分钟」。
+            //   冷却期内掉速只记录；到点允许真换一次（这一次不再看主机是否相同）。
+            DateTime nextHealAllowedUtc = DateTime.MinValue;
 
             // 上一轮尝试留下的下载包，必须在下一轮开始前显式释放。
             // 🚨 2026-11-22 实测崩溃的根因之一：Service.Dispose() 只清服务状态、
@@ -524,9 +528,10 @@ namespace GeZi.DownloadEngine
                             if (healFailStreak >= 3 || healFutileStreak >= 3) neededStreak = 15;
                             else if (healFutileStreak >= 1) neededStreak = 8;
 
+                            bool healCooledDown = DateTime.UtcNow >= nextHealAllowedUtc;
                             if (lowStreak >= neededStreak
                                 && worthHealing
-                                && healFutileStreak < MaxFutileHeals
+                                && healCooledDown
                                 && Interlocked.CompareExchange(ref selfHealNeeded, 1, 0) == 0)
                             {
                                 if (healAction == GeZi.Core.Support.SlowHealAction.None)
@@ -577,21 +582,12 @@ namespace GeZi.DownloadEngine
                                         string healed = picked.Url;
                                         bool fromPool = picked.FromPool;
 
-                                        // 🚨 2026-11-22：换链前先看主机。同一主机再签一张新链，
-                                        //   服务端看到的还是同一个 IP、同一份配额 —— 实测 12 次换链
-                                        //   全部落在 dl-pc-zb.drive.quark.cn，速度一次都没回去。
-                                        //   第一次仍允许尝试（万一是链接级配额），之后一律跳过。
+                                        // 同一主机的信息只记录、不拦：冷却制已经把换链压到 5 分钟一次，
+                                        // 再叠一层「同主机跳过」会让冷却到点的那次尝试也被吞掉，
+                                        // 结果是永远不真换。
                                         string newHost = HostOf(healed);
                                         bool sameHost = !string.IsNullOrEmpty(newHost)
                                             && string.Equals(newHost, HostOf(currentUrl), StringComparison.OrdinalIgnoreCase);
-                                        if (sameHost && healFutileStreak >= 1)
-                                        {
-                                            healFutileStreak++;
-                                            Interlocked.Exchange(ref selfHealNeeded, 0);
-                                            log?.Invoke("[诊断] 降速自愈跳过：新链与当前链同一主机（" + newHost
-                                                + "），服务端限的是 IP 总配额，换链绕不过去，继续按当前速度跑。");
-                                            return;
-                                        }
 
                                         if (!string.IsNullOrEmpty(healed) && healService.HotSwitchLink(healed))
                                         {
@@ -635,14 +631,23 @@ namespace GeZi.DownloadEngine
                                             peakSmoothBps = 0;
                                             lowStreak = 0;
                                             lastEvalTicks = 0;
-                                            if (linkAvgBps >= AbsoluteFloorBps) healFutileStreak = 0;
-                                            else healFutileStreak++;
-                                            if (healFutileStreak >= MaxFutileHeals)
+                                            if (linkAvgBps >= AbsoluteFloorBps)
                                             {
-                                                log?.Invoke("[诊断] 换链连续无效（上一条均速 "
+                                                // 换链有效：回到正常节奏，但至少隔 60 秒再考虑下一次 ——
+                                                // 否则计数清零后会被 6 秒掉速立刻再次触发（三分钟 12 次就是这么来的）。
+                                                healFutileStreak = 0;
+                                                nextHealAllowedUtc = DateTime.UtcNow.AddSeconds(MinHealIntervalSeconds);
+                                            }
+                                            else
+                                            {
+                                                healFutileStreak++;
+                                                // 确认处于限速期：5 分钟后再试一次，没提速就再等 5 分钟。
+                                                nextHealAllowedUtc = DateTime.UtcNow.AddSeconds(LimitCooldownSeconds);
+                                                log?.Invoke("[诊断] 确认限速期：上一条均速 "
                                                     + (linkAvgBps / 1048576.0).ToString("0.0")
-                                                    + " MB/s），停止自愈：服务端给的就是这个配额，"
-                                                    + "再换只会反复断流。按当前速度继续下载。");
+                                                    + " MB/s 没回到 " + (AbsoluteFloorBps / 1048576.0).ToString("0.0")
+                                                    + " MB/s，" + (LimitCooldownSeconds / 60) + " 分钟后再试一次换链"
+                                                    + (sameHost ? "（新链与当前链同一主机）" : "") + "。");
                                             }
                                             healFailStreak = 0;
                                             Interlocked.Exchange(ref selfHealNeeded, 0);
@@ -653,6 +658,11 @@ namespace GeZi.DownloadEngine
                                                 fromPool ? "已切池内下一条直链" : "已换新直链",
                                                 reconnect, healAttempt, linkAvgBps / 1048576.0,
                                                 PoolLeft()));
+                                            if (sameHost)
+                                            {
+                                                log?.Invoke("[诊断] 新链与当前链同一主机（" + newHost
+                                                    + "），服务端按 IP 限的总量换签名绕不过去。");
+                                            }
                                         }
                                         else
                                         {
@@ -1572,15 +1582,17 @@ namespace GeZi.DownloadEngine
         private const int MaxLinkRefreshes = 5;
 
         /// <summary>
-        /// 降速自愈连续这么多次都没把速度拉回掉速线，就停止换链。
+        /// 确认进入限速期后，隔多久允许再试一次换链（秒）。
         /// </summary>
         /// <remarks>
-        /// 🚨 2026-11-22：换链是有代价的 —— 每次都要「未完成分片同时断流、用新链重连」，
-        /// 实测一轮 3 分钟换来 12 次，速度从没回升（7.0 → 6.3 → 4.3 → 3.7 → 3.6 → 4.2 → 4.6）。
-        /// 服务端按 IP 限的总量绕不过去，继续换只是把已经慢的吞吐再砍一刀。
-        /// 到点就停，按服务端愿意给的速度跑完。
+        /// 🚨 2026-11-22 用户定的节奏：5 分钟后再试一次，没提速就再等 5 分钟。
+        /// 换链每次都要「未完成分片同时断流、用新链重连」，实测一轮 3 分钟换来 12 次、
+        /// 速度从没回升 —— 5 分钟一次既保留「配额回来了能抓住」的机会，又不再自伤。
         /// </remarks>
-        private const int MaxFutileHeals = 2;
+        private const int LimitCooldownSeconds = 300;
+
+        /// <summary>换链有效之后，距离下一次允许换链的最小间隔（秒）。</summary>
+        private const int MinHealIntervalSeconds = 60;
 
         /// <summary>
         /// 重新取链次数的硬上限（防死循环）。

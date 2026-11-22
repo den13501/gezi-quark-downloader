@@ -492,7 +492,12 @@ internal class ChunkDownloader
                 //   取出来再判，额度不足时也不残留脏标志。
                 if (Chunk.TakeExternalReconnectRequest())
                 {
-                    if (Chunk.SpeedReconnectCount < _configuration.MaxSpeedReconnects)
+                    // 🚨 2026-11-22：这条路径原来只查「每片重连次数」，没查整体限速与全局限速闸门 ——
+                    //   实测限速期一轮漏出 605 次「掉队连接」重连，全打在同一个 IP 上。
+                    //   慢检测分支（下面那段）早就有这两道闸，这里口径必须一致。
+                    if (Chunk.SpeedReconnectCount < _configuration.MaxSpeedReconnects
+                        && !_configuration.SuppressSlowReconnect
+                        && SpeedReconnectGovernor.TryAcquire())
                     {
                         Chunk.SpeedReconnectCount++;
                         _logger?.LogWarning(
@@ -610,10 +615,24 @@ internal class ChunkDownloader
                             //   服务端按 IP 限速时，换一条连接只是再握一次手，换完还是慢；
                             //   每换一次都丢掉 200~600ms 的握手时间，反而让总速更低。
                             //   只拦「慢但还活着」，错误重连（超时/断连）不受影响。
+                            // 🚨 2026-11-22：头片（覆盖当前已刷盘位置的那一片）是顺序写流水线的咽喉。
+                            //   它卡在一条坏连接上时，后面所有数据都堆在内存窗口里、窗口一满全员背压，
+                            //   表现就是「下到一半卡住、磁盘不动」。所以整体限速时别的片不换，
+                            //   头片仍然值得换一次（上限仍是 MaxSpeedReconnects）。
+                            bool isHeadChunk = false;
+                            try
+                            {
+                                long flushed = _storage != null ? _storage.Length : 0;
+                                isHeadChunk = flushed >= Chunk.Start && flushed < Chunk.End;
+                            }
+                            catch
+                            {
+                                isHeadChunk = false;
+                            }
+
                             if (bps < lowestSpeed && worthReconnect &&
-                                !_configuration.SuppressSlowReconnect &&
                                 Chunk.SpeedReconnectCount < _configuration.MaxSpeedReconnects &&
-                                SpeedReconnectGovernor.TryAcquire())
+                                (isHeadChunk || (!_configuration.SuppressSlowReconnect && SpeedReconnectGovernor.TryAcquire())))
                             {
                                 Chunk.SpeedReconnectCount++;
                                 _logger?.LogWarning(

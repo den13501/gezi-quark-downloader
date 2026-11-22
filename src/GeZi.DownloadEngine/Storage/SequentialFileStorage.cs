@@ -54,6 +54,15 @@ public sealed class SequentialFileStorage : IChunkStorage
     private bool _disposed;
     private Exception _fault;
 
+    /// <summary>单次刷盘最多取走多少字节（把大量 64KB 小写合并成少量大块写）。</summary>
+    private const int FlushBatchBytes = 4 * 1024 * 1024;
+
+    /// <summary>同一时刻只允许一条线程刷盘，保证磁盘上的写入严格有序。</summary>
+    private bool _flushBusy;
+
+    /// <summary>窗口腾出空间时唤醒被阻塞的写入方（替代 10ms 轮询）。</summary>
+    private readonly SemaphoreSlim _spaceSignal = new SemaphoreSlim(0, int.MaxValue);
+
     /// <summary>创建顺序落盘。
     /// <paramref name="filename"/> 为空时退化为内存流（仅测试用）。
     /// <paramref name="preserveFromOffset"/> 仅在续传时使用：指定「已可信的连续前缀」长度
@@ -191,8 +200,11 @@ public sealed class SequentialFileStorage : IChunkStorage
                         copy = trimmed;
                     }
 
-                    // 窗口放得下才收（背压）
-                    if (_pendingBytes + length <= _maxWindowBytes || _pendingBytes == 0)
+                    // 窗口放得下才收（背压）。
+                    // 🚨 2026-11-22：`position == _flushed` 必须无条件收 —— 它正是能立刻刷出去的
+                    //   那一块；窗口满时把它挡在外面，刷盘就没有东西可推，谁也进不来（死锁）。
+                    if (_pendingBytes + length <= _maxWindowBytes || _pendingBytes == 0
+                        || position == _flushed)
                     {
                         byte[] existing;
                         if (_pending.TryGetValue(position, out existing))
@@ -214,8 +226,10 @@ public sealed class SequentialFileStorage : IChunkStorage
             //    但「窗口满」的真实原因往往是头部某条连接慢（分片还没到），
             //    而 bezzad 的分片超时重试最终会把它补上。抛异常等于把正常等待变成任务失败。
             //    正确做法是一直等（数据留在网络侧，由 TCP 反压），直到有空间或被取消。
-            await Task.Delay(10).ConfigureAwait(false);
-            waited += 10;
+            // 🚨 2026-11-22：原来是 `await Task.Delay(10)`，512 路背压时就是每秒五万次唤醒。
+            //   改成由刷盘端 Release 的等待；200ms 只是兜底超时（真没进展时也要回来重查一次）。
+            await _spaceSignal.WaitAsync(200).ConfigureAwait(false);
+            waited += 200;
             if (waited > 0 && waited % 10000 == 0)
             {
                 // 2026-11-05：把「最早缺口位置」也打出来 —— 这是区分
@@ -261,38 +275,118 @@ public sealed class SequentialFileStorage : IChunkStorage
     /// </summary>
     private void TryFlushDrain()
     {
+        if (_file == null) return;
+
+        // 🚨 2026-11-22：原来「取块 + 写盘」整段都在 _gate 里 —— 一次 64KB 物理写期间，
+        //   所有 worker 的 WriteAsync 都在同一把锁上排队，固态盘的并发队列完全用不上。
+        //   现在锁内只做内存操作（按顺序摘出一批连续的块），写盘在锁外完成，
+        //   写成功之后才进锁推进 _flushed（红线：进度不能冒充磁盘事实）。
+        //   同一时刻只允许一条线程刷盘，否则两块数据会抢同一个文件位置。
         lock (_gate)
         {
-            if (_file == null) return;
+            if (_flushBusy) return;
+            _flushBusy = true;
+        }
 
-            try
+        try
+        {
+            while (true)
             {
-                while (true)
+                long start;
+                long bytesOut = 0;
+                List<byte[]> blocks = null;
+
+                lock (_gate)
                 {
-                    byte[] block;
-                    if (!_pending.TryGetValue(_flushed, out block)) break;
+                    if (_fault != null || _disposed)
+                    {
+                        return;
+                    }
 
-                    _pending.Remove(_flushed);
-                    _pendingBytes -= block.Length;
+                    start = _flushed;
+                    long cursor = _flushed;
+                    long budget = FlushBatchBytes;
 
-                    // 🚨 必须显式定位到 _flushed 再写。
-                    //    FileStream 的 Position 不保证等于 _flushed：续传路径用
-                    //    FileMode.OpenOrCreate 打开已存在的文件，Position 初始是 0，
-                    //    而 _flushed 可能是十几 MB。不定位就会把新数据写到文件开头，
-                    //    表现是「报下载完成、文件长度一动不动」（旧 bug 的直接成因）。
-                    //    WriteBypass 写完也会把位置复位到这里，两者约定一致。
-                    _file.Seek(_flushed, SeekOrigin.Begin);
-                    _file.Write(block, 0, block.Length);
-                    _flushed += block.Length;
-                    // 同步写完即归还（_file.Write 返回时数据已经在 OS 缓冲里）。
-                    ByteArrayPool.Return(block);
+                    while (budget > 0)
+                    {
+                        byte[] block;
+                        if (!_pending.TryGetValue(cursor, out block)) break;
+
+                        _pending.Remove(cursor);
+                        _pendingBytes -= block.Length;
+                        if (blocks == null) blocks = new List<byte[]>(8);
+                        blocks.Add(block);
+                        cursor += block.Length;
+                        bytesOut += block.Length;
+                        budget -= block.Length;
+                    }
                 }
+
+                if (blocks == null)
+                {
+                    return;
+                }
+
+                try
+                {
+                    _file.Seek(start, SeekOrigin.Begin);
+                    for (int i = 0; i < blocks.Count; i++)
+                    {
+                        _file.Write(blocks[i], 0, blocks[i].Length);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    lock (_gate) { _fault = ex; }
+                    throw new IOException("顺序落盘写盘失败：" + ex.Message, ex);
+                }
+
+                lock (_gate)
+                {
+                    _flushed = start + bytesOut;
+
+                    // 写盘期间可能又收到同位置的数据（那时 _flushed 还没推进）：
+                    // 这些块现在整块落在已刷盘区域里，清掉并归还，别让它们白占窗口。
+                    if (_pending.Count > 0)
+                    {
+                        List<long> stale = null;
+                        foreach (var kv in _pending)
+                        {
+                            if (kv.Key >= _flushed) break;
+                            if (kv.Key + kv.Value.Length > _flushed) continue;
+                            if (stale == null) stale = new List<long>();
+                            stale.Add(kv.Key);
+                        }
+
+                        if (stale != null)
+                        {
+                            for (int i = 0; i < stale.Count; i++)
+                            {
+                                byte[] dup;
+                                if (_pending.TryGetValue(stale[i], out dup))
+                                {
+                                    _pending.Remove(stale[i]);
+                                    _pendingBytes -= dup.Length;
+                                    ByteArrayPool.Return(dup);
+                                }
+                            }
+                        }
+                    }
+
+                    for (int i = 0; i < blocks.Count; i++)
+                    {
+                        ByteArrayPool.Return(blocks[i]);
+                    }
+                }
+
+                // 腾出了空间：唤醒一个在窗口上等着的写入方。
+                try { _spaceSignal.Release(); } catch (SemaphoreFullException) { }
             }
-            catch (Exception ex)
-            {
-                _fault = ex;
-                throw new IOException("顺序落盘写盘失败：" + ex.Message, ex);
-            }
+        }
+        finally
+        {
+            lock (_gate) { _flushBusy = false; }
+            try { _spaceSignal.Release(); } catch (SemaphoreFullException) { }
         }
     }
 
