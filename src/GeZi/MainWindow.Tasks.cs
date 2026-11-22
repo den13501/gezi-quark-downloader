@@ -271,17 +271,33 @@ namespace GeZi
                 }
                 if (string.IsNullOrEmpty(dir)) return true;
 
+                // 🚨 2026-11-22：顺序写（分片独立落盘 + 流式合并）峰值要 **2 倍** 空间 ——
+                //   同一时刻磁盘上同时躺着「已合并的目标文件」和「还没合并的临时分片」，
+                //   合并完一片删一片，下完全部释放。共写是预分配，1 倍就够。
+                //   不按 2 倍提示，用户会遇到「空间看着够、合并时写失败」。
+                int mode = _settings != null ? _settings.EffectiveStorageMode : 1;
+                if (mode == 2 || mode < 0)
+                    mode = (int)GeZi.DownloadEngine.Storage.DiskMedia.AutoModeForPath(dir);
+                bool sequential = mode == 0;
+                long required = DownloadSizing.RequiredDiskBytes(needed, sequential);
+
                 long free = FreeSpaceOn(dir);
                 if (free <= 0) return true;     // 查不到（UNC / 未就绪）→ 不拦
-                if (free >= needed) return true;
+                if (free >= required) return true;
 
                 string drive = System.IO.Path.GetPathRoot(dir) ?? dir;
+                string needLine = sequential
+                    ? "这批文件 " + Util.FormatSize(needed) + "，当前的「顺序写」落盘峰值需要 2 倍空间："
+                      + Util.FormatSize(required) + Environment.NewLine
+                      + "（下载时临时分片和目标文件同时存在，每合并完一片就删一片，下完只占 "
+                      + Util.FormatSize(needed) + "）"
+                    : "这批文件需要：" + Util.FormatSize(needed);
                 string text =
                     "目标磁盘空间不足，按现在的空间很可能下到一半就失败。" + Environment.NewLine
                     + Environment.NewLine
-                    + "这批文件需要：" + Util.FormatSize(needed) + Environment.NewLine
+                    + needLine + Environment.NewLine
                     + "磁盘 " + drive + " 剩余：" + Util.FormatSize(free) + Environment.NewLine
-                    + "还差：" + Util.FormatSize(needed - free) + Environment.NewLine
+                    + "还差：" + Util.FormatSize(required - free) + Environment.NewLine
                     + Environment.NewLine
                     + "建议先清理磁盘，或把下载目录换到空间更大的盘。" + Environment.NewLine
                     + "仍然开始下载吗？";
@@ -294,7 +310,7 @@ namespace GeZi
 
                 if (r == System.Windows.MessageBoxResult.Yes)
                 {
-                    Log("磁盘空间不足（需要 " + Util.FormatSize(needed)
+                    Log("磁盘空间不足（需要 " + Util.FormatSize(required)
                         + "，剩余 " + Util.FormatSize(free) + "），用户选择仍然下载。");
                     return true;
                 }

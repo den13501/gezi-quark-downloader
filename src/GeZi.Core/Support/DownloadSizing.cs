@@ -103,6 +103,23 @@ namespace GeZi.Core.Support
         /// 不卡、不 OOM，且进度与磁盘真实写入一致。
         /// </para>
         /// </summary>
+        /// <summary>
+        /// 这个任务在磁盘上要预留多少字节。
+        /// </summary>
+        /// <remarks>
+        /// 2026-11-22：顺序写换成分片落盘后，同一时刻磁盘上同时存在
+        /// 「已合并的目标文件」和「还没合并的临时分片」，峰值是文件大小的 2 倍
+        /// （合并完一片就删一片，稳态回落到 1 倍）。共写是预分配，1 倍就够。
+        /// 磁盘提示按这个数算，否则用户看到「空间够」却在合并时写失败。
+        /// </remarks>
+        public static long RequiredDiskBytes(long fileBytes, bool sequential)
+        {
+            if (fileBytes <= 0) return 0;
+            if (!sequential) return fileBytes;
+            // 极端大文件也不至于溢出：long 上限 9.22e18，两倍到不了。
+            return fileBytes * 2;
+        }
+
         /// <param name="isHdd">目标文件所在盘是否为机械盘。</param>
         public static long MemoryBufferBytes(bool isHdd)
         {

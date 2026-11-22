@@ -2387,6 +2387,15 @@ namespace GeZi.SelfTest
             Check("sizing.no_speed_returns_zero",
                 GeZi.Core.Support.DownloadSizing.AdaptiveSliceBytes(0, min) == 0,
                 "速度为 0 时必须返回 0");
+
+            // 2026-11-22：磁盘预留按落盘方式算 —— 顺序写（分片落盘）峰值 2 倍，共写 1 倍。
+            Check("sizing.disk_need_by_mode",
+                GeZi.Core.Support.DownloadSizing.RequiredDiskBytes(3L * 1024 * 1024 * 1024, true)
+                    == 6L * 1024 * 1024 * 1024
+                    && GeZi.Core.Support.DownloadSizing.RequiredDiskBytes(3L * 1024 * 1024 * 1024, false)
+                    == 3L * 1024 * 1024 * 1024
+                    && GeZi.Core.Support.DownloadSizing.RequiredDiskBytes(0, true) == 0,
+                "顺序写提示要按 2 倍算、共写按 1 倍、大小未知按 0");
             Check("sizing.negative_speed_returns_zero",
                 GeZi.Core.Support.DownloadSizing.AdaptiveSliceBytes(-1, min) == 0,
                 "负速度必须返回 0");

@@ -2117,7 +2117,7 @@
                                                                      Style="{StaticResource AppRadioButton}"
                                                                      Checked="OnStorageModeChanged"
                                                                      AutomationProperties.Name="顺序写落盘"
-                                                                     ToolTip="每片写自己的临时文件（&#x0a;文件名.geziparts 目录），后台按序拼成完整文件。机械盘磁头几乎不跳、可以边下边看；代价是磁盘多写一遍。"/>
+                                                                     ToolTip="每片写自己的临时文件（文件名.geziparts 目录），后台按序拼成完整文件。机械盘磁头几乎不跳、可以边下边看。&#x0a;磁盘峰值按 2 倍预留：临时分片 + 目标文件并存，每合并完一片就释放一片，下完只占 1 倍。"/>
                                                         <RadioButton x:Name="StorageSharedRadio" Content="共写"
                                                                      GroupName="StorageMode"
                                                                      Style="{StaticResource AppRadioButton}"

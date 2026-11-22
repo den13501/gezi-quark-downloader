@@ -415,6 +415,15 @@ public class DownloadService : AbstractDownloadService
             // 顺序写模式不受影响，因为它的 WriteAsync 内部就同步刷盘了。
             // 刷盘阶段：共写模式要把后台写队列排空，几百 MB 可能要几秒。
             // 这期间没有网络流量，必须显式告诉界面「在干本地活」，否则看起来像卡死。
+            // 🚨 2026-11-22：分片落盘（顺序写）在“网络下完”之后还有一段本地活 ——
+            //   合并线程要把临时片按序拼进目标文件。这段没走完时目标文件长度还没到总长，
+            //   直接去校验必然失败（用户实测：长度核对拿到 -1 → 判失败 → 整份重下）。
+            //   所以先把合并等完，并且全过程显示「正在合并分片：x%」，让界面不像是卡死。
+            if (Package?.Storage is Storage.FragmentMergeStorage merging)
+            {
+                await WaitFragmentMergeAsync(merging).ConfigureAwait(false);
+            }
+
             RefreshExtraReceivedBytes(force: true);
             SchedulePhase("正在写入磁盘…");
             var flushClock = System.Diagnostics.Stopwatch.StartNew();
@@ -1525,6 +1534,71 @@ public class DownloadService : AbstractDownloadService
         return expect;
     }
 
+    /// <summary>等分片落盘把临时片合并完，并持续上报合并进度。</summary>
+    /// <remarks>
+    /// 合并速度取决于磁盘（SSD 上 3.5 GB 大约个位数秒，机械盘要几十秒到几分钟），
+    /// 这段没有网络流量，不上报阶段的话界面看起来就是「100% 卡住」。
+    /// 上限 30 分钟：真卡住也不能把任务永久挂在这里，超时后照常去校验，让校验给出结论。
+    /// </remarks>
+    private async Task WaitFragmentMergeAsync(Storage.FragmentMergeStorage storage)
+    {
+        long total = Package != null ? Package.TotalFileSize : 0;
+        if (total <= 0) return;
+
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        int lastPercent = -1;
+        long lastLogMs = -1;
+
+        while (true)
+        {
+            long merged = storage.Length;
+            if (merged >= total) break;
+
+            if (_globalCancellationTokenSource != null
+                && _globalCancellationTokenSource.IsCancellationRequested)
+                break;
+
+            if (clock.Elapsed.TotalMinutes > 30)
+            {
+                _logger?.LogWarning("合并超时 30 分钟：已合并 "
+                    + (merged / 1048576.0).ToString("0.0") + " / "
+                    + (total / 1048576.0).ToString("0.0") + " MB，去做长度校验。");
+                break;
+            }
+
+            int percent = (int)(merged * 100 / total);
+            if (percent != lastPercent)
+            {
+                lastPercent = percent;
+                RaisePhaseProgress("正在合并分片：" + percent + "%（"
+                    + FmtSize(merged) + " / " + FmtSize(total) + "）");
+            }
+
+            if (clock.ElapsedMilliseconds - lastLogMs >= 10000)
+            {
+                lastLogMs = clock.ElapsedMilliseconds;
+                _logger?.LogInfo("合并进度 " + percent + "%（" + FmtSize(merged) + " / " + FmtSize(total) + "）");
+            }
+
+            await Task.Delay(300).ConfigureAwait(false);
+        }
+
+        if (_logger != null)
+            _logger.LogInfo("合并完成，耗时 " + clock.ElapsedMilliseconds + " ms。");
+        Package.Phase = "正在合并分片：100%";
+    }
+
+    /// <summary>把字节数格式化成给用户看的样子（合并进度用）。</summary>
+    private static string FmtSize(long bytes)
+    {
+        if (bytes <= 0) return "0 B";
+        string[] units = { "B", "KB", "MB", "GB", "TB" };
+        double v = bytes;
+        int u = 0;
+        while (v >= 1024 && u < units.Length - 1) { v /= 1024; u++; }
+        return v.ToString(u == 0 ? "0" : "0.0") + " " + units[u];
+    }
+
     /// <summary>
     /// 把续传恢复出来的分片位置夹到**落盘层敢保证的边界**以内。
     /// </summary>
@@ -2347,6 +2421,10 @@ public class DownloadService : AbstractDownloadService
     {
         if (Options.CheckDiskSizeBeforeDownload && !Package.InMemoryStream)
         {
+            // ⚠️ 这里只按 1 倍（最终文件大小）做**硬**检查，不按分片落盘的 2 倍峰值。
+            //   2 倍是峰值、且随合并逐步释放，写不进去会由 WriteAsync 报明确的磁盘错误；
+            //   在这里按 2 倍直接抛异常等于「空间够放下最终文件也不让下」，太狠。
+            //   2 倍的提示放在界面层（MainWindow 的下载前磁盘检查），用户可以选择仍然开始。
             FileHelper.ThrowIfNotEnoughSpace(Package.TotalFileSize, Package.FileName);
         }
     }
