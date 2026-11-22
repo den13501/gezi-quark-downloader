@@ -1057,3 +1057,42 @@ FlushWrite → WriteCore` 抛 IOException —— **终结器里抛异常无法�
 **验证**：Rebuild 0 错误；`SELFTEST_OK` **790** 条；部署 md5 `0ee59e1b` 一致。
 
 **什么没验证**：共写与顺序写都**没有真机端到端跑过**（自检是存储层与纯函数级）；合并耗时、暂停/取消落在合并阶段的表现、机械盘合并速度都只有推算。
+
+---
+
+## 2026-11-22 顺序写下架（代码保留，随时可恢复）
+
+**用户原话**：「那直接给顺序写删除吧，当然你在本地先备份一下，没准后面又会重新再启用。你注意删除了顺序写之后
+是否有很多弹窗很多内容需要修改甚至删除」。
+
+**备份**：tag `backup-20261122-before-removing-sequential` +
+`C:/Users/dove/GeZiTest/backup-20261122-before-removing-sequential.bundle`。
+
+**为什么下架**（前面几轮的实测结论）：顺序写两种实现都打不过共写 —— 分片落盘在机械盘上是上百个文件的
+随机写（100 IOPS × 64KB ≈ 6 MB/s），旧的窗口内核对固态会卡队头；而共写的「预分配 + 写合并批」
+本来就是机械盘路径。
+
+**删了什么（用户可见）**
+1. 设置页「落盘方式」整行：顺序写 / 共写两个 radio + 下面那行介质提示 + 事件处理，全删。
+2. 换下载目录的「磁盘检测」弹窗：不再提落盘方式、不再问「要不要改成另一个」，只报介质。
+3. 下载前磁盘检查：去掉「顺序写按 2 倍」的分支与文案，回到 1 倍。
+4. 引擎描述串：「多连接并发 + 顺序写入单文件」→「多连接并发写入」。
+5. 风控参谋文案、诊断包里的落盘说明同步改口径。
+6. 调度器 `ResolveStorageMode` 恒走 `DiskMedia.StorageModeForPath()`（当前恒 Shared），日志只打「共写」。
+
+**保留了什么（为将来恢复）**
+- `StorageMode` 枚举、`Settings.StorageMode` / `StorageModeExplicit` / `EffectiveStorageMode`（老配置反序列化兼容，
+  不再参与决策）。
+- `SequentialFileStorage`、`FragmentMergeStorage`、`DownloadSizing.SequentialWindowBytes`、
+  `DownloadConfiguration.SequentialFragmentMerge` / `SequentialWindowBytes` / `MoovFirstOnSequential`。
+- `DiskMedia.AutoModeForPath`（按介质判定的完整规则）与它的自检断言。
+- `MainWindow.Browse` 里的顺序写播放提示分支、`TaskItem.CanPlay` 的顺序写判断（均不可达，但保留）。
+
+**恢复方法**：把 `DiskMedia.StorageModeForPath` 改回 `return AutoModeForPath(path);`，把设置页 radio 加回来，
+`ResolveStorageMode` 里恢复 `FusionStorageMode` 分支，`IsSequentialStorageFor` 恢复按 `ResolvedStorageMode` 判定。
+
+**验证**：Rebuild 0 错误（仅既有 MSB3836）；`SELFTEST_OK` **790** 条（顺序写/分片落盘的单测全部保留并通过）；
+部署 md5 `de724135` 一致。
+
+**什么没验证**：界面上「落盘方式」那一行删掉后设置页排版是否还正常（没打开界面看）；老配置（存着 0/顺序写）
+升级后是否一切如常（只做了代码级确认：值原样保留、不参与决策、不弹窗）。

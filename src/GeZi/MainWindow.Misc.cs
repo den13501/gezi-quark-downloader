@@ -605,22 +605,11 @@ namespace GeZi
             // 2026-11-19：这一行原来是硬编码 Shared —— 它比「归一化」更狠，
             // 不管设置里写什么，调度器永远被告知走共写，于是顺序写根本不可能生效。
             //
-            // 2026-11-22：界面只剩「顺序写 / 共写」两项，「自动」变成隐式默认值：
-            //   · 用户没点过（StorageModeExplicit = false）→ EffectiveStorageMode = 2，
-            //     FusionStorageMode 置空，交给 DownloadScheduler 按介质现算；
-            //   · 用户点过 → 0 / 1，照办，换盘也不变。
-            // ⚠️ 一定要读 EffectiveStorageMode，不能读 StorageMode：老配置里存的是 1
-            //    （那时默认共写），直接读会把「从没点过」误当成「用户指定共写」。
-            int storageSetting = _settings.EffectiveStorageMode;
-            if (storageSetting == 2)
-            {
-                _scheduler.FusionStorageMode = null;   // null = 由 DownloadScheduler 按介质自动判定
-            }
-            else
-            {
-                _scheduler.FusionStorageMode =
-                    (GeZi.DownloadEngine.Storage.StorageMode)storageSetting;
-            }
+            // 2026-11-22：顺序写已下架（用户拍板），落盘方式恒为共写。
+            //   这里保持 null（不指定），实际值由 DiskMedia.StorageModeForPath 决定（当前恒 Shared）。
+            //   以后要恢复顺序写：把 StorageModeForPath 改回 AutoModeForPath，再决定是否恢复
+            //   设置页的单选与这段 0/1/2 的映射。
+            _scheduler.FusionStorageMode = null;
             // 0 = 用 SequentialFileStorage 的默认窗口（32 MB）。
             _scheduler.FusionSequentialWindowBytes = 0;
             // 机械盘连接上限：用户可以自己调（设置页「机械盘连接上限」）。

@@ -211,8 +211,14 @@ namespace GeZi
         public string PartsRoot { get; set; } = "";
 
         /// <summary>
-        /// 落盘方式：<b>-1 = 自动（默认）</b>，0 = 强制顺序写，1 = 强制随机写。
+        /// 落盘方式：<b>-1 = 自动</b>，0 = 顺序写，1 = 共写。
         /// 存 int 而不是枚举，理由同 ActivePanKind：将来枚举增删值不会让整份配置反序列化失败。
+        ///
+        /// <para><b>2026-11-22：顺序写已下架，产品恒走共写</b>（见
+        /// <see cref="GeZi.DownloadEngine.Storage.DiskMedia.StorageModeForPath"/>）。
+        /// 这个字段与 <see cref="StorageModeExplicit"/> 只为兼容老配置而保留：
+        /// 读到什么都原样留着，不参与任何决策，也不改用户磁盘上的旧值。</para>
+        /// <para>恢复顺序写时：把 StorageModeForPath 改回 AutoModeForPath，再恢复设置页单选。</para>
         /// <para><b>2026-10-24 起固定为 1（共写 + 16 MB 写合并）</b>，不再由用户选择。
         /// 预分配 + 多连接各写最终偏移 + 批量排序刷盘 = 没有合并阶段，
         /// 固态盘与机械盘走同一套（机械盘的寻道代价由写合并窗口压到每 16 MB 2~4 段）。</para>
@@ -238,32 +244,18 @@ namespace GeZi
         public int StorageMode { get; set; } = 2;
 
         /// <summary>
-        /// 用户有没有**亲手点过**落盘方式。
+        /// 用户有没有**亲手点过**落盘方式（历史字段）。
         ///
-        /// <para>
-        /// 界面只有「顺序写」「共写」两项，但真实语义是三态：
-        /// <list type="bullet">
-        /// <item>没点过（本字段 = false）→ **自动**：按下载目录的介质挑其中一个，
-        ///       radio 上亮着的那个就是「当前生效值」；</item>
-        /// <item>点过（本字段 = true）→ **固定**：一直用 <see cref="StorageMode"/> 里的 0/1，
-        ///       换盘、换目录都不再自动改。</item>
-        /// </list>
-        /// </para>
-        ///
-        /// <para>
-        /// 🚨 为什么要这个字段，而不是直接看 <see cref="StorageMode"/> 是不是 2：
-        /// 老配置里这一项存的是 1（那时默认就是共写），根本无法区分
-        /// 「用户主动选了共写」和「从没动过、只是旧默认值」。加了本字段之后，
-        /// 老配置（没有这个元素 → false）一律按「从没点过」处理，升级后自动生效；
-        /// 只有用户在新版里真的点了 radio，才会被钉成固定值。
-        /// </para>
+        /// <para>2026-11-22 顺序写下架后，产品里已经没有「落盘方式」这个选项，
+        /// 本字段与 <see cref="EffectiveStorageMode"/> 都只保留给老配置兼容与将来恢复用，
+        /// <b>不再有任何代码读它做决策</b>。</para>
         /// </summary>
         public bool StorageModeExplicit { get; set; }
 
         /// <summary>
-        /// 真正拿来干活的值：0 = 顺序写，1 = 共写，2 = 自动。
-        /// 用户没亲手点过就是 2（自动），点过才用 <see cref="StorageMode"/>。
-        /// 所有调用方都该读这个，不要直接读 <see cref="StorageMode"/>。
+        /// 历史值：0 = 顺序写，1 = 共写，2 = 自动。
+        /// <para>2026-11-22 起产品恒走共写（<c>DiskMedia.StorageModeForPath</c>），
+        /// 本属性只留给以后恢复顺序写时使用，当前没有任何调用方。</para>
         /// </summary>
         [XmlIgnore]
         public int EffectiveStorageMode

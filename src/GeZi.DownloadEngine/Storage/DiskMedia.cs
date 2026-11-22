@@ -267,6 +267,27 @@ public static class DiskMedia
     /// 实测 128 路只够喂 2 条连接，上限约 5~7 MB/s（见 ROUNDS 2026-11-21）。
     /// </para>
     /// </summary>
+    /// <summary>
+    /// 这个任务实际该用的落盘方式。
+    /// </summary>
+    /// <remarks>
+    /// 2026-11-22：**顺序写已下架**（用户拍板）。原因：分片落盘在机械盘上是上百个文件
+    /// 的随机写（100 IOPS × 64KB ≈ 6 MB/s），而旧的内存窗口内核又会卡队头 ——
+    /// 两边都不如共写 + 写合并批。所以产品里恒走共写。
+    /// <para>
+    /// 顺序写的实现全部保留（<see cref="SequentialFileStorage"/>、<c>FragmentMergeStorage</c>、
+    /// 窗口公式、配置开关），以后要重新启用，只要把这个方法改回
+    /// <c>return AutoModeForPath(path);</c>，再把设置页那两个单选加回来。
+    /// </para>
+    /// </remarks>
+    public static StorageMode StorageModeForPath(string path)
+    {
+        return StorageMode.Shared;
+    }
+
+    /// <summary>
+    /// 按介质推荐落盘方式（2026-11-22 起产品不再调用，仅供以后重新启用顺序写时使用）。
+    /// </summary>
     public static StorageMode AutoModeForPath(string path)
     {
         if (TreatsAsHdd(path)) return StorageMode.Sequential;

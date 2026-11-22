@@ -864,17 +864,9 @@ namespace GeZi
         {
             try
             {
-                int auto = (int)DiskMedia.AutoModeForPath(_settings?.OutDir);
-                string autoText = auto == 0 ? "顺序写" : "共写";
-
-                if (!_settings.StorageModeExplicit)
-                    return "自动（按介质 → " + autoText + "）";
-
-                string fixedText = _settings.StorageMode == 0 ? "顺序写" : "共写";
-                return "固定 " + fixedText
-                    + (auto == _settings.StorageMode
-                        ? "（与介质推荐一致）"
-                        : "（介质推荐 " + autoText + "）");
+                // 2026-11-22：顺序写已下架，产品恒走共写；这里只报实际行为，
+                // 不再报「自动/固定」那个已经不存在三态。
+                return "共写（先按大小预分配、分段写入；落盘方式已无其它选项）";
             }
             catch (Exception ex)
             {

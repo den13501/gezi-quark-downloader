@@ -2693,7 +2693,8 @@ namespace GeZi.SelfTest
             Check("storage.enum_kept", (int)GeZi.DownloadEngine.Storage.StorageMode.Sequential == 0
                 && (int)GeZi.DownloadEngine.Storage.StorageMode.Shared == 1,
                 "枚举成员必须保留（老配置反序列化依赖）");
-            // 2026-11-22：自动选择不再恒为共写 —— 收口到 DiskMedia.AutoModeForPath：
+            // 2026-11-22：AutoModeForPath 仍保留完整规则（产品当前不调用它 —— 顺序写已下架，
+            // 恒走 DiskMedia.StorageModeForPath；这些断言保证「将来恢复顺序写」时规则还是对的）：
             //   机械盘 / 探测不出 / UNC → 顺序写；
             //   报「无寻道代价」但走 USB（移动硬盘盒、U 盘）→ 也顺序写；
             //   内置固态 → 共写。

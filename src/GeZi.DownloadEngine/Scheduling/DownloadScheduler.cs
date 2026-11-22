@@ -306,33 +306,22 @@ namespace GeZi.DownloadEngine
         /// 压到每批 2~4 段，不再需要按磁盘类型退回顺序写。
         /// <see cref="SequentialFileStorage"/> 实现保留作兜底，但不再自动选用。</para>
         /// <para>磁盘类型仍然探测，但只用于日志（让用户知道探测到了什么）。</para>
+        /// <para>2026-11-22：顺序写已下架，恒走共写（见 <see cref="DiskMedia.StorageModeForPath"/>）。</para>
         /// </summary>
         private StorageMode ResolveStorageMode(DownloadJob job)
         {
             DiskMediaKind kind = DiskMedia.DetectForPath(job.Dest);
-            // 2026-11-21：判定改走 TreatsAsHdd —— 探测失败（Unknown）也按机械盘处理。
-            // 误判代价不对称：固态被当机械盘只是并发保守一点，机械盘被当固态就是
-            // 512 路随机写，直接掉到个位数 MB/s。
-            bool isHdd = DiskMedia.TreatsAsHdd(job.Dest);
+            // 探测仍然做，只用于日志与并发上限（HddMaxConcurrency）。
             bool usb = DiskMedia.IsUsbAttached(job.Dest);
 
-            StorageMode mode;
-            if (FusionStorageMode.HasValue)
-            {
-                mode = FusionStorageMode.Value;
-            }
-            else
-            {
-                // 2026-11-22：自动选择收口到 DiskMedia.AutoModeForPath，规则只有一处，
-                // 设置页显示的「当前生效值」读的也是同一个函数，不会两边不一致。
-                //   机械盘 / 探测不出 → 顺序写（磁头不跳，且没有内存写队列）
-                //   固态但走 USB      → 也顺序写（移动硬盘盒/U 盘的随机写代价不可信，
-                //                       2026-11-22 掉盘事故就是这块盘在 512 路随机写下被拖崩的）
-                //   内置固态          → 共写（无寻道代价，还能边下边看）
-                mode = DiskMedia.AutoModeForPath(job.Dest);
-            }
+            // 🚨 2026-11-22：顺序写已下架（用户拍板），落盘方式恒为共写。
+            //   统一走 DiskMedia.StorageModeForPath（当前恒返回 Shared）：
+            //   要重新启用顺序写，只改那一个函数 + 恢复设置页单选即可。
+            //   ⚠️ FusionStorageMode 属性保留但不再参考 —— 恢复时在这里加回
+            //   `if (FusionStorageMode.HasValue) mode = FusionStorageMode.Value;`。
+            StorageMode mode = DiskMedia.StorageModeForPath(job.Dest);
 
-            // 给 UI 用：顺序写的任务在完成前不提供播放入口（见 TaskItem.CanPlay）。
+            // 给 UI 用（TaskItem.CanPlay）。顺序写已下架 → 恒为 1（共写），播放不受限。
             job.ResolvedStorageMode = (int)mode;
 
             char drive;
@@ -340,16 +329,7 @@ namespace GeZi.DownloadEngine
             {
                 Log?.Invoke("[落盘] " + drive + ": 判定为 " + DiskMedia.Describe(kind)
                     + (usb ? "，走 USB 总线" : "")
-                    + "，本次走 " + (mode == StorageMode.Sequential
-                        ? "顺序写（机械盘友好，不参与边下边看）"
-                        : "共写（预分配 + 写合并，可边下边看）")
-                    + (FusionStorageMode.HasValue
-                        ? "（用户指定）"
-                        : kind == DiskMediaKind.Unknown
-                            ? "（按介质自动选择；卷和物理盘都没问出介质，已按机械盘保守处理）"
-                            : usb && !isHdd
-                                ? "（按介质自动选择；报的是固态但挂 USB，按可移动盘走顺序写）"
-                                : "（按介质自动选择）"));
+                    + "，本次走共写（预分配 + 写合并，可边下边看）");
             }
             return mode;
         }

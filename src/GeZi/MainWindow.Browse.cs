@@ -2089,23 +2089,10 @@ namespace GeZi
         /// </summary>
         private bool IsSequentialStorageFor(TaskItem item)
         {
-            try
-            {
-                int resolved = item?.Job != null ? item.Job.ResolvedStorageMode : -1;
-                if (resolved == 0) return true;
-                if (resolved == 1) return false;
-
-                int effective = _settings != null ? _settings.EffectiveStorageMode : 2;
-                int mode = effective == 2
-                    ? (int)DiskMedia.AutoModeForPath(_settings?.OutDir)
-                    : effective;
-                return mode == 0;
-            }
-            catch
-            {
-                // 拿不准就按共写：那套文案提示「稍等再试」不会误导用户去等一个永远播不了的文件。
-                return false;
-            }
+            // 🚨 2026-11-22：顺序写已下架，产品恒走共写 → 恒 false。
+            //   下面那些「顺序写不预分配 / 不做 moov 优先」的文案分支保留着，
+            //   以后恢复顺序写时把这里改回按 job.ResolvedStorageMode 判定即可。
+            return false;
         }
 
         /// <summary>在文件资源管理器中打开当前下载目录；目录不存在时先创建。</summary>

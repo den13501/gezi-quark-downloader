@@ -2096,44 +2096,10 @@
                                                 </ComboBox>
                                             </Grid>
 
-                                            <!-- 2026-11-22：三选改两项（用户要求）。
-                                                 「自动」不再是一个可见选项：默认就是自动 —— 按下载目录的
-                                                 介质挑其中一个，亮着的那个就是当前生效值；
-                                                 用户一旦亲手点选，就钉成固定值，之后换盘换目录都不再自动变。 -->
-                                            <Grid Style="{StaticResource SettingsRow3}" Margin="0">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="160"/>
-                                                    <ColumnDefinition Width="*"/>
-                                                </Grid.ColumnDefinitions>
-                                                <TextBlock Grid.Column="0" Text="落盘方式"
-                                                           Style="{StaticResource SettingsRowLabel}"/>
-                                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                                    <StackPanel Orientation="Horizontal">
-                                                        <!-- 2026-11-22：顺序写的实现已经换成分片独立落盘 + 流式按序合并，
-                                                             旧 ToolTip 还写着「不支持边下边看」（那是旧内核的毛病）。
-                                                             名字保留（文件确实是顺序长成完整文件），描述改成新内核。 -->
-                                                        <RadioButton x:Name="StorageSequentialRadio" Content="顺序写"
-                                                                     GroupName="StorageMode"
-                                                                     Style="{StaticResource AppRadioButton}"
-                                                                     Checked="OnStorageModeChanged"
-                                                                     AutomationProperties.Name="顺序写落盘"
-                                                                     ToolTip="每片写自己的临时文件（文件名.geziparts 目录），后台按序拼成完整文件。机械盘磁头几乎不跳、可以边下边看。&#x0a;磁盘峰值按 2 倍预留：临时分片 + 目标文件并存，每合并完一片就释放一片，下完只占 1 倍。"/>
-                                                        <RadioButton x:Name="StorageSharedRadio" Content="共写"
-                                                                     GroupName="StorageMode"
-                                                                     Style="{StaticResource AppRadioButton}"
-                                                                     Checked="OnStorageModeChanged"
-                                                                     Margin="20,0,0,0"
-                                                                     AutomationProperties.Name="共写落盘"
-                                                                     ToolTip="先按总大小预分配，多连接各写自己的位置，写合并成连续大段。不多占磁盘空间，固态盘最快。"/>
-                                                    </StackPanel>
-                                                    <TextBlock x:Name="StorageModeHint"
-                                                               Style="{StaticResource SettingsRowHint}"
-                                                               Margin="0,6,0,0" MaxWidth="9999"
-                                                               HorizontalAlignment="Left"
-                                                               TextWrapping="Wrap"/>
-                                                </StackPanel>
-                                            </Grid>
-
+                                            <!-- 2026-11-22：落盘方式（顺序写/共写）整块下架。
+                                                 顺序写在任何介质上都不如共写：分片落盘在机械盘上是
+                                                 上百个文件的随机写，旧窗口内核对固态又会卡队头。
+                                                 恢复方法见 DiskMedia.StorageModeForPath 的注释。 -->
 
                                             <!-- ============ 分区 ③：网络 ============ -->
                                             <!-- 分区标题：3px 竖条 + 小字。

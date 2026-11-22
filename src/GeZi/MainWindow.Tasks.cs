@@ -271,14 +271,10 @@ namespace GeZi
                 }
                 if (string.IsNullOrEmpty(dir)) return true;
 
-                // 🚨 2026-11-22：顺序写（分片独立落盘 + 流式合并）峰值要 **2 倍** 空间 ——
-                //   同一时刻磁盘上同时躺着「已合并的目标文件」和「还没合并的临时分片」，
-                //   合并完一片删一片，下完全部释放。共写是预分配，1 倍就够。
-                //   不按 2 倍提示，用户会遇到「空间看着够、合并时写失败」。
-                int mode = _settings != null ? _settings.EffectiveStorageMode : 1;
-                if (mode == 2 || mode < 0)
-                    mode = (int)GeZi.DownloadEngine.Storage.DiskMedia.AutoModeForPath(dir);
-                bool sequential = mode == 0;
+                // 2026-11-22：顺序写已下架，落盘恒为共写（预分配），1 倍空间就够。
+                //   RequiredDiskBytes 仍然按「顺序写 2 倍」保留着 —— 以后恢复顺序写时，
+                //   把这里换成 streaming 判定即可（函数和自检都还在）。
+                const bool sequential = false;
                 long required = DownloadSizing.RequiredDiskBytes(needed, sequential);
 
                 long free = FreeSpaceOn(dir);
@@ -286,12 +282,7 @@ namespace GeZi
                 if (free >= required) return true;
 
                 string drive = System.IO.Path.GetPathRoot(dir) ?? dir;
-                string needLine = sequential
-                    ? "这批文件 " + Util.FormatSize(needed) + "，当前的「顺序写」落盘峰值需要 2 倍空间："
-                      + Util.FormatSize(required) + Environment.NewLine
-                      + "（下载时临时分片和目标文件同时存在，每合并完一片就删一片，下完只占 "
-                      + Util.FormatSize(needed) + "）"
-                    : "这批文件需要：" + Util.FormatSize(needed);
+                string needLine = "这批文件需要：" + Util.FormatSize(needed);
                 string text =
                     "目标磁盘空间不足，按现在的空间很可能下到一半就失败。" + Environment.NewLine
                     + Environment.NewLine
