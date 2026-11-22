@@ -387,7 +387,11 @@ namespace GeZi.DownloadEngine
                             // 🚨 2026-11-22：掉速线也按网盘分开。迅雷 16 路峰值实测 0.6~1.5 MB/s，
                             //   拿 5 MB/s 当线它永远触发不了；阿里单 IP 2.5 MB/s 硬限同理。
                             double AbsoluteFloorBps = GeZi.Core.Support.PanHealPolicy.FloorBpsFor(job.PanKind);
-                            bool absArmed = peakSmoothBps >= AbsoluteFloorBps;
+                            // 🚨 2026-11-22 第三轮：「够不够格判掉速」用**全局峰值**，不用本轮峰值。
+                            //   本轮峰值在每次换链后清零（见下方热切换分支），如果拿它当门槛，
+                            //   换完链的新速度只要没爬到掉速线以上，就永远不再判掉速 → 卡死在低速。
+                            //   全局峰值跨轮存活、永不清零，用它才既能判「该不该换」，又不会自锁。
+                            bool absArmed = globalPeakBps >= AbsoluteFloorBps;
                             bool lowAbs = absArmed && smoothNow < AbsoluteFloorBps;
 
                             // 判据二（兜底）：瞬时跌破本轮峰值的 30%。
@@ -412,7 +416,7 @@ namespace GeZi.DownloadEngine
                             // 而平滑只有 8），拿它当证据会让「换链救不回来」的轮次反复触发。
                             // 也不拿全局峰值比：历史峰值 40 时那个 0.6 门槛会让每轮都判「不值得」，
                             // 用户要的是「这一轮掉速就换」，不是「和历史最好成绩比」。
-                            bool worthHealing = peakSmoothBps >= AbsoluteFloorBps;
+                            bool worthHealing = globalPeakBps >= AbsoluteFloorBps;
 
                             // 换链**不限次数**（用户 2026-11-21 要求：大文件可能降速很多次）。
                             // 但连续取链失败、或连续换链后仍爬不到 9 兆时，逐步拉长窗口。
@@ -540,42 +544,24 @@ namespace GeZi.DownloadEngine
                                             //   4.4 MB/s，峰值永远够不到线，于是**再也不会自愈**，卡死在 4.4。
                                             //   那套「清零」是为「重建一轮、从 0 爬回峰值」设计的；
                                             //   热切换不重建、速度是连续下降的，旧峰值仍然可比，所以不清零。
-                                            // 🚨 2026-11-22 第二轮（用户实测：「之前换链能重新跑到 20 兆，现在不行」）：
-                                            //   真正起作用的不是「换了哪条链」，而是**连接有没有跟着换新** ——
-                                            //   原来的重建 service 会把 512 条连接全部换掉，速度确实回到 20 兆以上；
-                                            //   热切换只改地址，512 条旧连接一个没断，等于没换。
-                                            //   所以换完必须重建连接，而且按分片数量决定要不要分批：
-                                            //   · 分片多（夸克 512 路）：一次全断就是「速度归零再爬」，
-                                            //     分成 8 批、每批间隔 8 秒，全程至少七成连接在传，
-                                            //     走完之后效果与全部重建一样（全新建连 + 全部用新直链）；
-                                            //   · 分片少（迅雷 16 路）：一次断完就是 16 次握手，不值得分批。
-                                            int reconnect;
-                                            bool batched = GeZi.Core.Support.PanHealPolicy.ShouldBatchReconnect(job.PanKind);
-                                            if (batched)
-                                            {
-                                                reconnect = -1;
-                                                var batchService = healService;
-                                                _ = System.Threading.Tasks.Task.Run(async () =>
-                                                {
-                                                    const int BatchCount = 8;
-                                                    const int IntervalMs = 8000;
-                                                    for (int b = 0; b < BatchCount; b++)
-                                                    {
-                                                        try { batchService.RequestReconnectBatch(b, BatchCount); }
-                                                        catch { return; }
-                                                        if (b + 1 >= BatchCount) return;
-                                                        try { await System.Threading.Tasks.Task
-                                                            .Delay(IntervalMs, cancel).ConfigureAwait(false); }
-                                                        catch { return; }
-                                                    }
-                                                });
-                                            }
-                                            else
-                                            {
-                                                reconnect = healService.RequestReconnectUnfinished();
-                                            }
+                                            // 🚨 2026-11-22 第三轮（用户实测纠正）：
+                                            //   真正起作用的是「把连接全部换新」。分批重建的窗口（8 批 × 8 秒 = 64 秒）
+                                            //   比换链判定周期（6 秒连击、16 秒一轮）还长，导致上一批还没重建完
+                                            //   下一轮换链又开始了，三批叠着跑 —— 全程都在「正在重建」，
+                                            //   速度在 3.7~5.2 之间晃，一次都没回到 20 兆（15:04 那轮实测）。
+                                            //   而新任务一次建 512 条全新连接，11 秒就到 28.10 MB/s。
+                                            //   ⇒ 改回**一次性全断**：换地址之后立刻让全部未完成分片断流重连，
+                                            //     512 条连接同时用新直链重建，速度一次到位。
+                                            //     那几秒的真实低谷由界面层平滑掉（TaskItem 的速度/车道保持），
+                                            //     引擎不为「好看」牺牲重建速度。
+                                            int reconnect = healService.RequestReconnectUnfinished();
 
                                             roundStartTicks = Environment.TickCount;
+                                            // 本轮峰值清零：新链从 0 开始算，这样「换链到底有没有用」
+                                            // 才能用 peakBeforeReset 判出来（爬不到掉速线就算一次无效，节流拉长窗口）。
+                                            // 允许换链的门槛已经改用 globalPeakBps，所以清零不会再导致自锁。
+                                            peakBps = 0;
+                                            peakSmoothBps = 0;
                                             lowStreak = 0;
                                             lastEvalTicks = 0;
                                             if (peakBeforeReset >= AbsoluteFloorBps) healFutileStreak = 0;
@@ -587,11 +573,9 @@ namespace GeZi.DownloadEngine
                                             lock (linkPoolGate)
                                                 poolLeft = Math.Max(0, linkPool.Count - linkPoolCursor);
                                             log?.Invoke(string.Format(
-                                                batched
-                                                    ? "降速自愈：{0}，未完成分片分 8 批改用新链（每批间隔 8 秒；第 {1} 次，不限次数；池内剩余 {2} 条）"
-                                                    : "降速自愈：{0}，{3} 个分片立即改用新链（第 {1} 次，不限次数；池内剩余 {2} 条）",
+                                                "降速自愈：{0}，{1} 个分片同时断流、用新链重连（第 {2} 次，不限次数；池内剩余 {3} 条）",
                                                 fromPool ? "已切池内下一条直链" : "已换新直链",
-                                                healAttempt, poolLeft, reconnect));
+                                                reconnect, healAttempt, poolLeft));
                                         }
                                         else
                                         {

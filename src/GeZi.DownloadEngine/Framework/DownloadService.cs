@@ -608,39 +608,6 @@ public class DownloadService : AbstractDownloadService
     }
 
     /// <summary>
-    /// 分批重建连接（2026-11-22）：只给第 <paramref name="batch"/> 批的未完成分片打重连标记。
-    /// <para>
-    /// 🚨 为什么需要分批：512 路一次全断就是原来那套「速度归零、从零再爬」；
-    /// 分成 8 批、每批间隔若干秒，全程始终有七成以上连接在传，曲线是缓降再回升，
-    /// 而走完之后的效果与「全部重建」完全一样（全新建连 + 全部用新直链）。
-    /// </para>
-    /// <para>按 <see cref="Chunk"/> 数组顺序切批，保证同一批里的分片不重叠、也不漏。</para>
-    /// </summary>
-    /// <returns>这一批里被打上重连标记的分片数。</returns>
-    public int RequestReconnectBatch(int batch, int batches)
-    {
-        Chunk[] chunks = Package != null ? Package.Chunks : null;
-        if (chunks == null || chunks.Length == 0) return 0;
-        if (batches < 1) batches = 1;
-        if (batch < 0) batch = 0;
-        if (batch >= batches) return 0;
-
-        // 用「按比例算边界」而不是「先数一遍再切」：分片数在下载过程中会因抢占切片而变化，
-        // 按比例算每批的边界始终覆盖整段，不会因为中间数变了而漏掉尾巴。
-        int from = (int)((long)chunks.Length * batch / batches);
-        int to = (int)((long)chunks.Length * (batch + 1) / batches);
-        int n = 0;
-        for (int i = from; i < to; i++)
-        {
-            Chunk c = chunks[i];
-            if (c == null || c.IsDownloadCompleted()) continue;
-            c.RequestExternalReconnect();
-            n++;
-        }
-        return n;
-    }
-
-    /// <summary>
     /// 让所有还没下完的分片在下一轮读取循环开头主动断开、用**新地址**重连（2026-11-22）。
     /// <para>
     /// 🚨 为什么热切换之后必须调它：<see cref="HotSwitchLink"/> 只改「下一次请求用哪个地址」，

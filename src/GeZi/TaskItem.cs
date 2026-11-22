@@ -124,13 +124,42 @@ namespace GeZi
             get => _activeConns;
             set
             {
-                if (_activeConns == value) return;
+                bool changed = _activeConns != value;
                 _activeConns = value;
-                OnChanged(nameof(ActiveConnections));
+
+                // 🚨🚨 2026-11-22：换链时连接会全部断开重连，诊断快照（5 秒一次）
+                //   正好读在空窗里就是 0 —— 界面上 20 格车道瞬间全灰，用户看到的就是
+                //   「换链的时候车道归零」。这里在**下载中**状态下保留最后一次亮灯数，
+                //   最多 8 秒（比诊断周期长，够撑到下一次快照回来）。
+                //   真停下来（暂停/完成/失败）不走这条，立刻清零。
+                if (value > 0)
+                {
+                    _laneShown = value;
+                    _laneHoldUntilTicks = Environment.TickCount + LaneHoldMs;
+                }
+                else if (State != JobState.Downloading
+                         || Environment.TickCount > _laneHoldUntilTicks)
+                {
+                    _laneShown = value;
+                }
+
+                if (changed)
+                {
+                    OnChanged(nameof(ActiveConnections));
+                    OnChanged(nameof(LaneText));
+                }
                 OnChanged(nameof(LaneFilled));
-                OnChanged(nameof(LaneText));
             }
         }
+
+        /// <summary>车道显示用的活跃数：换链空窗期内保留上一次的值（见 ActiveConnections）。</summary>
+        private int _laneShown;
+
+        /// <summary>保留截止时刻（<see cref="Environment.TickCount"/> 基准）。</summary>
+        private long _laneHoldUntilTicks;
+
+        /// <summary>换链空窗里车道最多保留多久（毫秒）。比诊断快照的 5 秒周期长。</summary>
+        private const int LaneHoldMs = 8000;
 
         private int _workerCount;
         /// <summary>本次任务实际启用的并发上限（DiagnosticsSnapshot.WorkerCount）。</summary>
@@ -163,7 +192,9 @@ namespace GeZi
             get
             {
                 int wc = _workerCount;
-                int ac = _activeConns;
+                // 2026-11-22：用 _laneShown 而不是 _activeConns —— 换链空窗期里
+                // 真实活跃数是 0，但界面要保持上一次的亮灯数，否则就是「一瞬全灰」。
+                int ac = _laneShown;
                 if (ac < 0) ac = 0;
                 if (wc > 0 && ac > wc) ac = wc;
                 // 小并发时按比例四舍五入会得到 0 → 20 格全灰，看起来像「车道根本没显示」。
@@ -196,8 +227,8 @@ namespace GeZi
         {
             get
             {
-                if (_workerCount > 0) return _activeConns + "/" + _workerCount + " 连接";
-                return _activeConns > 0 ? _activeConns + " 连接" : "";
+                if (_workerCount > 0) return _laneShown + "/" + _workerCount + " 连接";
+                return _laneShown > 0 ? _laneShown + " 连接" : "";
             }
         }
 
@@ -290,13 +321,52 @@ namespace GeZi
         /// 未赋值时回落到 Speed，保证老路径行为等价。
         /// </summary>
         private double _displaySpeed = -1;
+        /// <summary>界面显示用的「幽灵速度」：换链空窗期里保持上一次值并缓慢衰减。</summary>
+        private double _speedGhost;
+
+        /// <summary>幽灵速度的时间基准（<see cref="Environment.TickCount"/>）。</summary>
+        private long _speedGhostTicks;
+
+        /// <summary>
+        /// 界面展示速度（5 秒平滑值）。
+        /// <para>
+        /// 🚨🚨 2026-11-22：换链时引擎会把所有连接断开重连，那一两秒真实速度趋近 0，
+        /// 直接渲染就是用户说的「换链的时候速度瞬间归零」。这里在**下载中**状态下
+        /// 走一条「保持 + 衰减」曲线：新值低于幽灵值的 20% 时不立刻采纳，
+        /// 而是按每秒 ×0.7 衰减，三四秒内平滑落到真实值。
+        /// </para>
+        /// <para>
+        /// 真正的停顿（暂停 / 完成 / 失败）不受影响 —— 那几种状态
+        /// <see cref="SpeedText"/> 本来就不显示速度。
+        /// </para>
+        /// </summary>
         public double DisplaySpeed
         {
-            get => _displaySpeed < 0 ? _speed : _displaySpeed;
+            get
+            {
+                double raw = _displaySpeed < 0 ? _speed : _displaySpeed;
+                if (State != JobState.Downloading || _speedGhost <= 0) return raw;
+                long now = Environment.TickCount;
+                double secs = (now - _speedGhostTicks) / 1000.0;
+                if (secs <= 0) return _speedGhost;
+                double decayed = _speedGhost * System.Math.Pow(0.7, secs);
+                return decayed > raw ? decayed : raw;
+            }
             set
             {
-                if (value == _displaySpeed) return;
                 _displaySpeed = value;
+
+                // 掉到幽灵值的三分之一以下（换链空窗 / 断流重连）：保持幽灵、只触发刷新，
+                // **不推进时间基准** —— 这样 getter 里的衰减会随时间自然往前走，
+                // 用户看到的是几十秒内平滑滑落到真实值，而不是数字一瞬间归零。
+                if (State == JobState.Downloading && _speedGhost > value * 3)
+                {
+                    OnChanged(nameof(SpeedText));
+                    return;
+                }
+
+                _speedGhost = value;
+                _speedGhostTicks = Environment.TickCount;
                 OnChanged(nameof(SpeedText));
             }
         }

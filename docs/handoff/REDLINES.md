@@ -261,3 +261,14 @@ UC 单 IP 总带宽 7~8 MB/s、阿里单 IP 2.5 MB/s 硬限，换链换不掉 IP
 池轮换是有用的，缺的只是「换完之后连接跟上」。
 位置：`PanHealPolicy.ShouldBatchReconnect`、`DownloadService.RequestReconnectBatch`、
 `FusionDownloader` 热切换成功分支。
+
+**50. 换链断连的事交给引擎，归零的事交给界面，两件不许混进一个策略里。**
+引擎该做什么：换链之后**一次性**把所有未完成分片断流重连（512 条连接同时用新直链重建，
+速度一次到位）——分批重建的窗口（8 批 × 8 秒 = 64 秒）比换链判定周期（16 秒）还长，
+会变成「永远在重建」，实测速度只在 3.7~5.2 晃。
+界面该做什么：`TaskItem.DisplaySpeed` 在下载中状态走「保持 + 衰减」（掉到幽灵值 1/3 以下
+按每秒 ×0.7 落），`ActiveConnections` 掉到 0 时保留车道亮灯数最多 8 秒（比诊断 5 秒周期长）。
+暂停/完成/失败一律立刻清零，不做任何保留。
+判据门槛用**全局峰值** `globalPeakBps`（跨轮不清零）—— 用本轮峰值会在换链后自锁，
+用全局峰值才能既判得出「该不该换」、又让 `healFutileStreak` 节流正常工作。
+位置：`FusionDownloader` 热切换分支、`TaskItem.DisplaySpeed` / `ActiveConnections`。

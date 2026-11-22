@@ -2122,13 +2122,6 @@ namespace GeZi.SelfTest
                     "四家都要走换链（网盘 #" + kind + "）");
             }
 
-            Check("panheal.batch_quark",
-                GeZi.Core.Support.PanHealPolicy.ShouldBatchReconnect(0),
-                "夸克 512 路，一次全断就是归零再爬，必须分批");
-
-            Check("panheal.batch_xunlei_off",
-                !GeZi.Core.Support.PanHealPolicy.ShouldBatchReconnect(3),
-                "迅雷只有 16 路，一次断完就是 16 次握手，不分批");
 
             double xunlei = GeZi.Core.Support.PanHealPolicy.FloorBpsFor(3);
             Check("panheal.xunlei_floor", Math.Abs(xunlei - 512 * 1024) < 1,

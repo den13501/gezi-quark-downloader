@@ -98,17 +98,5 @@ namespace GeZi.Core.Support
                     return "夸克按连接限速，加连接线性有效";
             }
         }
-
-        /// <summary>
-        /// 换链后重建连接要不要分批（2026-11-22 第二轮）。
-        /// <para>
-        /// 512 路一次全断 = 速度归零再爬；分批（每批 1/8、间隔 8 秒）全程至少七成连接在传，
-        /// 走完同样是全新建连。迅雷只有 16 路，一次断完的代价就是 16 次握手，不值得分批。
-        /// </para>
-        /// </summary>
-        public static bool ShouldBatchReconnect(int panKind)
-        {
-            return panKind != (int)PanKind.Xunlei;
-        }
     }
 }
