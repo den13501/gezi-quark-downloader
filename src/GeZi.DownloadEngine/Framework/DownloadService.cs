@@ -195,6 +195,13 @@ public class DownloadService : AbstractDownloadService
     private readonly OverallSlowGate _overallSlow = new OverallSlowGate();
 
     /// <summary>
+    /// 即时限速抑制是否已经打过日志（2026-11-22）。
+    /// 用户要靠日志判断「限速期到底还在不在疯狂重连」，所以进出各记一次就够，
+    /// 不能每 2 秒一轮刷屏。
+    /// </summary>
+    private bool _instantThrottleLogged;
+
+    /// <summary>
     /// 当前允许的**在飞连接上限**（0 = 尚未接管，等于不限）。
     /// <para>
     /// 🚨 2026-11-08 第二次修正：原来这里是「连接数爬山」的目标值，实测零收益（日志只有 2 条、
@@ -3062,7 +3069,20 @@ public class DownloadService : AbstractDownloadService
         {
             Options.OverallSlowActive = true;
             Options.SuppressSlowReconnect = true;
+            if (!_instantThrottleLogged)
+            {
+                _instantThrottleLogged = true;
+                _logger?.LogInfo(string.Format(
+                    "单连接中位数已塌到 {0}/s（{1} 路在飞），判定为服务端按 IP 限速："
+                    + "立即停止「慢→重连」，改为等带宽自己恢复（收尾期不适用）。",
+                    FmtBps(median), speeds.Count));
+            }
             return;
+        }
+        if (_instantThrottleLogged)
+        {
+            _instantThrottleLogged = false;
+            _logger?.LogInfo("单连接速度已回到 6 KB/s 以上，解除即时限速抑制，恢复慢连接抢占。");
         }
 
         // 3) 慢的判定阈值 = max(绝对下限, 中位数 × 比例)。
