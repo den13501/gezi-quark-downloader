@@ -114,9 +114,18 @@ internal class ChunkDownloader
             // ⚠️ 上限仍由 SpeedReconnectCount < MaxSpeedReconnects 在抛出点控制（默认 3），
             //    不会无限重连。达到上限后这条连接就老老实实慢慢啃，
             //    剩余区间交给 PreemptRound / TryRefillTail 切给别的 worker。
+            int slowDelay = _configuration.SlowReconnectDelayMs;
             _logger?.LogWarning(
-                $"分片 {Chunk.Id} 慢连接换连接（零退避），已下 {Chunk.Position}/{Chunk.Length}，"
-                + $"剩余 {Chunk.EmptyLength}，实测 {slow.MeasuredBps:F0} B/s");
+                $"分片 {Chunk.Id} 慢连接换连接（" + (slowDelay > 0 ? slowDelay + "ms 退避" : "零退避")
+                + "），已下 " + Chunk.Position + "/" + Chunk.Length
+                + "，剩余 " + Chunk.EmptyLength + "，实测 " + slow.MeasuredBps.ToString("F0") + " B/s");
+            // 🚨 2026-11-22：所有直链在同一主机时，零退避等于对同一台机器反复握手。
+            // 慢连接判据又是相对的，高并发下每路本来就低于线 —— 全体重连只会把
+            // 服务端看一眼的次数翻几十倍，速度一点不涨。这里按上层给的间隔等一下。
+            if (slowDelay > 0)
+            {
+                await Task.Delay(slowDelay, cancelToken).ConfigureAwait(false);
+            }
             return await Download(downloadRequest, pause, cancelToken).ConfigureAwait(false);
         }
         // 🚨🚨 2026-11-07 修「主动暂停/删除却刷几十条 [critical] 分片 N 发生致命错误」：

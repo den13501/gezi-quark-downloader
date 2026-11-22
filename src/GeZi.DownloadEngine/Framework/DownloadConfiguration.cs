@@ -981,6 +981,18 @@ public class DownloadConfiguration : ICloneable, INotifyPropertyChanged
     }
 
     /// <summary>
+    /// 慢连接换连接之前的等待毫秒数（默认 0 = 零退避）。
+    /// </summary>
+    /// <remarks>
+    /// 🚨 2026-11-22：零退避的前提是「换一条新连接可能落到别的快节点」。当所有直链
+    /// 都在同一个主机上时这个前提不成立 —— 换连接只是对同一台机器重新握手；
+    /// 而慢连接判据是相对的（全局平均 × 比例），高并发下每路本来就低于判据线，
+    /// 于是全体被判慢、全体立刻重连，形成重连风暴（实测一轮 706 次）。
+    /// 上层在多链只有一个主机时把这里设成 1~2 秒，把风暴降下来。
+    /// </remarks>
+    public int SlowReconnectDelayMs { get; set; }
+
+    /// <summary>
     /// Stream buffer size which is used for size of blocks
     /// </summary>
     public int BufferBlockSize

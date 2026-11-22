@@ -526,6 +526,7 @@ namespace GeZi.DownloadEngine
 
                             if (lowStreak >= neededStreak
                                 && worthHealing
+                                && healFutileStreak < MaxFutileHeals
                                 && Interlocked.CompareExchange(ref selfHealNeeded, 1, 0) == 0)
                             {
                                 if (healAction == GeZi.Core.Support.SlowHealAction.None)
@@ -576,6 +577,22 @@ namespace GeZi.DownloadEngine
                                         string healed = picked.Url;
                                         bool fromPool = picked.FromPool;
 
+                                        // 🚨 2026-11-22：换链前先看主机。同一主机再签一张新链，
+                                        //   服务端看到的还是同一个 IP、同一份配额 —— 实测 12 次换链
+                                        //   全部落在 dl-pc-zb.drive.quark.cn，速度一次都没回去。
+                                        //   第一次仍允许尝试（万一是链接级配额），之后一律跳过。
+                                        string newHost = HostOf(healed);
+                                        bool sameHost = !string.IsNullOrEmpty(newHost)
+                                            && string.Equals(newHost, HostOf(currentUrl), StringComparison.OrdinalIgnoreCase);
+                                        if (sameHost && healFutileStreak >= 1)
+                                        {
+                                            healFutileStreak++;
+                                            Interlocked.Exchange(ref selfHealNeeded, 0);
+                                            log?.Invoke("[诊断] 降速自愈跳过：新链与当前链同一主机（" + newHost
+                                                + "），服务端限的是 IP 总配额，换链绕不过去，继续按当前速度跑。");
+                                            return;
+                                        }
+
                                         if (!string.IsNullOrEmpty(healed) && healService.HotSwitchLink(healed))
                                         {
                                             // 🚨 2026-11-22 第四轮：结算「上一条链到底行不行」用**平均**速度，
@@ -620,6 +637,13 @@ namespace GeZi.DownloadEngine
                                             lastEvalTicks = 0;
                                             if (linkAvgBps >= AbsoluteFloorBps) healFutileStreak = 0;
                                             else healFutileStreak++;
+                                            if (healFutileStreak >= MaxFutileHeals)
+                                            {
+                                                log?.Invoke("[诊断] 换链连续无效（上一条均速 "
+                                                    + (linkAvgBps / 1048576.0).ToString("0.0")
+                                                    + " MB/s），停止自愈：服务端给的就是这个配额，"
+                                                    + "再换只会反复断流。按当前速度继续下载。");
+                                            }
                                             healFailStreak = 0;
                                             Interlocked.Exchange(ref selfHealNeeded, 0);
 
@@ -1237,6 +1261,9 @@ namespace GeZi.DownloadEngine
                     : (job.SlowFloorBps > 0 ? job.SlowFloorBps : 16L * 1024),
                 LowestSpeedLimitSeconds = 10,
                 MaxSpeedReconnects = 3,
+                // 所有直链同一主机时给慢连接重连加一点退避（见该属性的注释）：
+                // 同一台机器上「换连接」只是重新握手，零退避只会把重连次数放大几十倍。
+                SlowReconnectDelayMs = AllLinksOneHost(job) ? 1500 : 0,
                 // 整体限速判定（2026-11-05 恢复老引擎的机制）：
                 // 大多数连接同时低于阈值 → 是服务端按 IP 的整体配额低，抢占无用。
                 OverallSlowMinSamples = 4,
@@ -1490,8 +1517,70 @@ namespace GeZi.DownloadEngine
             }
         }
 
+        /// <summary>取主机名（解析失败给空串）。</summary>
+        private static string HostOf(string url)
+        {
+            if (string.IsNullOrEmpty(url))
+            {
+                return "";
+            }
+            try
+            {
+                return new Uri(url).Host ?? "";
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
+        /// <summary>
+        /// 本次任务的所有直链是否都在同一个主机上。
+        /// </summary>
+        /// <remarks>
+        /// 🚨 2026-11-22：夸克一次取 3 条链，日志里全是「分布在 1 个主机
+        /// （dl-pc-zb.drive.quark.cn）」—— 分片按起点取模分流是名义上的，
+        /// 服务端按 IP 限的总量一条都绕不过去。这个事实用在两处：
+        /// 慢连接重连要退避、降速自愈换链要跳过。
+        /// </remarks>
+        private static bool AllLinksOneHost(DownloadJob job)
+        {
+            if (job == null)
+            {
+                return false;
+            }
+            string host = HostOf(job.Url);
+            if (string.IsNullOrEmpty(host))
+            {
+                return false;
+            }
+            if (job.AlternateUrls != null)
+            {
+                foreach (string u in job.AlternateUrls)
+                {
+                    string h = HostOf(u);
+                    if (!string.IsNullOrEmpty(h) && h != host)
+                    {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
         /// <summary>重新取链次数的默认值（小文件）。</summary>
         private const int MaxLinkRefreshes = 5;
+
+        /// <summary>
+        /// 降速自愈连续这么多次都没把速度拉回掉速线，就停止换链。
+        /// </summary>
+        /// <remarks>
+        /// 🚨 2026-11-22：换链是有代价的 —— 每次都要「未完成分片同时断流、用新链重连」，
+        /// 实测一轮 3 分钟换来 12 次，速度从没回升（7.0 → 6.3 → 4.3 → 3.7 → 3.6 → 4.2 → 4.6）。
+        /// 服务端按 IP 限的总量绕不过去，继续换只是把已经慢的吞吐再砍一刀。
+        /// 到点就停，按服务端愿意给的速度跑完。
+        /// </remarks>
+        private const int MaxFutileHeals = 2;
 
         /// <summary>
         /// 重新取链次数的硬上限（防死循环）。
