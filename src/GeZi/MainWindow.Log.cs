@@ -459,6 +459,12 @@ namespace GeZi
             // 先做纯内存裁剪（它可能报告「需要整体重建」）
             bool trimmed = TrimLogLines();
 
+            // 🚨 2026-11-22：增量 AppendText 会让 LogBox 的行数无限长下去，
+            //   而 LogBox 是 Wrap TextBox —— 行数越多，后面每一帧的折行越贵。
+            //   累积到一定条数就整体重建一次（重建走 LogVisibleMaxLines 上限，行数回到 800）。
+            if (!_logViewDirty && _logAll.Count - _logRenderedCount >= 200)
+                _logViewDirty = true;
+
             if (!IsLogViewOnScreen())
             {
                 // 没人在看 —— 不碰控件。这样就彻底消掉了「后台每 200ms 全量折行」。
@@ -591,21 +597,36 @@ namespace GeZi
                 //   2000 行时是 O(n²)，反而比一次性赋值更卡（用户实测仍卡）。
                 //   正解：先在内存里拼好整个字符串，**一次**赋给 LogBox.Text，
                 //   只触发一次布局/折行；再 ScrollToEnd。
-                var sb = new StringBuilder();
-                int start = 0;
-                if (_logAll.Count > LogMaxLines)
-                {
-                    start = _logAll.Count - LogMaxLines;
-                    sb.Append("…（更早的日志已省略，仅保留最近 ")
-                      .Append(LogMaxLines).Append(" 行）").Append(Environment.NewLine);
-                }
-                for (int i = start; i < _logAll.Count; i++)
+                // 🚨🚨 2026-11-22 修「切到详细卡两秒、切回简单不卡」（用户实测）：
+                //   两个方向走的是同一个函数，差别全在**渲染行数**：
+                //   详细档把 2000 行 [详] 全部上屏，简单档只剩一百多行。
+                //   LogBox 是 TextWrapping="Wrap" 的 TextBox，一次赋 2000 行要
+                //   逐行按栏宽折行排版，两秒就是这么来的（诊断包实测：简单 87 行 / 详细 1079 行）。
+                //   正解：**按可见行数截断**，详细档也最多渲染最近 LogVisibleMaxLines 行。
+                //   完整的详细历史仍在 GeZi.log 和诊断包里，界面只留看得完的那一段。
+                var visible = new List<LogLine>(LogVisibleMaxLines);
+                int omitted = 0;
+                for (int i = _logAll.Count - 1; i >= 0; i--)
                 {
                     var l = _logAll[i];
-                    if (!l.Trace && (_logVerbose || !l.Detail))
-                        sb.Append(l.Text).Append(Environment.NewLine);
+                    if (l.Trace || (!_logVerbose && l.Detail)) continue;
+                    if (visible.Count >= LogVisibleMaxLines) { omitted++; continue; }
+                    visible.Add(l);
+                }
+                visible.Reverse();
+
+                var sb = new StringBuilder();
+                if (omitted > 0)
+                {
+                    sb.Append("…（更早的 ").Append(omitted)
+                      .Append(" 行已省略，完整日志见 GeZi.log 与诊断包）").Append(Environment.NewLine);
+                }
+                for (int i = 0; i < visible.Count; i++)
+                {
+                    sb.Append(visible[i].Text).Append(Environment.NewLine);
                 }
                 string text = sb.ToString();
+                _logRenderedCount = _logAll.Count;
                 // 反复快速切档位时内容没变就不重新赋值，避免无谓布局
                 if (!string.Equals(LogBox.Text, text, StringComparison.Ordinal))
                 {

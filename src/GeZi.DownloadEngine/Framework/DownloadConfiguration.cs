@@ -1091,6 +1091,10 @@ public class DownloadConfiguration : ICloneable, INotifyPropertyChanged
     /// 取值理由：一轮重试的退避是 150ms→5s 指数增长，30 轮约等于「连续十几分钟毫无进展」，
     /// 正常网络抖动绝不可能连续 30 轮零字节。设 0 或负数表示关闭熔断（退回旧行为）。
     /// </para>
+    /// <para>
+    /// 🚨 2026-11-22：达到本阈值后**不再判死整个任务**，只让这一片歇
+    /// <see cref="StalledChunkCooldownSeconds"/> 秒、把连接让给别的分片，到点自动重试。
+    /// </para>
     /// </summary>
     public int StalledChunkRounds
     {
@@ -1098,6 +1102,28 @@ public class DownloadConfiguration : ICloneable, INotifyPropertyChanged
         set
         {
             _stalledChunkRounds = value;
+            OnPropertyChanged();
+        }
+    }
+
+    private int _stalledChunkCooldownSeconds = 30;
+
+    /// <summary>
+    /// 一片连续无进展被熔断后，让路歇多少秒再自动重试（2026-11-22）。
+    /// <para>
+    /// 背景：迅雷按并发数限流时，个别分片会被持续回 503，而其余分片照常下、总进度在涨。
+    /// 原来这种「一片被限流」会直接抛出 <c>ChunkStalledException</c> 把整个任务判死，
+    /// 用户看到的就是进度归零、重新开始（实测 12:31~12:45 连续九次）。
+    /// 现在只让这一片退场，冷却到点由 worker 自动放回队列，任务继续推进。
+    /// </para>
+    /// <para>设 0 或负数表示冷却即刻结束（下一轮 worker 立刻重试它）。</para>
+    /// </summary>
+    public int StalledChunkCooldownSeconds
+    {
+        get => _stalledChunkCooldownSeconds;
+        set
+        {
+            _stalledChunkCooldownSeconds = value;
             OnPropertyChanged();
         }
     }

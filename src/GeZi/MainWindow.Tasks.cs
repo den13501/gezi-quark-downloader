@@ -477,7 +477,20 @@ namespace GeZi
                 //   真实进度不会丢：恢复时下一帧自然追上。
                 if (!keepPaused)
                 {
-                    item.Percent = u.Progress.Percent;
+                    // 🚨🚨 2026-11-22 修「界面一瞬间归零」（用户诊断包 + 截图实测）：
+                    //   引擎的 Percent = Done * 100 / Total，**Total 为 0 时返回 0**。
+                    //   而每次 service 重建（失败重试 / 降速自愈换链）之后，新实例
+                    //   头几帧还没拿到文件总长，Total 就是 0 —— 界面照抄这个 0，
+                    //   于是进度条从 41.6% 一把掉到 0、文本变成「—」，
+                    //   等续传快照读回来（3~10 秒后）才跳回 42.4%。
+                    //   日志里那两处「总进度 —」就是它（用户 12:35:09、本机 13:39:01）。
+                    //   总长未知时保留上一次的真实百分比和已下字节，只更新速度。
+                    if (u.Progress.Total > 0)
+                    {
+                        item.Percent = u.Progress.Percent;
+                        item.Done = u.Progress.Done;
+                        item.Total = u.Progress.Total;
+                    }
                     item.Speed = u.Progress.Speed;
                     // 🚨 2026-11-07：界面显示用 5 秒平滑速度；调度水位仍读 item.Speed。
                     item.DisplaySpeed = u.Progress.DisplaySpeed;
@@ -486,8 +499,6 @@ namespace GeZi
                     // 风控参谋：维护「本次任务峰值速度」，终态采集时用它当样本值
                     //（收尾那一帧速度趋近 0，没参考价值）。
                     item.TrackPeak(u.Progress.DisplaySpeed);
-                    item.Done = u.Progress.Done;
-                    item.Total = u.Progress.Total;
                 }
 
                 // 🚨 2026-11-02：Total 首次拿到正数时，**强制**把 Pending 落一次盘。

@@ -155,21 +155,30 @@ internal class ChunkDownloader
             // 被 CDN 限速到 0 的连接会永远在「失败 → 退避 → 重连 → 再失败」里打转，
             // 界面卡在 99.x% 看起来像死机（用户 issue #21「下载到 99.7% 就没反应了」）。
             //
-            // ⚠️ 熔断 ≠ 判失败：抛 ChunkStalledException 只是让本轮下载收手，
-            //    上层会照常 SaveResumeSnapshotAsync + 把任务标成「失败（可继续）」，
-            //    用户点重试/重启软件就能从断点接着下，一个字节都不会白下。
+            // 🚨🚨 2026-11-22 改成分片级隔离（用户诊断包实测）：
+            //   原来这里抛 ChunkStalledException，异常一路抛到 worker → 取消全局 →
+            //   **整个任务判死**。而迅雷按并发限流时，往往是「个别分片持续 503、
+            //   其余十五路照常下、总进度还在涨」—— 一片被限流就打断整个任务，
+            //   于是 12:31~12:45 连续九次「融合引擎失败 → 自动重试 → 再从 41% 爬」。
+            //   现在改成：只让这一片退场歇一会儿（连接立刻让给别的分片），
+            //   冷却到点由 worker 自动放回队列重试。任务本身一秒都不中断。
             int stallRounds = _configuration.StalledChunkRounds;
             if (stallRounds > 0)
             {
                 int rounds = Chunk.MarkNoProgress();
                 if (rounds >= stallRounds)
                 {
+                    int cooldown = _configuration.StalledChunkCooldownSeconds;
+                    Chunk.MarkCooldown(cooldown);
+                    // 计数当场清零：冷却结束重试时重新给满一整窗机会，
+                    // 否则它带着 30 回来，第一次失败就又是 31 → 立刻再熔断，永远循环。
+                    Chunk.TouchProgress();
                     _logger?.LogWarning(
                         $"分片 {Chunk.Id} 连续 {rounds} 轮没有任何进展"
-                        + $"（已下 {Chunk.Position}/{Chunk.Length}），本轮收手；"
-                        + "续传点已保留，重试可从断点继续，不会重下。");
-                    throw new ChunkStalledException(
-                        $"分片连续 {rounds} 轮没有进展（已下 {Chunk.Position}/{Chunk.Length} 字节）。");
+                        + $"（已下 {Chunk.Position}/{Chunk.Length}），"
+                        + $"让出连接 {cooldown} 秒，其它分片继续；"
+                        + "到点自动重试，续传点已保留，不会重下。");
+                    return Chunk;
                 }
             }
 
@@ -249,6 +258,26 @@ internal class ChunkDownloader
                     {
                         throw new LinkRefreshedException(
                             $"分片 {Chunk.Id} 收到 {response.StatusCode}，已换新直链原地重试", response.StatusCode);
+                    }
+                }
+
+                // 🚨 2026-11-22：502/503/504 也走换链。
+                //   实测（用户诊断包 12:31~12:45）迅雷按并发限流时，个别分片会被持续回 503，
+                //   而它们往往只是被分配到了某一条已经过载的直链/节点 —— 换一条链立刻就好。
+                //   ⚠️ 与 401/403 的关键差别：这里**记一轮无进展**。
+                //     401/403 是「签名到期」，换了就一定好，不该计入；
+                //     503 可能是服务端整体不可用，换链也救不回来，必须有界，
+                //     否则会在「换链 → 还是 503 → 再换链」里空转（不吃退避、不计数）。
+                //     计满 30 轮后由上面的熔断让这一片歇会儿，把连接让给别的分片。
+                if (response.StatusCode == 502 || response.StatusCode == 503 || response.StatusCode == 504)
+                {
+                    string fresh = await _configuration.TryRefreshLinkAsync(cancelToken)
+                        .ConfigureAwait(false);
+                    if (!string.IsNullOrEmpty(fresh) && downloadRequest.Redirect(fresh))
+                    {
+                        Chunk.MarkNoProgress();
+                        throw new LinkRefreshedException(
+                            $"分片 {Chunk.Id} 收到 {response.StatusCode}，已换新直链重试", response.StatusCode);
                     }
                 }
 

@@ -5,6 +5,40 @@
 
 ---
 
+## 2026-11-22 单分片 503 不再判死整任务 + 界面不再一瞬间归零 + 切详细不再卡两秒
+
+**用户诉求**：「在 ui 层面上用户还是能看到一瞬间的归零」「切到详细会卡两秒」+ 一份 13:32 诊断包。
+
+**根因（两条链，都有日志实证）**
+- 判死链：迅雷按 16 路并发限流，个别分片持续 503（0107/0130/0131），其余十五路正常下、总进度 35.5%→40.8% 还在涨；
+  但 `ChunkDownloader` 的「连续 30 轮无进展」直接抛 `ChunkStalledException` → worker 取消全局 → **整个任务失败**。
+  11:18、12:01、12:28、12:30、12:32、12:37、12:39、12:42、12:44 共九次，每次都从 41% 重来。
+- 归零链：`Percent = Total > 0 ? Done*100/Total : 0`。service 重建（失败重试 / 降速自愈）头几帧拿不到总长，
+  `Total = 0` → `Percent = 0` → 任务行照抄 → 进度条归零、文本变「—」，3~10 秒后才跳回真实值。
+  证据：用户日志 12:35:09「总进度 —」→ 12:35:19「42.4%」；本机日志 13:39:01「总进度 —」。
+- 切档卡顿：`OnLogLevelChanged` 两个方向走同一个 `RebuildLogBox`，差别全在渲染量 —— 同一天日志里简单 87 行、详细 1079 行，
+  `LogBox` 是 `TextWrapping="Wrap"` 的 TextBox，一次赋 2000 行要逐行折行排版。
+
+**改了什么**
+- `Chunk`：新增 `MarkCooldown` / `IsCoolingDown` / `CooldownRemainingMs` / `ClearCooldown`；`Clear()` 一并重置计数与冷却。
+- `DownloadConfiguration.StalledChunkCooldownSeconds`（默认 30 秒）。
+- `ChunkDownloader`：熔断不再抛异常，改为 `MarkCooldown` + 计数清零 + **正常返回**；
+  502/503/504 也走 `TryRefreshLinkAsync` 换链，但**记一轮无进展**（有界，避免服务端整体不可用时无限换链空转）。
+- `DownloadService` worker `finally`：冷却中的分片延迟 `cooldownMs` 后再放回队列，连接立刻释放给别的分片。
+- `MainWindow.Tasks.cs`：`Total <= 0` 的帧只更新速度，不覆盖 `Percent` / `Done` / `Total`。
+- 日志：`LogVisibleMaxLines = 800` 按**可见行**截断（顶部注明省略条数指向 GeZi.log）；增量 `AppendText` 累积 200 条整体重建一次。
+- 自检加 12 条 `chunk.cool_*` / `chunk.stall_*` / `chunk.clear_*`。
+
+**验证**：Rebuild 0 错误（仅既有 MSB3836）；`SELFTEST_OK` 744 项；部署 md5 `a2f98c32` 与 bin 一致；
+包 `artifacts/test/GeZi-v2.4.4-win-x64.zip` SHA-256 `c5f48738…`，包内 exe 与 bin 的 SHA-256 均为 `96e92982…`。
+
+**什么没验证**：没在真机 503 环境跑过「一片被熔断 → 让路 30 秒 → 自动回队 → 任务不中断」；也没实测切详细是否真回到几十毫秒（只能靠行数推算）。
+另外 `ChunkStalledException` 现在没有抛出点，类保留但已成死代码，等真机确认后再删。
+
+**下一步**：真机跑迅雷限流的大文件，确认日志出现「让出连接 30 秒，其它分片继续」而不是「融合引擎失败」，且任务全程不失败、进度不回零。
+
+---
+
 ## 2026-11-22 换链改成「分片级」：速度与连接不再重来
 
 **用户诉求**：「每次换链都会让线程以及速度重新开始，希望在无形中就已经换好链」。

@@ -163,6 +163,8 @@ public class Chunk
     {
         Position = 0;
         FailoverCount = 0;
+        NoProgressRounds = 0;
+        ClearCooldown();
     }
 
     /// <summary>
@@ -185,6 +187,46 @@ public class Chunk
     public int MarkNoProgress()
     {
         return ++NoProgressRounds;
+    }
+
+    /// <summary>
+    /// 本片因连续无进展而「让路歇一会儿」的截止时刻（<see cref="DateTime.UtcNow"/> 基准）。
+    /// <para>
+    /// 🚨 2026-11-22 用户红线「永远不要判死，永远有重试可能」：
+    /// 一片被服务端 503 拦住时，原来直接抛 <c>ChunkStalledException</c> 把**整个任务**判死，
+    /// 于是其余十几路正常下载也被一起打断、界面从头再来。现在改成只让这一片歇一会儿：
+    /// 连接立刻释放给别的分片，冷却到点后由 worker 自动放回队列重试，进度一个字节不丢。
+    /// </para>
+    /// </summary>
+    private long _cooldownUntilTicks;
+
+    /// <summary>让这一片歇 <paramref name="seconds"/> 秒再重试（只影响它自己）。</summary>
+    public void MarkCooldown(int seconds)
+    {
+        if (seconds <= 0) return;
+        Interlocked.Exchange(ref _cooldownUntilTicks,
+            DateTime.UtcNow.AddSeconds(seconds).Ticks);
+    }
+
+    /// <summary>这一片此刻是否还在让路冷却中。</summary>
+    public bool IsCoolingDown => Interlocked.Read(ref _cooldownUntilTicks) > DateTime.UtcNow.Ticks;
+
+    /// <summary>还要歇多少毫秒（未在冷却时为 0）。</summary>
+    public long CooldownRemainingMs
+    {
+        get
+        {
+            long left = Interlocked.Read(ref _cooldownUntilTicks) - DateTime.UtcNow.Ticks;
+            if (left <= 0) return 0;
+            long ms = left / TimeSpan.TicksPerMillisecond;
+            return ms > 0 ? ms : 1;
+        }
+    }
+
+    /// <summary>冷却结束，清掉标记（worker 放回队列时调用）。</summary>
+    public void ClearCooldown()
+    {
+        Interlocked.Exchange(ref _cooldownUntilTicks, 0L);
     }
 
     /// <summary>

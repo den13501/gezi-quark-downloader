@@ -1297,6 +1297,25 @@ namespace GeZi
         /// </remarks>
         private const int LogMaxLines = 2000;
 
+        /// <summary>
+        /// 日志框**最多渲染**多少行（2026-11-22，用户实测「切到详细卡两秒」）。
+        /// <para>
+        /// <see cref="LogMaxLines"/> 是内存里保留的历史行数；这个是真正塞进
+        /// <c>LogBox.Text</c> 的行数上限。LogBox 是 <c>TextWrapping="Wrap"</c> 的
+        /// TextBox，赋一次值就要把全部行按栏宽重新折行排版 —— 2000 行约两秒，
+        /// 800 行在肉眼可接受的范围内，而「最近 800 行」才是一屏能看到的部分。
+        /// 更早的详细日志去 GeZi.log / 诊断包看。
+        /// </para>
+        /// </summary>
+        private const int LogVisibleMaxLines = 800;
+
+        /// <summary>
+        /// 上一次把日志整体重建进 LogBox 时 <c>_logAll</c> 的条数（2026-11-22）。
+        /// 增量 <c>AppendText</c> 累积到 200 条就整体重建一次，避免 LogBox 的行数
+        /// 无限增长、每帧折行越来越贵。见 <c>FlushLogs</c>。
+        /// </summary>
+        private int _logRenderedCount;
+
 
         /// <summary>
         /// 日志满额后**一次腾出多少行**（批量裁剪的步长）。

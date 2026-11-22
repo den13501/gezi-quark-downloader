@@ -123,6 +123,7 @@ namespace GeZi.SelfTest
         Run("resume_guard", TestResumeGuard);
         Run("hot_link_switch", TestHotLinkSwitch);
         Run("chunk_external_reconnect", TestChunkExternalReconnect);
+        Run("chunk_stall_cooldown", TestChunkStallCooldown);
         Run("adaptive_slow_threshold", TestAdaptiveSlowThreshold);
     Run("overall_slow_gate", TestOverallSlowGate);
     Run("slow_start_gate", TestSlowStartGate);
@@ -2097,6 +2098,60 @@ namespace GeZi.SelfTest
                 "连续置位后第一次应取到");
             Check("chunk.ext_double_second", !c.TakeExternalReconnectRequest(),
                 "标志是布尔语义，连续置位不应留下第二次请求");
+        }
+
+
+        /// <summary>
+        /// 2026-11-22：分片级熔断「让路冷却」的状态机。
+        /// <para>
+        /// 背景（用户诊断包实测）：迅雷限流时个别分片被持续 503，原来抛
+        /// ChunkStalledException 会把整个任务判死，界面归零重来。现在只让受影响的
+        /// 那一片冷却退场，其余分片继续下，到点自动放回队列重试。
+        /// 这里钉住三件容易写错的事：冷却有截止时刻、0 秒不生效、计数能被重置。
+        /// </para>
+        /// </summary>
+        private static void TestChunkStallCooldown()
+        {
+            var c = new Chunk(0, 1024 * 1024 - 1);
+
+            Check("chunk.cool_initial_false", !c.IsCoolingDown,
+                "刚创建的分片不应在冷却中");
+            Check("chunk.cool_initial_zero", c.CooldownRemainingMs == 0,
+                "未冷却时剩余毫秒必须是 0");
+
+            c.MarkCooldown(30);
+            Check("chunk.cool_marked", c.IsCoolingDown,
+                "MarkCooldown(30) 之后必须在冷却中");
+            long left = c.CooldownRemainingMs;
+            Check("chunk.cool_remaining_range", left > 0 && left <= 30000,
+                "剩余毫秒应在 (0, 30000]，实际 " + left);
+
+            c.MarkCooldown(0);
+            Check("chunk.cool_zero_ignored", c.IsCoolingDown,
+                "MarkCooldown(0) 不应清掉已有的冷却");
+
+            c.ClearCooldown();
+            Check("chunk.cool_cleared", !c.IsCoolingDown,
+                "ClearCooldown 之后必须立刻可重试");
+            Check("chunk.cool_cleared_zero", c.CooldownRemainingMs == 0,
+                "清掉冷却后剩余毫秒应回到 0");
+
+            Check("chunk.stall_starts_zero", c.NoProgressRounds == 0,
+                "新分片的无进展计数应为 0");
+            for (int i = 0; i < 30; i++) c.MarkNoProgress();
+            Check("chunk.stall_reaches", c.NoProgressRounds == 30,
+                "连续标记 30 轮后计数应为 30");
+            c.TouchProgress();
+            Check("chunk.stall_touch_resets", c.NoProgressRounds == 0,
+                "真正读到数据后计数必须清零，否则会带着 30 回来立刻再熔断");
+
+            for (int i = 0; i < 5; i++) c.MarkNoProgress();
+            c.MarkCooldown(10);
+            c.Clear();
+            Check("chunk.clear_resets_stall", c.NoProgressRounds == 0,
+                "Clear() 必须重置无进展计数");
+            Check("chunk.clear_resets_cool", !c.IsCoolingDown,
+                "Clear() 必须清掉冷却标记");
         }
 
 

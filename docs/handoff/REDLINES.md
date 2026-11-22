@@ -186,3 +186,26 @@ ETag 探测不到、文件总长当时还没测出来，都是**常态**（CDN �
 启动**不许**把 `[诊] ` 行回填进界面（历史上就是它让用户一开机就看到昨天几百条重试）。
 日常级参与通用去重（45 秒窗口，结果性信息豁免）。
 位置：`MainWindow.Log.cs` 的 `IsDiagnosticOnly` / `IsDuplicateCandidate` / `FlushLogs` / 恢复分支。
+
+**41. 熔断只能「让这一片歇会儿」，绝不许把整个任务判死。**
+迅雷/夸克按并发限流时，个别分片被持续回 503，而其余十几路照常下、总进度还在涨 ——
+2026-11-22 之前的实现是「这一片连续 30 轮没下动 → 抛 `ChunkStalledException` → worker 取消全局 → 任务失败」，
+用户一天内被这样打断九次（12:31~12:45），每次都得从 41% 重来。
+规则：达阈值只调 `Chunk.MarkCooldown(StalledChunkCooldownSeconds)` 并**正常返回**，
+worker 在 `finally` 里看到冷却就延迟放回队列，连接立刻让给别的分片；冷却结束自动重试，续传点不动。
+`NoProgressRounds` 必须在设冷却时清零（否则带着 30 回来立刻再熔断）。502/503/504 走换链，但**要记一轮无进展**（有界）。
+位置：`Chunk.MarkCooldown` / `IsCoolingDown`、`ChunkDownloader` 熔断分支、`DownloadService` worker `finally`。
+
+**42. 总长未知的进度帧不许覆盖界面百分比。**
+引擎 `DownloadProgress.Percent = Total > 0 ? Done*100/Total : 0`；
+每次 service 重建（失败重试 / 降速自愈）头几帧拿不到总长，Percent 就是 0 ——
+界面照抄就是「进度条归零、文本变 —」，3~10 秒后才跳回真实值（用户截图 41.6% → 0 → 42.4%）。
+规则：`u.Progress.Total <= 0` 时只更新速度，不碰 `Percent` / `Done` / `Total`。
+位置：`src/GeZi/MainWindow.Tasks.cs` 的进度更新分支。
+
+**43. 日志框（Wrap TextBox）一次渲染不超过 800 行。**
+`LogMaxLines = 2000` 是**内存**历史上限；真正塞进 `LogBox.Text` 的必须另行截断，
+否则切「详细」时 2000 行一次折行要两秒（诊断包实测：简单 87 行 / 详细 1079 行，用户报「切详细卡两秒」）。
+规则：按**过滤后的可见行**保留最近 `LogVisibleMaxLines = 800` 条，顶部注明省略条数指向 GeZi.log；
+增量 `AppendText` 累积 200 条就整体重建一次，防止行数无限增长。
+位置：`MainWindow.Log.cs` 的 `RebuildLogBox` / `FlushLogs`、`MainWindow.xaml.cs` 的两个常量。

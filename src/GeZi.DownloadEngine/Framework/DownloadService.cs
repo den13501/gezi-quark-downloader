@@ -2481,8 +2481,31 @@ public class DownloadService : AbstractDownloadService
                         //   让 AllChunksDone() 恒 false → 所有 worker 空转死循环（卡 99%）。
                         //   正常情况第 1/2 层已把提前 EOF 转成可重试异常，这里只是最后一道
                         //   保险：任何漏网之鱼都不会让分片永久脱离队列。
+                        //
+                        // 🚨 2026-11-22：被熔断「让路」的分片先歇着，到点再放回队列。
+                        //   这样连接立刻释放给健康分片，任务一秒都不中断；
+                        //   冷却结束自己回来，续传点还在，一个字节都不重下。
                         if (!chunk.IsDownloadCompleted())
-                            queue.Enqueue(chunk);
+                        {
+                            long cooldownMs = chunk.CooldownRemainingMs;
+                            if (cooldownMs > 0)
+                            {
+                                _ = Task.Run(async () =>
+                                {
+                                    try { await Task.Delay((int)cooldownMs).ConfigureAwait(false); }
+                                    catch { }
+                                    finally
+                                    {
+                                        chunk.ClearCooldown();
+                                        queue.Enqueue(chunk);
+                                    }
+                                });
+                            }
+                            else
+                            {
+                                queue.Enqueue(chunk);
+                            }
+                        }
                     }
                 }
             }, cancel);
