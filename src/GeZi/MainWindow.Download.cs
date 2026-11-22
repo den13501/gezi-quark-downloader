@@ -89,10 +89,13 @@ namespace GeZi
             try
             {
                 string text = DateTime.Now.ToString("HH:mm:ss") + "  " + msg;
+                // 诊断级：引擎的分片级噪音 —— 连「详细」视图都不显示，只落盘进诊断包。
+                bool trace = detail && IsDiagnosticOnly(msg);
                 _logQueue.Enqueue(new LogLine
                 {
                     Text = text,
                     Detail = detail,
+                    Trace = trace,
                 });
                 // 2026-10-26 用户诉求「日志与下载记录持久化，退出重进不丢」：
                 // 下载记录/解析历史本来就在 GeZi.state.json 里，只有运行日志是纯内存的。
@@ -103,7 +106,10 @@ namespace GeZi
                 //    拿到的人在有效期内能直接下别人的文件。
                 //    ⚠️ 只有落盘这一路脱敏，**界面 LogBox 保留原文** ——
                 //       界面上看到的确切内容用户自己负责，而文件会离开这台机器。
-                LogStore.Append(LogRedactor.Redact((detail ? "[详] " : "") + text));
+                // 落盘前缀：诊断级 [诊]、专业级 [详]、日常级不加。
+                // GeZi.log 是**全量**的，用户反馈问题时整份发过来即可。
+                LogStore.Append(LogRedactor.Redact(
+                    (trace ? "[诊] " : (detail ? "[详] " : "")) + text));
             }
             catch { }
         }

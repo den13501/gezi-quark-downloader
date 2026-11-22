@@ -118,7 +118,7 @@ namespace GeZi
             //    用户操作结果、任务结果一条都不合并。
             //    反复切网盘时「目录加载完成 / 已切换到 X」能刷几十行，
             //    反复切主题时「外观已切换」同理 —— 这些不是核心信息。
-            if (IsHighFrequencyUiLog(msg))
+            if (IsDuplicateCandidate(msg))
             {
                 string key = "ui:" + LogDupKey(msg);
                 bool emit = false;
@@ -133,7 +133,7 @@ namespace GeZi
                         _logDupCount[key] = 0;
                         emit = true;
                     }
-                    else if ((now - since) >= TimeSpan.FromSeconds(15))
+                    else if ((now - since) >= TimeSpan.FromSeconds(45))
                     {
                         int n;
                         _logDupCount.TryGetValue(key, out n);
@@ -155,17 +155,36 @@ namespace GeZi
             EnqueueLog(msg, detail: false);
         }
 
-        /// <summary>明确的高频 UI 过程日志（只这几类参与合并，核心结果一律不拦）。</summary>
-        private static bool IsHighFrequencyUiLog(string msg)
+        /// <summary>
+        /// **诊断级**：只进诊断包（GeZi.log），「简单」和「详细」两个视图都不显示。
+        /// <para>
+        /// 判据落在**文本前缀**上，因为引擎日志进来时只有字符串（级别在
+        /// <c>ActionLogger</c> 那侧已经折进 <c>[警告]</c> / <c>[调试]</c> 标签里）。
+        /// 这几类是实测最吵的：分片慢连接换连、掉队重连、读取超时重试、
+        /// h2 通道档位、连接租约、续传命中扫描 —— 一条大文件能刷出上千行，
+        /// 用户点开「详细」就以为程序一直在出错。
+        /// </para>
+        /// </summary>
+        private static bool IsDiagnosticOnly(string msg)
         {
             if (string.IsNullOrEmpty(msg)) return false;
-            return msg.IndexOf("目录加载完成", StringComparison.Ordinal) >= 0
-                || msg.IndexOf("目录来自缓存", StringComparison.Ordinal) >= 0
-                || msg.IndexOf("已切换到 ", StringComparison.Ordinal) >= 0
-                || msg.IndexOf("外观已切换", StringComparison.Ordinal) >= 0
-                || msg.IndexOf("外观已设为跟随系统", StringComparison.Ordinal) >= 0
-                || msg.IndexOf("正在校验登录态", StringComparison.Ordinal) >= 0
-                || msg.IndexOf("正在自动登录", StringComparison.Ordinal) >= 0;
+            return msg.StartsWith("[调试]", StringComparison.Ordinal)
+                || msg.StartsWith("[警告]", StringComparison.Ordinal)
+                || msg.StartsWith("[h2]", StringComparison.Ordinal)
+                || msg.StartsWith("[信息] 续传命中", StringComparison.Ordinal)
+                || msg.StartsWith("[信息] 收尾", StringComparison.Ordinal)
+                || msg.IndexOf("连接租约", StringComparison.Ordinal) >= 0;
+        }
+
+        /// <summary>
+        /// 只有 White-list 之外的内容参与合并 —— 结果性信息（完成/删除/校验）重复也每条都留。
+        /// 2026-11-22 从「7 类 UI 白名单」改成**所有日常级都参与**：
+        /// 实测「自动登录 72 次 / 登录成功 78 次 / 阻止休眠 56 次 / 已加入队列 71 次」
+        /// 全落在简单视图里，用户看到的日志就像程序一直在重复做同一件事。
+        /// </summary>
+        private static bool IsDuplicateCandidate(string msg)
+        {
+            return !string.IsNullOrEmpty(msg) && !LogDupExempt(msg);
         }
 
 
@@ -429,8 +448,8 @@ namespace GeZi
             while (n < 500 && _logQueue.TryDequeue(out item))
             {
                 _logAll.Add(item);   // 全量历史始终收（切「详细」要能补显）
-                // 日常模式跳过专业级行
-                if (_logVerbose || !item.Detail)
+                // 诊断级永不上屏；专业级只在「详细」模式显示
+                if (!item.Trace && (_logVerbose || !item.Detail))
                 {
                     sb.Append(item.Text).Append(Environment.NewLine);
                 }
@@ -583,7 +602,7 @@ namespace GeZi
                 for (int i = start; i < _logAll.Count; i++)
                 {
                     var l = _logAll[i];
-                    if (_logVerbose || !l.Detail)
+                    if (!l.Trace && (_logVerbose || !l.Detail))
                         sb.Append(l.Text).Append(Environment.NewLine);
                 }
                 string text = sb.ToString();
@@ -623,6 +642,12 @@ namespace GeZi
                 foreach (var raw in lines)
                 {
                     if (string.IsNullOrEmpty(raw)) continue;
+                    // 🚨 2026-11-22：诊断级历史**不回填**。
+                    //   原来把文件里最近 2000 行全塞进界面，于是用户一启动就看见
+                    //   昨天几百条分片重试 —— 「怎么一直在出错」的印象就是这么来的。
+                    //   要看历史就去看 GeZi.log / 诊断包，界面只留该给用户看的。
+                    if (raw.StartsWith("[诊] ", StringComparison.Ordinal))
+                        continue;
                     bool detail = raw.StartsWith("[详] ", StringComparison.Ordinal);
                     _logAll.Add(new LogLine
                     {

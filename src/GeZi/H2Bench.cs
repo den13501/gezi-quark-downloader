@@ -49,15 +49,19 @@ namespace GeZi
         /// <summary>命中命令行开关则执行并返回 true（调用方应直接退出，不要建主窗口）。</summary>
         public static bool TryRun(string[] args)
         {
-            try
-            {
-                LogStore.Append("[h2bench] try args=" + (args == null ? "null" : string.Join("|", args)));
-            }
-            catch { }
             if (args == null || args.Length == 0)
                 return false;
             if (!string.Equals(args[0], Switch, StringComparison.OrdinalIgnoreCase))
                 return false;
+            // 🚨 2026-11-22：这行原来在「判断是否是基准开关」**之前**就打，于是
+            //   普通用户每启动一次就往日志里多一行 "[h2bench] try args="
+            //   （实测 68 行，全是噪音且带英文，看着像内部报错）。
+            //   现在只有真的带 --h2bench 跑基准时才记。
+            try
+            {
+                LogStore.Append("[h2bench] args=" + string.Join("|", args));
+            }
+            catch { }
 
             // 报告落到与 GeZi.log 同目录（那里一定有写权限），
             // 另在 LocalAppData 留一份副本 —— 两条路都试，谁能写用谁。

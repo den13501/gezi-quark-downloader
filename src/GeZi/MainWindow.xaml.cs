@@ -1211,7 +1211,17 @@ namespace GeZi
         private sealed class LogLine
         {
             public string Text;
+            /// <summary>true = 专业级（点「详细」才显示）。</summary>
             public bool Detail;
+            /// <summary>
+            /// true = **只进诊断包**：连「详细」视图都不显示，只有 GeZi.log / 诊断包里有。
+            /// <para>
+            /// 2026-11-22 用户要求：「简单和详细日志都减少，真正全部的日志留在诊断包里」。
+            /// 原来只有两级，而引擎的分片级警告（慢连接换连、掉队重连、读取超时）
+            /// 全落在「详细」里 —— 用户一点详细就是满屏重试，误以为程序坏了。
+            /// </para>
+            /// </summary>
+            public bool Trace;
         }
 
 
