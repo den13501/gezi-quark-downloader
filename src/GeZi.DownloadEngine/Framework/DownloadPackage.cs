@@ -51,9 +51,35 @@ public class DownloadPackage : IDisposable
     {
         get
         {
-            if (Storage != null && Storage.Name == "sequential")
-                return Storage.Length;
+            // 🚨 2026-11-22：顺序写原来返回 Storage.Length（已连续刷盘偏移），
+            //   于是「进度」和「速度」是两把尺子：速度按网络算，进度按磁盘前缀算。
+            //   512 路并发时头片要几十秒才完成，界面就会出现「8 MB/s 却只有 3.9%」，
+            //   最后一次性跳到 100%（实测 117MB / 512 路）。
+            //   现在统一用「已接收」当进度，与速度同源，也和 aria2（completedLength 含
+            //   in-flight）、gopeed（各连接 Downloaded 累加）的口径一致。
+            //   磁盘事实没有丢：完成判据仍然看 Storage.Length + 校验，播放判据看前缀，
+            //   谁都不冒充谁（红线 13）。
+            //   共写本来就是返回 ReceivedBytesSize，这一改对它零影响。
             return ReceivedBytesSize;
+        }
+    }
+
+    /// <summary>
+    /// 已连续写入磁盘的字节数（顺序写 = 可信任的前缀；共写 = 文件长度，预分配后恒为总长）。
+    /// 供完成判据、播放判据与界面「已写入」使用，**不再参与进度百分比**。
+    /// </summary>
+    public long FlushedBytes
+    {
+        get
+        {
+            try
+            {
+                return Storage != null ? Storage.Length : ReceivedBytesSize;
+            }
+            catch
+            {
+                return ReceivedBytesSize;
+            }
         }
     }
 

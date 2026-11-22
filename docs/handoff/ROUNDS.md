@@ -5,7 +5,37 @@
 
 ---
 
-## 2026-11-22 卡 99% 兜底 + 换链冷却制 + 顺序写去锁
+## 2026-11-22 顺序写进度与速度脱节：头片按并发缩放 + 进度口径统一
+
+**现象**：用户指定顺序写后，117MB / 512 路那一轮显示「8.42 MB/s 却 3.9%」，
+最后 1 秒从 19% 跳到 100%。
+
+**根因**：`ChunkSplitter` 的头片写死 1MB（2026-10-13 为 16~64 路定的）。512 路下
+总带宽摊薄，1MB 头片要约 30 秒才下完（≈整轮下载时长），而顺序写的前缀必须等头片
+完成才推进 —— 于是全程停在几%，收尾一次性跳满。进度与速度本来就是两把尺子
+（速度=网络，进度=已刷盘前缀）。
+
+**改了什么**
+- `ChunkSplitter.Split` 新增 `zoomHead` 参数（**默认 false，共写/老引擎走的原路径一字未改**）：
+  头片数 = min(并发, 512)，片长 = 头区 ÷ 片数，夹在 32KB~1MB。
+  117MB/512 路 → 头片 60KB（原来 1MB），几秒就能推进前缀。
+- `AdaptiveChunkPlanner` 只在 `StorageMode.Sequential` 传 `zoomHead=true`。
+- `DownloadPackage.EffectiveReceivedBytes` 统一返回「已接收」（共写本来就是这个值，
+  零影响）；磁盘事实新增 `FlushedBytes`，完成/播放判据仍读它（红线 13 不破）。
+
+**验证到哪**
+- 编译 0 错误；`SELFTEST_OK`，**772** 条 PASS。新增：`split.shared_unchanged`
+  （共写 × 6 档大小 × 4 档并发，头片必须仍是 1MB 且片数 = min(256, 头区/1MB)）、
+  `split.seq_head_zoomed`、`split.seq_head_parts`、`split.seq_full_coverage`、
+  `split.seq_low_threads_not_finer`（16 路时头片仍 1MB）、`eff.sequential_flushed_*`。
+- 部署 `GeZiRelease`（`6fa313d8`），包 SHA-256 `472d7462`。
+
+**什么没验证**
+- 真机顺序写跑一轮，看前缀是否几秒内开始推进、进度与速度是否对得上。
+- 机械盘数据仍缺失（本机只有 SSD）。
+- 头片变多会让请求数增加（头部最多 512 个请求），对 CDN 的实际影响未测。
+
+
 
 **用户诉求**：① 99% 卡住要有兜底 ② 确认限速期 5 分钟再试一次换链，没提速再等 5 分钟
 ③ 顺序写「固态机械都该能用」，要修好。

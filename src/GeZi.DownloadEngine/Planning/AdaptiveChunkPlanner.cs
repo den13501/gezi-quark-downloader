@@ -58,7 +58,10 @@ namespace GeZi.DownloadEngine.Planning
             // 真正想要的并发由调用方通过 ChunkCount/ParallelCount 传入。
             int threads = config.ChunkCount > 0 ? config.ChunkCount : 1;
 
-            List<(long Start, long End)> ranges = ChunkSplitter.Split(totalFileSize, threads);
+            // 🚨 2026-11-22：只有顺序写需要「头部快点落盘」——它的进度是按连续前缀算的。
+            //   共写不依赖连续性，传 false 就走原规则，片表与以前逐字节相同。
+            bool zoomHead = config.StorageMode == GeZi.DownloadEngine.Storage.StorageMode.Sequential;
+            List<(long Start, long End)> ranges = ChunkSplitter.Split(totalFileSize, threads, zoomHead);
 
             if (ranges.Count == 0)
             {
