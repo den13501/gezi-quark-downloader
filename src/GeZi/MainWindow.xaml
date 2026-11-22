@@ -1297,7 +1297,9 @@
                                         <MenuItem x:Name="TaskRetryItem" Header="重试下载" Click="OnTaskRetry"
                                                   Foreground="{DynamicResource TextPrimaryBrush}">
                                             <MenuItem.Icon>
-                                                <Path Data="{StaticResource IconRefresh}" Stretch="Uniform"
+                                                <!-- 描边版（Lucide refresh-cw）：与旁边「删除」「播放」的描边风格一致。
+                                                     原来用的是实心 IconRefresh 配 Stroke，画出来是一圈杂乱轮廓。 -->
+                                                <Path Data="{StaticResource IconRefreshStroke}" Stretch="Uniform"
                                                       Width="14" Height="14"
                                                       Stroke="{DynamicResource TextPrimaryBrush}" StrokeThickness="1.7"
                                                       StrokeStartLineCap="Round" StrokeEndLineCap="Round"
@@ -2935,7 +2937,7 @@
                                         <StackPanel x:Name="PanStateBusySpinner" Grid.Column="1"
                                                     Orientation="Horizontal" Visibility="Collapsed"
                                                     VerticalAlignment="Center">
-                                            <Path x:Name="PanStateBusySpin" Data="{StaticResource IconRefresh}"
+                                            <Path x:Name="PanStateBusySpin" Data="{StaticResource IconRefreshStroke}"
                                                   Stretch="Uniform" Width="12" Height="12"
                                                   Stroke="{DynamicResource TextTertiaryBrush}" StrokeThickness="1.8"
                                                   RenderTransformOrigin="0.5,0.5">

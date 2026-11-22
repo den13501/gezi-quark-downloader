@@ -296,3 +296,11 @@ UC 单 IP 总带宽 7~8 MB/s、阿里单 IP 2.5 MB/s 硬限，换链换不掉 IP
 不够就 `AppDialog.Show` 让用户选「仍然开始 / 取消」，取消要把刚加的任务行一并移除。
 **兜底原则**：大小未知、盘查不到（UNC / 未就绪）、任何异常 —— 一律放行，检查本身绝不能挡住下载。
 位置：`src/GeZi/MainWindow.Tasks.cs` 的 `EnsureDiskSpaceForJobs` / `FreeSpaceOn`。
+
+**54. `Icons.xaml` 里的实心几何（`IconRefresh`）只能上 `Fill`，绝不能配 `Stroke`。**
+一整套图标都是 Lucide 24×24 描边路径，菜单里统一 `Stroke` + `StrokeThickness=1.7` 渲染；
+唯独 `IconRefresh` 是实心几何（`F1` 前缀 + 闭合环带 + 实心三角）。拿它配 `Stroke`
+画出来是实心图形的一圈轮廓，箭头变成乱线（用户原话「重试图标太丑了」）。
+需要描边场合（菜单图标、旋转 spinner）一律用 `IconRefreshStroke`（Lucide `refresh-cw`）。
+新增图标时先看有没有 `F1` 前缀，有就说明它是填充几何。
+位置：`src/GeZi/Resources/Icons.xaml`、`MainWindow.xaml` 的 `TaskRetryItem` / `PanStateBusySpin`。
