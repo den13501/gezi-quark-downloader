@@ -251,3 +251,13 @@ UC 单 IP 总带宽 7~8 MB/s、阿里单 IP 2.5 MB/s 硬限，换链换不掉 IP
 热切换不重建实例、速度是连续下降的，旧峰值仍然可比，所以只重置 `roundStartTicks` /
 `lowStreak` / `lastEvalTicks`，不碰峰值。
 位置：`FusionDownloader` 热切换成功分支、`DownloadService.RequestReconnectUnfinished`。
+
+**49. 换链之后必须重建连接，否则等于没换；512 路要分批。**
+热切换只改「下一次请求用哪个地址」，在飞的连接全挂旧地址 —— 实测分片 1.45 MB、
+每路 9.2 KB/s 时，要 170 秒才有第一批新请求用上新链。而原来的「重建 service」
+把 512 条连接全换新，速度确实回到 20 兆以上（用户实测对照）。
+规则：换链成功 → 分片多的网盘分批重建（8 批 × 8 秒，全程至少七成在传）、
+分片少的（迅雷 16 路）一次断完。**链池与取链频率的逻辑不许动**（用户明确要求）——
+池轮换是有用的，缺的只是「换完之后连接跟上」。
+位置：`PanHealPolicy.ShouldBatchReconnect`、`DownloadService.RequestReconnectBatch`、
+`FusionDownloader` 热切换成功分支。

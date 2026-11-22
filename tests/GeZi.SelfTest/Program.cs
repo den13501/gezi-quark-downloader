@@ -2113,21 +2113,22 @@ namespace GeZi.SelfTest
         /// </summary>
         private static void TestPanHealPolicy()
         {
-            Check("panheal.xunlei_switch",
-                GeZi.Core.Support.PanHealPolicy.ActionFor(3) == GeZi.Core.Support.SlowHealAction.HotSwitchLink,
-                "迅雷的多链可能跨节点，只有它允许换链");
+            // 2026-11-22 第二轮：四家统一启用换链 —— 真正起作用的是「换完之后连接有没有重建」，
+            // 而不是「换到了哪条链」。链池轮换仍然有用，只是换完必须让连接跟上。
+            foreach (int kind in new[] { 0, 1, 2, 3 })
+            {
+                Check("panheal.switch_" + kind,
+                    GeZi.Core.Support.PanHealPolicy.ActionFor(kind) == GeZi.Core.Support.SlowHealAction.HotSwitchLink,
+                    "四家都要走换链（网盘 #" + kind + "）");
+            }
 
-            Check("panheal.quark_none",
-                GeZi.Core.Support.PanHealPolicy.ActionFor(0) == GeZi.Core.Support.SlowHealAction.None,
-                "夸克多条直链在同一主机，换链无效");
+            Check("panheal.batch_quark",
+                GeZi.Core.Support.PanHealPolicy.ShouldBatchReconnect(0),
+                "夸克 512 路，一次全断就是归零再爬，必须分批");
 
-            Check("panheal.uc_none",
-                GeZi.Core.Support.PanHealPolicy.ActionFor(1) == GeZi.Core.Support.SlowHealAction.None,
-                "UC 按 IP 总带宽限速，换链无效");
-
-            Check("panheal.aliyun_none",
-                GeZi.Core.Support.PanHealPolicy.ActionFor(2) == GeZi.Core.Support.SlowHealAction.None,
-                "阿里按 IP 硬限速，换链无效");
+            Check("panheal.batch_xunlei_off",
+                !GeZi.Core.Support.PanHealPolicy.ShouldBatchReconnect(3),
+                "迅雷只有 16 路，一次断完就是 16 次握手，不分批");
 
             double xunlei = GeZi.Core.Support.PanHealPolicy.FloorBpsFor(3);
             Check("panheal.xunlei_floor", Math.Abs(xunlei - 512 * 1024) < 1,

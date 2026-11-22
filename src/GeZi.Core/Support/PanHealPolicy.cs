@@ -37,22 +37,18 @@ namespace GeZi.Core.Support
     /// 各网盘的「降速自愈」策略表。
     ///
     /// <para>
-    /// 🚨 2026-11-22 为什么必须按网盘分开（用户实测 + 日志实证）：
-    /// 原来四家共用一套「平滑速度跌破 5 MB/s 就换链」，结果对谁都不对 ——
+    /// 🚨 2026-11-22 第二轮（用户实测纠正）：
+    /// 上一版是按「换链能不能换到不同节点」分流的 —— 夸克三条直链同一主机，判成「不换链」。
+    /// 但实测证明真正起作用的是**换链之后连接有没有跟着重建**：
+    /// 换链只改「下一次请求用哪个地址」，512 路在飞连接全挂旧地址，
+    /// 分片 1.45 MB、每路 9.2 KB/s，要 170 秒才轮到新请求 —— 等于没换。
+    /// 而原来的「重建 service」能把 512 条连接全部换新，速度确实回到 20 兆以上。
+    /// ⇒ 所以四家**统一启用换链**，差别只落在「换完怎么重建连接」上（见调用方）：
+    /// 分片多的分批重建，分片少的一次断完。链池与取链频率的逻辑一行不动。
     /// </para>
-    /// <list type="bullet">
-    /// <item><b>夸克</b>：一次取三条直链，日志里明写「分布在 1 个主机」——
-    /// 换链只是换同一台 CDN 上的签名，服务端按主机限速，换哪条都一样。
-    /// 实测 30 MB/s 掉到 4.4 MB/s 后换链，速度一动不动（14:38:30 那轮）。</item>
-    /// <item><b>UC</b>：单 IP 总带宽 7~8 MB/s，换链换不掉 IP。</item>
-    /// <item><b>阿里</b>：单 IP 约 2.5 MB/s 硬限速，同上。</item>
-    /// <item><b>迅雷</b>：并发封 16，限流表现为 503；它的多链有机会换到别的节点，
-    /// 换链是四家里唯一有意义的一家。</item>
-    /// </list>
-    ///
     /// <para>
-    /// 与之配套的是阈值也要分开（<see cref="FloorBpsFor"/>）：迅雷峰值实测只有
-    /// 0.6~1.5 MB/s，拿 5 MB/s 当「掉速线」它永远触发不了；阿里上限 2.5 MB/s 同理。
+    /// 阈值仍按网盘分开（<see cref="FloorBpsFor"/>）：迅雷峰值实测只有 0.6~1.5 MB/s，
+    /// 拿 5 MB/s 当「掉速线」它永远触发不了；阿里单 IP 2.5 MB/s 硬限同理。
     /// </para>
     /// </summary>
     public static class PanHealPolicy
@@ -62,8 +58,9 @@ namespace GeZi.Core.Support
         /// </summary>
         public static SlowHealAction ActionFor(int panKind)
         {
-            // 3 = Xunlei（见 GeZi.Core.Api.PanKind）
-            return panKind == (int)PanKind.Xunlei ? SlowHealAction.HotSwitchLink : SlowHealAction.None;
+            // 四家统一换链（2026-11-22 第二轮）。None 保留给将来真要按网盘关掉时用，
+            // 目前没有任何一家走这条分支 —— 链池轮换是有用的，只是换完必须让连接跟上。
+            return SlowHealAction.HotSwitchLink;
         }
 
         /// <summary>
@@ -92,14 +89,26 @@ namespace GeZi.Core.Support
             switch (panKind)
             {
                 case (int)PanKind.Uc:
-                    return "UC 是按 IP 总带宽限速的，换链换不掉 IP";
+                    return "UC 单 IP 总带宽 7~8 MB/s";
                 case (int)PanKind.Aliyun:
-                    return "阿里是按 IP 硬限速的，换链换不掉 IP";
+                    return "阿里单 IP 约 2.5 MB/s 硬限速";
                 case (int)PanKind.Xunlei:
-                    return "迅雷的多条直链可能落在不同节点";
+                    return "迅雷并发封 16，超了会大面积 503";
                 default:
-                    return "夸克的多条直链都在同一台 CDN 主机上，换链只是换签名";
+                    return "夸克按连接限速，加连接线性有效";
             }
+        }
+
+        /// <summary>
+        /// 换链后重建连接要不要分批（2026-11-22 第二轮）。
+        /// <para>
+        /// 512 路一次全断 = 速度归零再爬；分批（每批 1/8、间隔 8 秒）全程至少七成连接在传，
+        /// 走完同样是全新建连。迅雷只有 16 路，一次断完的代价就是 16 次握手，不值得分批。
+        /// </para>
+        /// </summary>
+        public static bool ShouldBatchReconnect(int panKind)
+        {
+            return panKind != (int)PanKind.Xunlei;
         }
     }
 }

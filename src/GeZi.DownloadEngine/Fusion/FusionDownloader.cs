@@ -540,7 +540,41 @@ namespace GeZi.DownloadEngine
                                             //   4.4 MB/s，峰值永远够不到线，于是**再也不会自愈**，卡死在 4.4。
                                             //   那套「清零」是为「重建一轮、从 0 爬回峰值」设计的；
                                             //   热切换不重建、速度是连续下降的，旧峰值仍然可比，所以不清零。
-                                            int reconnect = healService.RequestReconnectUnfinished();
+                                            // 🚨 2026-11-22 第二轮（用户实测：「之前换链能重新跑到 20 兆，现在不行」）：
+                                            //   真正起作用的不是「换了哪条链」，而是**连接有没有跟着换新** ——
+                                            //   原来的重建 service 会把 512 条连接全部换掉，速度确实回到 20 兆以上；
+                                            //   热切换只改地址，512 条旧连接一个没断，等于没换。
+                                            //   所以换完必须重建连接，而且按分片数量决定要不要分批：
+                                            //   · 分片多（夸克 512 路）：一次全断就是「速度归零再爬」，
+                                            //     分成 8 批、每批间隔 8 秒，全程至少七成连接在传，
+                                            //     走完之后效果与全部重建一样（全新建连 + 全部用新直链）；
+                                            //   · 分片少（迅雷 16 路）：一次断完就是 16 次握手，不值得分批。
+                                            int reconnect;
+                                            bool batched = GeZi.Core.Support.PanHealPolicy.ShouldBatchReconnect(job.PanKind);
+                                            if (batched)
+                                            {
+                                                reconnect = -1;
+                                                var batchService = healService;
+                                                _ = System.Threading.Tasks.Task.Run(async () =>
+                                                {
+                                                    const int BatchCount = 8;
+                                                    const int IntervalMs = 8000;
+                                                    for (int b = 0; b < BatchCount; b++)
+                                                    {
+                                                        try { batchService.RequestReconnectBatch(b, BatchCount); }
+                                                        catch { return; }
+                                                        if (b + 1 >= BatchCount) return;
+                                                        try { await System.Threading.Tasks.Task
+                                                            .Delay(IntervalMs, cancel).ConfigureAwait(false); }
+                                                        catch { return; }
+                                                    }
+                                                });
+                                            }
+                                            else
+                                            {
+                                                reconnect = healService.RequestReconnectUnfinished();
+                                            }
+
                                             roundStartTicks = Environment.TickCount;
                                             lowStreak = 0;
                                             lastEvalTicks = 0;
@@ -553,9 +587,11 @@ namespace GeZi.DownloadEngine
                                             lock (linkPoolGate)
                                                 poolLeft = Math.Max(0, linkPool.Count - linkPoolCursor);
                                             log?.Invoke(string.Format(
-                                                "降速自愈：{0}，{1} 个分片改用新链继续（第 {2} 次，不限次数；池内剩余 {3} 条）",
+                                                batched
+                                                    ? "降速自愈：{0}，未完成分片分 8 批改用新链（每批间隔 8 秒；第 {1} 次，不限次数；池内剩余 {2} 条）"
+                                                    : "降速自愈：{0}，{3} 个分片立即改用新链（第 {1} 次，不限次数；池内剩余 {2} 条）",
                                                 fromPool ? "已切池内下一条直链" : "已换新直链",
-                                                reconnect, healAttempt, poolLeft));
+                                                healAttempt, poolLeft, reconnect));
                                         }
                                         else
                                         {
