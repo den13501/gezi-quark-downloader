@@ -404,7 +404,34 @@ namespace GeZi.DownloadEngine
 
         private async Task RunOneAsync(DownloadJob job, SemaphoreSlim sem, int plannedConcurrency, IProgress<JobUpdate> progress, CancellationToken globalCancel)
         {
-            await sem.WaitAsync(globalCancel).ConfigureAwait(false);
+            // 🚨 2026-11-22：排队等并发槽时也必须能被**单任务取消**打断。
+            //   原来这里只等 globalCancel —— 一个排在第 5 位的任务被用户删掉之后，
+            //   要等前面 4 个跑完才肯退出，界面上「正在删除…」能挂好几分钟。
+            //   现在两条信号赛跑：先拿到槽位就正常开始，先被取消就立刻上报终态。
+            Task waitSlot = sem.WaitAsync(globalCancel);
+            bool cancelledWhileQueued = false;
+            using (var slotWatch = CancellationTokenSource.CreateLinkedTokenSource(job.Cancel.Token))
+            {
+                Task cancelSignal = Task.Delay(Timeout.Infinite, slotWatch.Token);
+                cancelledWhileQueued = await Task.WhenAny(waitSlot, cancelSignal).ConfigureAwait(false) != waitSlot;
+
+                // 拆掉那个无限等待的定时器，并把它抛出的 TaskCanceledException 观察掉
+                slotWatch.Cancel();
+                try { await cancelSignal.ConfigureAwait(false); } catch { }
+            }
+
+            if (cancelledWhileQueued)
+            {
+                // 槽位如果后来还是给了，必须还回去 —— 否则并发槽永久泄漏，
+                // 后面的任务会一直排在这一格后面（表现为「明明没任务在跑却排不进」）。
+                _ = waitSlot.ContinueWith(
+                    t => { if (t.Status == TaskStatus.RanToCompletion) sem.Release(); },
+                    TaskScheduler.Default);
+                Report(progress, job, JobState.Cancelled, "已取消（尚未开始下载）");
+                return;
+            }
+
+            await waitSlot.ConfigureAwait(false);
 
             // 同路径互斥：抢不到就跳过（不排队），避免两个下载器同时写同一个文件。
             //

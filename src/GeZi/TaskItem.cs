@@ -356,6 +356,34 @@ namespace GeZi
             }
         }
 
+        /// <summary>
+        /// 用户已经点了「删除并移除」，但下载器还没真正停下来。
+        ///
+        /// <para>
+        /// 🚨 2026-11-22 用户要求：「只有到这个任务完全被终止的时候才在任务栏把任务删掉，
+        /// 让用户知道这时候才是真正删除了」。原来删除是「发个取消信号 + 立刻把行删掉」，
+        /// 于是行没了、下载器还在收尾（<c>_batchRunning</c> 仍是 true），
+        /// 用户接着点退出就弹「还有下载任务正在运行」—— 看着像程序在胡说。
+        /// </para>
+        /// <para>
+        /// 现在删除走和「取消」同一套时序：先置本标记把行留住（显示「正在删除…」），
+        /// 等引擎回报终态（<c>Cancelled</c>/<c>Failed</c>）才真正移除行并删本地文件。
+        /// </para>
+        /// </summary>
+        private bool _deletePending;
+        public bool DeletePending
+        {
+            get => _deletePending;
+            set
+            {
+                if (_deletePending == value) return;
+                _deletePending = value;
+                OnChanged(nameof(DeletePending));
+                OnChanged(nameof(StatusText));
+                OnChanged(nameof(DetailText));
+            }
+        }
+
         private long _done;
         public long Done
         {
@@ -400,6 +428,10 @@ namespace GeZi
         {
             get
             {
+                // 删除优先于一切状态：用户已经点了删除，这时显示「下载中」「取消中…」都会让人
+                // 以为是操作没生效。等行真的消失，才是"删掉了"。
+                if (DeletePending) return "正在删除…";
+
                 switch (State)
                 {
                     case JobState.Queued: return "排队中";

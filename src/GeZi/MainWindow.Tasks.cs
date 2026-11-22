@@ -428,6 +428,22 @@ namespace GeZi
             if (item == null)
                 return;
 
+            // 🚨 2026-11-22：用户点了删除、引擎也已经真正停下 → 这才是「真的删掉了」的时刻。
+            //   原来行在点删除的那一瞬就没了，这里的终态帧根本找不到行、直接被丢弃，
+            //   于是「行没了但任务还在跑」，退出时还要弹一次「有任务正在运行」。
+            //   三个终态都代表下载器不再持有这个任务：
+            //     Cancelled = 取消成功；Failed = 取消时顺手报的失败（同样是停了）；
+            //     Completed = 点删除那一瞬间刚好下完。
+            //   ⚠️ 这不是「判死」：删是用户自己下的命令，不是失败重试意义上的终局。
+            if (item.DeletePending
+                && (u.State == JobState.Cancelled
+                    || u.State == JobState.Failed
+                    || u.State == JobState.Completed))
+            {
+                FinishDelete(item);
+                return;
+            }
+
             // ⚠️ 用户已按暂停、但下载器还在收尾时，**忽略核心报来的 Downloading**。
             // 核心的 JobProgressAdapter 永远报 Downloading（它只是转发进度，不关心暂停），
             // 不拦的话刚设好的 Paused 会被下一帧覆盖 → 图标先变三角又变回竖杠。
@@ -754,38 +770,38 @@ namespace GeZi
 
             foreach (var t in list)
             {
-                // 只要还在"活着"的状态就先取消（含暂停——见上面的注释）
-                if (t.State == JobState.Downloading || t.State == JobState.Queued
-                    || t.State == JobState.Paused || t.State == JobState.Cancelling)
+                string dest = t.Job.Dest;
+                string name = t.Name;
+
+                // 🚨 2026-11-07：先标记为「已删除」，必须在 SyncPending 之前。
+                //   否则第 ③ 段会把磁盘上那条旧记录捡回来，徽章与 .geziresume 都会复活。
+                MarkPendingDeleted(dest);
+
+                // 「还活着」= 下载器手里还攥着这个任务，必须先取消、且**等它真的停下**。
+                bool alive = t.State == JobState.Downloading || t.State == JobState.Queued
+                             || t.State == JobState.Paused || t.State == JobState.Cancelling;
+
+                if (alive)
                 {
                     // 🚨 必须先置位再取消：取消信号会立刻触发下载器的收尾分支，
                     //    晚了就赶不上「不写续传快照」的判定（2026-11-07 实测竞态）。
                     t.Job.DeleteAndRemoveRequested = true;
                     try { t.Job.CancelJob(); } catch { }
                     t.State = JobState.Cancelling;
+
+                    // 🚨 2026-11-22 用户要求：**行留着，直到任务真的停下**。
+                    //   原来这里直接 RemoveTaskRow，行没了、下载器还在收尾，
+                    //   用户接着点退出就弹「还有下载任务正在运行」—— 看着像程序胡说。
+                    //   现在行显示「正在删除…」，等 OnJobUpdate 收到终态才移除（见 FinishDelete）。
+                    t.DeletePending = true;
+                    ScheduleDeleteWatchdog(t);
+                    continue;
                 }
 
-                string dest = t.Job.Dest;
-                string name = t.Name;
-                // 🚨 2026-11-07：先标记为「已删除」，必须在 SyncPending 之前。
-                //   否则第 ③ 段会把磁盘上那条旧记录捡回来，徽章与 .geziresume 都会复活。
-                MarkPendingDeleted(dest);
+                // 已经是终态（完成/失败/已取消）：没有东西可等，立刻移除。
+                // 不能让用户为一个已经停下的任务多等一个收尾周期。
                 RemoveTaskRow(t);
-                // 后台删除：文件可能较大，且被占用时要等待句柄释放，不能卡 UI 线程。
-                // 删除结束后再回 UI 线程同步一次 pending —— 取消流程可能在这段时间内
-                // 按旧状态又写了一次记录，最后一刀把它清掉。
-                _ = Task.Run(() =>
-                {
-                    DeleteLocalFiles(dest, name);
-                    try
-                    {
-                        Dispatcher.BeginInvoke(new Action(() =>
-                        {
-                            try { SyncPending(); RefreshPendingEntry(); } catch { }
-                        }));
-                    }
-                    catch { }
-                });
+                DeleteLocalFilesAsync(dest, name);
             }
 
             // 🚨 2026-11-06：删完必须**立刻**同步一次 pending 记录。
@@ -796,6 +812,101 @@ namespace GeZi
             //   这里显式同步一次，把这条从磁盘记录里摘掉。
             SyncPending();
             RefreshPendingEntry();
+        }
+
+        /// <summary>删除等待上限（毫秒）。正常取消几百毫秒就结束，等满这个数说明下载器卡死了。</summary>
+        private const int DeleteWaitTimeoutMs = 30000;
+
+        /// <summary>
+        /// 删除流程的**真正收尾**：移除任务行 + 后台删本地文件 + 同步 pending 记录。
+        ///
+        /// <para>
+        /// 两条路都会走到这里：① 引擎回报终态（<c>Cancelled</c>/<c>Failed</c>）—— 正常路径；
+        /// ② 兜底超时 —— 下载器卡死在 I/O 上（卷掉线就是这么卡住的）。
+        /// 幂等：<see cref="TaskItem.DeletePending"/> 归零后重复调用是空操作。
+        /// </para>
+        /// </summary>
+        private void FinishDelete(TaskItem item)
+        {
+            if (item == null || !item.DeletePending) return;
+
+            item.DeletePending = false;
+            string dest = item.Job?.Dest;
+            string name = item.Name;
+            RemoveTaskRow(item);
+            DeleteLocalFilesAsync(dest, name);
+            SyncPending();
+            RefreshPendingEntry();
+        }
+
+        /// <summary>
+        /// 后台删本地文件。
+        /// <para>
+        /// 为什么不卡 UI：文件可能很大，被外部程序（播放器、资源管理器预览）占用时还要等句柄释放。
+        /// 删完回 UI 线程再同步一次 pending —— 取消流程可能在这段时间里按旧状态又写了一次记录。
+        /// </para>
+        /// </summary>
+        private void DeleteLocalFilesAsync(string dest, string name)
+        {
+            if (string.IsNullOrEmpty(dest)) return;
+
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    DeleteLocalFiles(dest, name);
+                }
+                catch (Exception ex)
+                {
+                    // 删除失败只记日志：用户要的是"任务没了"，不该因此升级成任务失败
+                    try { Dispatcher.BeginInvoke(new Action(() => Log("删除本地文件失败: " + ex.Message))); }
+                    catch { }
+                }
+
+                try
+                {
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        try { SyncPending(); RefreshPendingEntry(); } catch { }
+                    }));
+                }
+                catch { }
+            });
+        }
+
+        /// <summary>
+        /// 删除的兜底看门狗：<see cref="DeleteWaitTimeoutMs"/> 内没等到终态，就把行放掉。
+        ///
+        /// <para>
+        /// 没有这条兜底会更糟 —— 下载器在 I/O 上挂死时（磁盘掉线、句柄被系统卡住），
+        /// 终态永远不来，「正在删除…」会永久赖在列表里，用户连清空都做不到。
+        /// </para>
+        /// <para>
+        /// ⚠️ 兜底**不代表任务失败**（项目红线：失败永不判死）：这里只放掉任务行，
+        /// 不去改状态、不去碰引擎，已下载的部分与续传信息仍留在磁盘上，
+        /// 用户下次还能看到/重试。文件清理交给后台，删不掉就记日志让用户手动处理。
+        /// </para>
+        /// </summary>
+        private void ScheduleDeleteWatchdog(TaskItem item)
+        {
+            if (item == null) return;
+
+            var captured = item;
+            Task.Delay(DeleteWaitTimeoutMs).ContinueWith(_ =>
+            {
+                try
+                {
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        if (!captured.DeletePending) return;   // 正常收尾已经处理过
+
+                        Log("删除超时（" + (DeleteWaitTimeoutMs / 1000) + " 秒没等到下载器停下），"
+                            + "任务行已移除，后台收尾与本地清理继续：「" + captured.Name + "」");
+                        FinishDelete(captured);
+                    }));
+                }
+                catch { }
+            });
         }
 
 

@@ -96,3 +96,19 @@ bash（MSYS）下恒定 `MSB3883: 意外的异常` + `拒绝访问`，根因是 
 **27. 不擅自推送 GitHub**；只有用户明确说推才碰远端。改代码前先做本地 git 备份（tag + `git bundle`）。
 **28. 源码 / 提交说明 / 发布说明 / Release body 一律不出现「AI」字眼。**
 **29. 思考过程也必须用中文**（2026-11-19 用户新加的规则）。不只是汇报，连内部推理、计划、草稿都不要用英文；用户会看思考过程。
+
+---
+
+## 八、任务生命周期（2026-11-22 新增）
+
+**30. 删除任务必须等引擎回报终态才移除任务行。**
+用户原话：「只有到这个任务完全被终止的时候才会在任务栏将这个任务删除，让用户知道这时候才是真正删除了」。
+`OnTaskDeleteLocal` 对**活任务**只置 `DeletePending` + `DeleteAndRemoveRequested` + `CancelJob()` + `Cancelling`，
+**绝不能在同一个循环里 `RemoveTaskRow`** —— 那会造成「行没了但 `_batchRunning` 还是 true」，
+点退出就弹「还有下载任务正在运行」，用户看着就是程序在胡说。
+移除行只允许发生在两处：`OnJobUpdate` 收到终态（`Cancelled`/`Failed`/`Completed`）之后的 `FinishDelete`，
+或 30 秒看门狗兜底。看门狗只放掉任务行，**不许把任务标成失败**（与第 14 条同一件事），
+已下载部分与续传信息留在磁盘上，用户下次仍可见、仍可重试。
+位置：`MainWindow.Tasks.cs` 的 `OnTaskDeleteLocal` / `FinishDelete` / `ScheduleDeleteWatchdog`。
+配套：`RunOneAsync` 排队等并发槽时也要响应该任务的取消（`sem.WaitAsync` 与 `job.Cancel` 赛跑），
+否则排在第 N 位的任务被删掉后，「正在删除…」要等前面全部跑完才消失。
