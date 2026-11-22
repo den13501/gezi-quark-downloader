@@ -608,6 +608,35 @@ public class DownloadService : AbstractDownloadService
     }
 
     /// <summary>
+    /// 让所有还没下完的分片在下一轮读取循环开头主动断开、用**新地址**重连（2026-11-22）。
+    /// <para>
+    /// 🚨 为什么热切换之后必须调它：<see cref="HotSwitchLink"/> 只改「下一次请求用哪个地址」，
+    /// 而此刻在飞的那批连接全都还挂在旧链上。实测（14:38:30 那轮）：512 路并发、
+    /// 分片 1.45 MB、旧链单连接只有 8.6 KB/s —— 一个分片要 170 秒才下得完，
+    /// 也就是说热切换之后要把近三分钟才有第一批新请求用上新链，在这之前速度一点不涨。
+    /// </para>
+    /// <para>
+    /// <see cref="Chunk.RequestExternalReconnect"/> 是「读并清除」语义，由
+    /// <c>ChunkDownloader.ReadStream</c> 每轮开头消费，断开后走零退避重连；
+    /// 还受 <c>MaxSpeedReconnects</c> 额度约束，不会变成无限重连。
+    /// </para>
+    /// </summary>
+    /// <returns>打上重连标记的分片数。</returns>
+    public int RequestReconnectUnfinished()
+    {
+        Chunk[] chunks = Package != null ? Package.Chunks : null;
+        if (chunks == null) return 0;
+        int n = 0;
+        foreach (Chunk c in chunks)
+        {
+            if (c == null || c.IsDownloadCompleted()) continue;
+            c.RequestExternalReconnect();
+            n++;
+        }
+        return n;
+    }
+
+    /// <summary>
     /// 发一次 <c>Range: bytes=0-0</c> 探测，抓取资源标识（强 ETag / Last-Modified）。
     /// 失败一律返回空串 —— 探测不到就不做 If-Range，不能让探测本身挡住下载。
     /// </summary>

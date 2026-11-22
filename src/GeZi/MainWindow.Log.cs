@@ -171,6 +171,9 @@ namespace GeZi
             return msg.StartsWith("[调试]", StringComparison.Ordinal)
                 || msg.StartsWith("[警告]", StringComparison.Ordinal)
                 || msg.StartsWith("[h2]", StringComparison.Ordinal)
+                // 2026-11-22：降速观察（按网盘分流后「不做换链」的那条）。
+                // 它解释「为什么速度低却不换链」，属于诊断信息，不该刷在界面上。
+                || msg.StartsWith("[诊断]", StringComparison.Ordinal)
                 || msg.StartsWith("[信息] 续传命中", StringComparison.Ordinal)
                 || msg.StartsWith("[信息] 收尾", StringComparison.Ordinal)
                 || msg.IndexOf("连接租约", StringComparison.Ordinal) >= 0;

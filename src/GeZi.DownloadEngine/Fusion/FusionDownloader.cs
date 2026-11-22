@@ -275,6 +275,12 @@ namespace GeZi.DownloadEngine
                 long lastEvalTicks = 0;
                 long roundStartTicks = Environment.TickCount;
 
+                // 🚨 2026-11-22：降速自愈按网盘分流（用户原话「不同的网盘有不同策略」）。
+                //   夸克的多条直链在同一台 CDN 主机、UC/阿里按 IP 限速 —— 换链对这三家是纯空转，
+                //   实测夸克 30 MB/s 掉到 4.4 换链后速度一动不动。只有迅雷的多链可能跨节点。
+                GeZi.Core.Support.SlowHealAction healAction =
+                    GeZi.Core.Support.PanHealPolicy.ActionFor(job.PanKind);
+
                 var service = new DownloadService(options);
                 if (onServiceReady != null)
                 {
@@ -378,7 +384,9 @@ namespace GeZi.DownloadEngine
                             // 爬升期平滑值必然低于 5，那时判定就是自杀：刚换完链还没爬上去又被判降速，
                             // 于是无限换链、进度永远卡住。也不拿全局峰值比：历史峰值 40 时那个门槛
                             // 会让每轮都判「不值得」，用户要的是「这一轮掉速就换」。
-                            const double AbsoluteFloorBps = 5.0 * 1024 * 1024;
+                            // 🚨 2026-11-22：掉速线也按网盘分开。迅雷 16 路峰值实测 0.6~1.5 MB/s，
+                            //   拿 5 MB/s 当线它永远触发不了；阿里单 IP 2.5 MB/s 硬限同理。
+                            double AbsoluteFloorBps = GeZi.Core.Support.PanHealPolicy.FloorBpsFor(job.PanKind);
                             bool absArmed = peakSmoothBps >= AbsoluteFloorBps;
                             bool lowAbs = absArmed && smoothNow < AbsoluteFloorBps;
 
@@ -416,11 +424,25 @@ namespace GeZi.DownloadEngine
                                 && worthHealing
                                 && Interlocked.CompareExchange(ref selfHealNeeded, 1, 0) == 0)
                             {
+                                if (healAction == GeZi.Core.Support.SlowHealAction.None)
+                                {
+                                    // 这家换链无效：只记录，不动作。下载照常跑，等配额自己回来。
+                                    // 走 [诊断] 前缀 → 只进 GeZi.log，不刷界面。
+                                    log?.Invoke("[诊断] 降速观察：" + string.Format(
+                                        "平滑 {0:0.0} MB/s（本轮峰值 {1:0.0}）持续 {2:0} 秒，{3}，"
+                                        + "不做换链，继续等待服务端配额。",
+                                        smoothNow / 1048576.0, peakSmoothBps / 1048576.0, neededStreak * 2,
+                                        GeZi.Core.Support.PanHealPolicy.ReasonFor(job.PanKind)));
+                                    lowStreak = 0;
+                                    Interlocked.Exchange(ref selfHealNeeded, 0);
+                                }
+                                else
+                                {
                                 log?.Invoke(string.Format(
                                     "降速自愈：{0}，平滑 {1:0.0} MB/s（本轮峰值 {2:0.0}，全局 {3:0.0}），"
                                     + "持续 {4:0} 秒，热切换直链（第 {5} 次，不限次数）…",
                                     lowAbs
-                                        ? ("跌破 " + (AbsoluteFloorBps / 1048576.0).ToString("0") + " MB/s")
+                                        ? ("跌破 " + (AbsoluteFloorBps / 1048576.0).ToString("0.0") + " MB/s")
                                         : "跌破本轮峰值 40%",
                                     smoothNow / 1048576.0, peakBps / 1048576.0, globalPeakBps / 1048576.0,
                                     neededStreak * 2, selfHealCount + 1));
@@ -512,14 +534,17 @@ namespace GeZi.DownloadEngine
                                             currentUrl = healed;
                                             Interlocked.Increment(ref selfHealCount);
 
-                                            // 重置判定窗口：新链从「现在」开始爬。不清的话
-                                            // 上一轮的峰值/连击数会把爬升期再次判成掉速 → 连环热切换。
+                                            // 🚨 2026-11-22 修「热切换后永远卡在低速」（用户实测 14:38 那轮）：
+                                            //   原来这里把 peakSmoothBps 清零，而触发自愈的前提是
+                                            //   `worthHealing = peakSmoothBps >= 掉速线` —— 清零之后新速度只有
+                                            //   4.4 MB/s，峰值永远够不到线，于是**再也不会自愈**，卡死在 4.4。
+                                            //   那套「清零」是为「重建一轮、从 0 爬回峰值」设计的；
+                                            //   热切换不重建、速度是连续下降的，旧峰值仍然可比，所以不清零。
+                                            int reconnect = healService.RequestReconnectUnfinished();
                                             roundStartTicks = Environment.TickCount;
-                                            peakBps = 0;
-                                            peakSmoothBps = 0;
                                             lowStreak = 0;
                                             lastEvalTicks = 0;
-                                            if (peakBeforeReset >= 5.0 * 1024 * 1024) healFutileStreak = 0;
+                                            if (peakBeforeReset >= AbsoluteFloorBps) healFutileStreak = 0;
                                             else healFutileStreak++;
                                             healFailStreak = 0;
                                             Interlocked.Exchange(ref selfHealNeeded, 0);
@@ -528,9 +553,9 @@ namespace GeZi.DownloadEngine
                                             lock (linkPoolGate)
                                                 poolLeft = Math.Max(0, linkPool.Count - linkPoolCursor);
                                             log?.Invoke(string.Format(
-                                                "降速自愈：{0}，连接与速度不中断（第 {1} 次，不限次数；池内剩余 {2} 条）",
+                                                "降速自愈：{0}，{1} 个分片改用新链继续（第 {2} 次，不限次数；池内剩余 {3} 条）",
                                                 fromPool ? "已切池内下一条直链" : "已换新直链",
-                                                healAttempt, poolLeft));
+                                                reconnect, healAttempt, poolLeft));
                                         }
                                         else
                                         {
@@ -544,6 +569,7 @@ namespace GeZi.DownloadEngine
                                         try { healService.CancelAsync(); } catch { }
                                     }
                                 });
+                                }
                             }
                         }
                     }

@@ -125,6 +125,7 @@ namespace GeZi.SelfTest
         Run("chunk_external_reconnect", TestChunkExternalReconnect);
         Run("chunk_stall_cooldown", TestChunkStallCooldown);
         Run("progress_percent_guard", TestProgressPercentGuard);
+        Run("pan_heal_policy", TestPanHealPolicy);
         Run("adaptive_slow_threshold", TestAdaptiveSlowThreshold);
     Run("overall_slow_gate", TestOverallSlowGate);
     Run("slow_start_gate", TestSlowStartGate);
@@ -2099,6 +2100,57 @@ namespace GeZi.SelfTest
                 "连续置位后第一次应取到");
             Check("chunk.ext_double_second", !c.TakeExternalReconnectRequest(),
                 "标志是布尔语义，连续置位不应留下第二次请求");
+        }
+
+
+        /// <summary>
+        /// 2026-11-22：降速自愈按网盘分流（用户原话「不同的网盘有不同策略」）。
+        /// <para>
+        /// 钉住三件事：只有迅雷允许换链；阈值必须落在各家自己的量级里
+        /// （迅雷峰值 0.6~1.5 MB/s，用夸克的 5 MB/s 会永远触发不了）；
+        /// 每家都有一句能解释给用户听的理由。
+        /// </para>
+        /// </summary>
+        private static void TestPanHealPolicy()
+        {
+            Check("panheal.xunlei_switch",
+                GeZi.Core.Support.PanHealPolicy.ActionFor(3) == GeZi.Core.Support.SlowHealAction.HotSwitchLink,
+                "迅雷的多链可能跨节点，只有它允许换链");
+
+            Check("panheal.quark_none",
+                GeZi.Core.Support.PanHealPolicy.ActionFor(0) == GeZi.Core.Support.SlowHealAction.None,
+                "夸克多条直链在同一主机，换链无效");
+
+            Check("panheal.uc_none",
+                GeZi.Core.Support.PanHealPolicy.ActionFor(1) == GeZi.Core.Support.SlowHealAction.None,
+                "UC 按 IP 总带宽限速，换链无效");
+
+            Check("panheal.aliyun_none",
+                GeZi.Core.Support.PanHealPolicy.ActionFor(2) == GeZi.Core.Support.SlowHealAction.None,
+                "阿里按 IP 硬限速，换链无效");
+
+            double xunlei = GeZi.Core.Support.PanHealPolicy.FloorBpsFor(3);
+            Check("panheal.xunlei_floor", Math.Abs(xunlei - 512 * 1024) < 1,
+                "迅雷掉速线 0.5 MB/s（它峰值只有 0.6~1.5）");
+
+            double aliyun = GeZi.Core.Support.PanHealPolicy.FloorBpsFor(2);
+            Check("panheal.aliyun_floor", Math.Abs(aliyun - 1024 * 1024) < 1,
+                "阿里掉速线 1 MB/s（单 IP 硬限 2.5）");
+
+            double quark = GeZi.Core.Support.PanHealPolicy.FloorBpsFor(0);
+            Check("panheal.quark_floor", Math.Abs(quark - 5 * 1024 * 1024) < 1,
+                "夸克掉速线 5 MB/s（它能到 30+）");
+
+            Check("panheal.floors_ordered", xunlei < GeZi.Core.Support.PanHealPolicy.FloorBpsFor(1)
+                && GeZi.Core.Support.PanHealPolicy.FloorBpsFor(1) < quark,
+                "阈值顺序必须与各家实测上限一致");
+
+            foreach (int kind in new[] { 0, 1, 2, 3 })
+            {
+                Check("panheal.reason_" + kind,
+                    !string.IsNullOrEmpty(GeZi.Core.Support.PanHealPolicy.ReasonFor(kind)),
+                    "每家都要有一句能解释给用户听的理由");
+            }
         }
 
 

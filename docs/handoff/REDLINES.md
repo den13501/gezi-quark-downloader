@@ -232,3 +232,22 @@ worker 在 `finally` 里看到冷却就延迟放回队列，连接立刻让给�
 （用户诊断包实测 1166 行里 319 行是它，占 27%）。它对看界面的人零价值，
 而原始行本来就打了。一律走诊断级：只进 GeZi.log，简单和详细两个视图都不显示。
 位置：`MainWindow.Download.cs` 的 `EnqueueLog`（按「（同类」前缀判 `summaryLine`）。
+
+**47. 降速自愈按网盘分流：换链只对「多节点」的迅雷有意义。**
+夸克一次取三条直链，日志里明写「分布在 1 个主机」—— 换链只换签名，服务端按主机限速；
+UC 单 IP 总带宽 7~8 MB/s、阿里单 IP 2.5 MB/s 硬限，换链换不掉 IP。
+这三家掉速时**不做换链**（会在界面上空转、还打断连接），只记一条 `[诊断] 降速观察` 进 GeZi.log。
+阈值也必须按家分开：迅雷 16 路峰值实测 0.6~1.5 MB/s，用夸克的 5 MB/s 当线永远触发不了。
+统一入口 `GeZi.Core.Support.PanHealPolicy`（`ActionFor` / `FloorBpsFor` / `ReasonFor`）。
+位置：`src/GeZi.Core/Support/PanHealPolicy.cs`、`FusionDownloader` 的降速自愈分支。
+
+**48. 热切换之后必须让活跃分片重连，而且不许清零峰值。**
+两个坑都实测踩过（14:38 那轮）：
+其一，`HotSwitchLink` 只改「下一次请求用哪个地址」，512 路在飞连接全挂旧链，
+分片 1.45 MB、单连接 8.6 KB/s → 一片 170 秒，三分钟后新链才被用上 —— 必须调
+`DownloadService.RequestReconnectUnfinished()` 让它们断流重连。
+其二，触发自愈的前提是 `worthHealing = peakSmoothBps >= 掉速线`，
+热切换后若把 `peakSmoothBps` 清零，新速度永远够不到线 → **再也不自愈**，卡在低速。
+热切换不重建实例、速度是连续下降的，旧峰值仍然可比，所以只重置 `roundStartTicks` /
+`lowStreak` / `lastEvalTicks`，不碰峰值。
+位置：`FusionDownloader` 热切换成功分支、`DownloadService.RequestReconnectUnfinished`。
