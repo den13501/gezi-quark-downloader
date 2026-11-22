@@ -216,6 +216,15 @@ namespace GeZi.Providers.Xunlei
         }
 
         /// <summary>
+        /// 迅雷的账号 id（OAuth 的 sub）在**凭证串**里，不在客户端实例上 ——
+        /// 由 <c>AccountIdentity.AccountIdFrom</c> 从 <c>xlrec:at|rt|sub|dev|cap</c> 解析。
+        /// </summary>
+        public string AccountId
+        {
+            get { return ""; }
+        }
+
+        /// <summary>
         /// 账号头像 URL。迅雷把头像放在 <c>/drive/v1/about</c> 的头像字段里
         /// （实测可能是 <c>icon</c> / <c>avatar</c> / <c>portrait</c> 之一，各家版本不一致），
         /// 取不到就是空串 → 界面回退昵称首字。

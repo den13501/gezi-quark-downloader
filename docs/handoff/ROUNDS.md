@@ -5,6 +5,35 @@
 
 ---
 
+## 2026-11-22 阿里的账号 id 接上：档案不再靠昵称和设备号
+
+**上一轮留下的洞**：迅雷的账号 id（`sub`）能从凭证串里解析了，但阿里的 `user_id` 不在凭证串里（凭证只有 `rt:…` / `at:…`），
+所以阿里的档案身份仍靠「昵称 + 设备号」——同昵称不同账号、换设备都会多出一份档案（11-03 那次 `accounts/aliyun/` 堆 2 份）。
+
+**其实数据早就在手里**：`AliyunClient.ValidateAsync` 调 `/v2/user/get` 时**本来就取了 `user_id`**（设备签名要用，存在 `_userId`），
+只是没暴露出来。所以这轮只是把它露出去，不用新增一次网络请求。
+
+**改了什么**
+- `IPanProvider` 新增 `AccountId`（稳定 id），四家实现：阿里返回 `user_id`，夸克/UC/迅雷返回空串
+  （它们的身份来自 Cookie 或凭证串，由 `AccountIdentity` 解析）。
+- `AccountIdentity.Fingerprint(credential, accountId)` 加可选 id 参数，**优先于**任何解析。
+- `AccountStore.StableCookieFingerprint` / `Save` 同步加可选 `accountId`，档案查重与「同名不同号加后缀」都按它判。
+- `ApplyProviderLoginAsync`：先取 `provider.AccountId`，取不到再从凭证串解析（迅雷走这条），档案 key 与存档都用它。
+- 自检加 2 条（显式 id 必须优先、且压过 Cookie 字段），共 **709** 项。
+
+**验证**：Rebuild 0 错误（仅既有 MSB3836）；`SELFTEST_OK` 709 项；部署 md5 `4932345a` 一致。
+
+**什么没验证**：阿里的 `user_id` 只在 `ValidateAsync` 成功后才有值 —— 若登录流程里取资料失败，档案仍会退回昵称+设备号。
+旧档案同样不迁移（与上一轮同一个取舍）。
+另外**没有恢复** `ComputeAccountTag` 的账号校验：现在阿里/迅雷仍返回空串（=不校验）。
+理由：旧记录里的 `AccountTag` 是 `dev:xxx`，新算的是 `aid:xxx`，两者天然不等，贸然恢复只会把历史任务全标成「可能换过账号」。
+要恢复得先做「两侧都是 aid: 才比较」的兼容判据，那是下一轮的事，不做半成品。
+
+**下一步**：`ComputeAccountTag` 对阿里/迅雷改用 aid + 兼容判据，把「换账号续传」的提示真正开回来。
+
+
+---
+
 ## 2026-11-22 账号身份：把「谁是同一个账号」收敛成一份判据
 
 **怎么找到的**：按要求通盘审机制冲突。全项目统计出「当前账号」有六种表示（`Who` 20 处、`CurrentAccountKey` 16、`AccountTag` 46、`AccountKey` 32、`StableCookieFingerprint` 18、`ComputeAccountTag` 12），其中**同一件事有两套指纹实现** —— 11-03 修过 `AccountStore.StableCookieFingerprint`，11-14 修过 `ComputeAccountTag`，各改各的，本轮第三次踩同一个坑（设备号当账号身份）。

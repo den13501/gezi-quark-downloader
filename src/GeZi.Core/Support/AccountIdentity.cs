@@ -146,14 +146,21 @@ namespace GeZi.Core.Support
         /// </para>
         /// 空串输入返回空串（= 认不出，调用方不要据此判死）。
         /// </summary>
-        public static string Fingerprint(string credential)
+        /// <param name="credential">凭证串（Cookie / xlrec 记录 / token）。</param>
+        /// <param name="accountId">
+        /// 调用方**已经从接口拿到**的账号 id（例如阿里 <c>/v2/user/get</c> 的 <c>user_id</c>）——
+        /// 这种 id 不在凭证串里，但比任何解析都可靠，优先使用。
+        /// </param>
+        public static string Fingerprint(string credential, string accountId = null)
         {
+            if (!string.IsNullOrEmpty(accountId))
+                return "aid:" + accountId;
             if (string.IsNullOrEmpty(credential))
                 return "";
 
-            string accountId = AccountIdFrom(credential);
-            if (!string.IsNullOrEmpty(accountId))
-                return "aid:" + accountId;
+            string parsed = AccountIdFrom(credential);
+            if (!string.IsNullOrEmpty(parsed))
+                return "aid:" + parsed;
 
             string pus = null, uid = null, ctoken = null;
             foreach (var seg in credential.Split(';'))

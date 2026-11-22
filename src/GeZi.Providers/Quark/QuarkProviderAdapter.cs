@@ -95,6 +95,12 @@ namespace GeZi.Providers.Quark
         /// </summary>
         public string AccountName { get; set; } = "";
 
+        /// <summary>夸克/UC 的账号身份取自 Cookie（<c>__pus</c>），由 AccountIdentity 解析，这里不给。</summary>
+        public string AccountId
+        {
+            get { return ""; }
+        }
+
         /// <summary>头像直接读底层夸克客户端的探测结果（<c>avatarUri</c>），没有就是空串。</summary>
         public string AvatarUrl
         {

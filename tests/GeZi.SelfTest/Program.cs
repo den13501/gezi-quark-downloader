@@ -3885,6 +3885,14 @@ namespace GeZi.SelfTest
                 && GeZi.Core.Support.AccountIdentity.AccountIdFrom(null) == null,
                 "空凭证处理不对");
 
+            // ⑪ 调用方直接给出账号 id 时必须优先（阿里 user_id 不在凭证串里）
+            Check("account_identity.explicit_account_id",
+                GeZi.Core.Support.AccountIdentity.Fingerprint("rt:whatever", "ALI-UID-1") == "aid:ALI-UID-1",
+                "显式账号 id 没被优先使用：" + GeZi.Core.Support.AccountIdentity.Fingerprint("rt:whatever", "ALI-UID-1"));
+            Check("account_identity.explicit_id_beats_cookie",
+                GeZi.Core.Support.AccountIdentity.Fingerprint("__pus=abc", "X-1") == "aid:X-1",
+                "显式 id 应压过 Cookie 字段");
+
             // ⑩ 兜底：完全认不出时退回整串（保持旧行为，只是不再优先）
             Check("account_identity.raw_fallback",
                 GeZi.Core.Support.AccountIdentity.Fingerprint("opaque-token-xyz") == "raw:opaque-token-xyz",

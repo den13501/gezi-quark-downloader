@@ -119,6 +119,12 @@ namespace GeZi.Providers.Uc
             get { return _accountName ?? ""; }
         }
 
+        /// <summary>UC 的账号身份取自 Cookie（<c>__pus</c>），由 AccountIdentity 解析，这里不给。</summary>
+        public string AccountId
+        {
+            get { return ""; }
+        }
+
         /// <summary>
         /// 账号头像 URL（account/info 的 <c>avatarUri</c>）。
         /// 该账号没上传过头像时服务端返回空串 → 界面回退"昵称首字"头像。

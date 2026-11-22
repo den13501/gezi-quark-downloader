@@ -2217,19 +2217,25 @@ namespace GeZi
                 //   靠 AccountStore 的「同名不同号加后缀」才没互相覆盖，
                 //   结果就是 迅雷用户 / -8715cdad / -9e173f7f / -03064786 四条。
                 //   ⇒ 阿里/迅雷必须用**设备号**（稳定）参与 Key 生成。
+                // 🚨 2026-11-22：账号身份优先用**账号 id**。
+                //   阿里：接口 <c>/v2/user/get</c> 的 user_id（provider.AccountId）；
+                //   迅雷：凭证串 <c>xlrec:at|rt|sub|dev|cap</c> 里的 sub。
+                //   它们是真正的账号身份：换设备、换登录方式（令牌登录 ↔ 网页登录）都不变，
+                //   所以同一账号永远落进同一份档案。
+                //   设备号是**登录方式级**的（两种登录各一套，网页登录还常常重发），
+                //   拿它做 Key 就是「每重登一次多出一个自己」的根源
+                //   （11-03 那次冒出 4 个「迅雷用户」就是这个）。只做兜底。
+                string accountId = provider.AccountId;
+                if (string.IsNullOrEmpty(accountId))
+                    accountId = AccountStore.AccountIdOf(credentialForArchive ?? "");
+
                 string acctKey = provider.AccountName;
                 if (string.IsNullOrEmpty(acctKey))
                 {
-                    // 🚨 2026-11-22：优先用**账号 id**（迅雷 sub / user_id）。
-                    //   它是真正的账号身份：换设备、换登录方式（令牌登录 ↔ 网页登录）
-                    //   都不变，所以同一账号永远落进同一份档案。
-                    //   设备号是**登录方式级**的（两种登录各一套，网页登录还常常重发），
-                    //   拿它做 Key 就是「每重登一次多出一个自己」的根源
-                    //   （11-03 那次冒出 4 个「迅雷用户」就是这个）。只做兜底。
-                    string aid = AccountStore.AccountIdOf(credentialForArchive ?? "");
-                    if (!string.IsNullOrEmpty(aid))
+                    if (!string.IsNullOrEmpty(accountId))
                     {
-                        acctKey = _settings.Who + "-" + aid.Substring(0, Math.Min(8, aid.Length));
+                        acctKey = _settings.Who + "-"
+                            + accountId.Substring(0, Math.Min(8, accountId.Length));
                     }
                     else
                     {
@@ -2252,7 +2258,7 @@ namespace GeZi
 
                 if (!string.IsNullOrEmpty(acctKey))
                 {
-                    AccountStore.Save(acctKey, _settings.Who, credentialForArchive ?? "", (int)kind);
+                    AccountStore.Save(acctKey, _settings.Who, credentialForArchive ?? "", (int)kind, accountId);
                     // 同上：这次登录的账号即这家网盘的主账号
                     AccountStore.SetPrimary((int)kind, acctKey);
                 }

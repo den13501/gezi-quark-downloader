@@ -227,6 +227,18 @@ namespace GeZi
         /// </summary>
         public static void Save(string key, string nick, string cookie, int panKind)
         {
+            Save(key, nick, cookie, panKind, null);
+        }
+
+        /// <summary>
+        /// 同上，并带上**账号 id**（阿里 <c>user_id</c> / 迅雷 <c>sub</c>）。
+        /// <para>
+        /// 有了它，同一个账号无论换设备还是换登录方式，指纹都不变 ——
+        /// 档案查重才真的能认出「这是同一个人」。没给时退回凭证串解析。
+        /// </para>
+        /// </summary>
+        public static void Save(string key, string nick, string cookie, int panKind, string accountId)
+        {
             if (string.IsNullOrEmpty(key))
                 return;
             lock (Locker)
@@ -239,7 +251,7 @@ namespace GeZi
                     //    有就沿用它的 Key 覆盖写。否则每次登录（昵称/AccountSig 拿不到时
                     //    会回退成别的字符串）都会新建一份，账号列表里就会冒出好几个
                     //    「名字不同的同一个自己」—— 实测踩过三条。
-                    string fp = StableCookieFingerprint(cookie);
+                    string fp = StableCookieFingerprint(cookie, accountId);
                     if (!string.IsNullOrEmpty(fp))
                     {
                         try
@@ -420,6 +432,15 @@ namespace GeZi
         /// </summary>
         public static string StableCookieFingerprint(string cookie)
         {
+            return StableCookieFingerprint(cookie, null);
+        }
+
+        /// <summary>
+        /// 同上，但允许调用方**直接给出账号 id**（例如阿里的 <c>user_id</c> ——
+        /// 它不在凭证串里，只能从接口响应拿）。给了就用它，比任何解析都可靠。
+        /// </summary>
+        public static string StableCookieFingerprint(string cookie, string accountId)
+        {
             // 🚨 2026-11-22：判据只剩**一份**实现，在 GeZi.Core.Support.AccountIdentity。
             //
             //   这里原来自己写了一套（账号 id / Cookie 字段 / 设备号 / 整串凭证），
@@ -429,7 +450,7 @@ namespace GeZi
             //   网页登录的 `xlrec:at|rt|sub|dev|cap` 一概解析不出来 →
             //   指纹退回「整串凭证」（含两小时轮换的 access_token）→ 每次续期都换一个人。
             //   现在统一走 AccountIdentity，账号 id（sub）优先，设备号只做兜底。
-            return GeZi.Core.Support.AccountIdentity.Fingerprint(cookie);
+            return GeZi.Core.Support.AccountIdentity.Fingerprint(cookie, accountId);
         }
 
         /// <summary>这个凭证串属于哪个账号（稳定 id）；取不到返回空串。</summary>

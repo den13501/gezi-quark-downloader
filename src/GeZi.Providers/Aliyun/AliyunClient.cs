@@ -236,6 +236,16 @@ namespace GeZi.Providers.Aliyun
         }
 
         /// <summary>
+        /// 账号的稳定 id（<c>/v2/user/get</c> 的 <c>user_id</c>）。
+        /// 设备签名本来就要用它，这里只是**暴露**出来给账号档案做身份 ——
+        /// 昵称会重名、会被改，user_id 不会。
+        /// </summary>
+        public string AccountId
+        {
+            get { return _userId ?? ""; }
+        }
+
+        /// <summary>
         /// 账号头像 URL。<c>/v2/user/get</c> 的 <c>avatar</c> 字段（形如
         /// <c>https://cdn.aliyundrive.net/…</c>），该账号没设头像时为空串。
         /// </summary>

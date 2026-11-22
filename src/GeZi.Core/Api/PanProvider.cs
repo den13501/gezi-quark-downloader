@@ -204,6 +204,16 @@ namespace GeZi.Core.Api
         string AccountName { get; }
 
         /// <summary>
+        /// 当前账号的**稳定 id**（接口给的 user_id / uid），拿不到返回空串。
+        /// <para>
+        /// 与 <see cref="AccountName"/> 的区别：昵称会重名、会被用户改，而 id 不会。
+        /// 账号档案用它做身份（见 <c>AccountIdentity.Fingerprint</c> 的 accountId 参数），
+        /// 这样同一个账号换登录方式、换设备都不会多出一份档案。
+        /// </para>
+        /// </summary>
+        string AccountId { get; }
+
+        /// <summary>
         /// 账号头像 URL。拿不到（或该账号根本没设头像）返回空串，
         /// 界面回退成"昵称首字"的彩色圆形头像 —— 不留空白圆圈。
         /// </summary>

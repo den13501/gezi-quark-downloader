@@ -151,3 +151,8 @@ ETag 探测不到、文件总长当时还没测出来，都是**常态**（CDN �
 **`raw:` 整串兜底最危险**：里面含两小时轮换的 access_token，等于每次续期都换个人。只在前面全部拿不到时才允许落到它。
 历史上 `AccountStore.StableCookieFingerprint` 与 `MainWindow.Pending.ComputeAccountTag` 各写了一套，只改一份就复发 —— 新代码一律走 `AccountIdentity`。
 位置：`src/GeZi.Core/Support/AccountIdentity.cs`，调用方 `AccountStore`（档案查重）、`ApplyProviderLoginAsync`（档案 key）。
+**36. 接口能给的账号 id 优先于任何本地解析。**
+阿里 `user_id`（`/v2/user/get`）、迅雷 `sub`（凭证串）都是真正的账号身份；昵称会重名会被改，设备号随登录方式变。
+新代码要账号身份时：① 先问 provider 的 `AccountId`（接口给的）；② 再让 `AccountIdentity` 从凭证串解析；③ 都没有才落设备号。
+**不许**再自己写 `ExtractDeviceId` 式的解析（历史上三份实现各自为政，改了 A 没改 B 就复发）。
+位置：`GeZi.Core/Api/PanProvider.cs` 的 `AccountId`，`GeZi.Core/Support/AccountIdentity.cs`，`AccountStore.Save(..., accountId)`。
