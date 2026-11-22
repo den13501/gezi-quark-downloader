@@ -175,6 +175,8 @@ public class DownloadConfiguration : ICloneable, INotifyPropertyChanged
     private string _expectedMd5;
     private StorageMode _storageMode = StorageMode.Shared;
     private long _sequentialWindowBytes;
+
+    private bool _sequentialFragmentMerge = true;
     private bool _enableMoovFirst = true;
     private int _batchMaxCount;
     private long _batchMaxBytes;
@@ -878,6 +880,30 @@ public class DownloadConfiguration : ICloneable, INotifyPropertyChanged
         set
         {
             _sequentialWindowBytes = value < 0 ? 0 : value;
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>
+    /// 顺序写是否用「分片独立落盘 + 流式按序合并」（默认 true，2026-11-22）。
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// false 时退回旧实现 <see cref="GeZi.DownloadEngine.Storage.SequentialFileStorage"/>
+    /// （内存重排窗口 + 严格按序追加）。留这个开关是为了出问题能一键回退，
+    /// 不是因为旧实现还有场景更优。
+    /// </para>
+    /// <para>
+    /// ⚠️ 只影响顺序写。共写走 <see cref="GeZi.DownloadEngine.Storage.SharedFileStorage"/>，
+    /// 这条开关对它没有任何作用。
+    /// </para>
+    /// </remarks>
+    public bool SequentialFragmentMerge
+    {
+        get { return _sequentialFragmentMerge; }
+        set
+        {
+            _sequentialFragmentMerge = value;
             OnPropertyChanged();
         }
     }

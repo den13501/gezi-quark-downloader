@@ -67,7 +67,10 @@ namespace GeZi.DownloadEngine.Planning
             //   40 路真正在跑，1.47 MB/s）。窗口优先用调用方算好的那个值（Fusion 在
             //   BuildOptions 里已经按并发定档），拿不到时退到同一个纯函数，两处公式一致。
             long seqMaxSegBytes = 0;
-            if (zoomHead)
+            // 2026-11-22：分片落盘（SequentialFragmentMerge）没有重排窗口，片长不需要被窗口约束 ——
+            //   那边的上限是「未合并字节」，只拦跑得太靠前的写入方，不冻全队。
+            //   这里保留旧实现的约束（SequentialFileStorage 仍然靠窗口吃饭），保证回退可用。
+            if (zoomHead && !config.SequentialFragmentMerge)
             {
                 long window = config.SequentialWindowBytes;
                 if (window <= 0)

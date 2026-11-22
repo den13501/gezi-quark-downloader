@@ -151,6 +151,7 @@ namespace GeZi.SelfTest
     Run("slow_watchdog", TestSlowWatchdog);
     Run("chunk_split_accounting", TestChunkSplitAccounting);
     Run("chunk_forced_reconnect", TestChunkForcedReconnect);
+    Run("fragment_merge", TestFragmentMergeStorage);
     Run("connection_climber", TestConnectionClimber);
     Run("disk_conn_budget", TestDiskConnBudget);
     Run("range_downgrade_gate", TestRangeDowngradeGate);
@@ -3446,6 +3447,112 @@ namespace GeZi.SelfTest
             Check("watch.endgame_dead_still_reconnect",
                 SlowWatchdog.ShouldReconnect(0, 40 * 1024, SlowWatchdog.EndgameReconnectCostMs),
                 "收尾期读到 0 字节（彻底挂死）仍必须换，不受门槛抬高影响");
+        }
+
+        /// <summary>
+        /// 2026-11-22：分片独立落盘 + 流式按序合并（顺序写的新落盘实现）。
+        /// 关键不变量：① 乱序写入也能拼出逐字节正确的文件；② Length 只推进到
+        /// 「连续已合并前缀」（边下边看与续传点都靠它）；③ 重复覆盖同一段不算数重；
+        /// ④ 全部合并后临时目录被清掉；⑤ 续传只信任已合并前缀。
+        /// </summary>
+        private static void TestFragmentMergeStorage()
+        {
+            const long total = 8L * 1024 * 1024;     // 8MB → 片长 1MB → 8 片
+            const int block = 64 * 1024;
+
+            string dir = Path.Combine(_tmp, "fragment");
+            try { Directory.CreateDirectory(dir); } catch { }
+            string path = Path.Combine(dir, "out.bin");
+            string partsDir = path + GeZi.DownloadEngine.Storage.FragmentMergeStorage.PartsDirSuffix;
+            try { if (File.Exists(path)) File.Delete(path); } catch { }
+
+            var expected = new byte[total];
+            for (long i = 0; i < total; i++) expected[i] = (byte)(i * 31 + 7);
+
+            var storage = new GeZi.DownloadEngine.Storage.FragmentMergeStorage(path, total);
+
+            // ① 先写第 1~7 片（跳过第 0 片）：此时不该有任何已合并前缀。
+            var buf = new byte[block];
+            for (int part = 1; part < 8; part++)
+            {
+                for (int k = 15; k >= 0; k--)          // 片内也乱序写
+                {
+                    long pos = part * 1024L * 1024 + k * (long)block;
+                    Buffer.BlockCopy(expected, (int)pos, buf, 0, block);
+                    storage.WriteAsync(pos, buf, block).GetAwaiter().GetResult();
+                }
+            }
+
+            Thread.Sleep(400);
+            Check("fragment.prefix_waits", storage.Length == 0,
+                "第 0 片还没到，已合并前缀必须是 0，实际 " + storage.Length);
+
+            // ② 补第 0 片：合并应一路追到文件末尾。
+            for (int k = 0; k < 16; k++)
+            {
+                long pos = k * (long)block;
+                Buffer.BlockCopy(expected, (int)pos, buf, 0, block);
+                storage.WriteAsync(pos, buf, block).GetAwaiter().GetResult();
+            }
+
+            long waited = 0;
+            while (storage.Length < total && waited < 5000)
+            {
+                Thread.Sleep(20);
+                waited += 20;
+            }
+            Check("fragment.merged_all", storage.Length == total,
+                "全部片到齐后应合并到 " + total + "，实际 " + storage.Length + "（等了 " + waited + "ms）");
+
+            bool contentOk = true;
+            try
+            {
+                // 走 storage 自己的读路径（合并线程正握着写句柄，直接 File.ReadAllBytes 会被拒）。
+                byte[] actual;
+                using (var rs = storage.OpenRead())
+                using (var ms = new MemoryStream())
+                {
+                    rs.CopyTo(ms);
+                    actual = ms.ToArray();
+                }
+                if (actual.Length != total) contentOk = false;
+                else
+                {
+                    for (long i = 0; i < total; i++)
+                        if (actual[i] != expected[i]) { contentOk = false; break; }
+                }
+            }
+            catch (Exception ex) { contentOk = false; Console.WriteLine("读取失败：" + ex.Message); }
+            Check("fragment.content", contentOk, "合并后的文件必须与源数据逐字节一致");
+
+            // ③ 重复覆盖同一段（重试场景）不能把已合并状态搞坏。
+            Buffer.BlockCopy(expected, 0, buf, 0, block);
+            storage.WriteAsync(0, buf, block).GetAwaiter().GetResult();
+            Check("fragment.idempotent", storage.Length == total,
+                "重复写已合并区域不能回退前缀");
+
+            storage.Dispose();
+            Check("fragment.parts_cleaned", !Directory.Exists(partsDir),
+                "全部合并完成后临时目录必须被清掉（残留 = 用户磁盘白占）");
+
+            // ④ 续传：只信任已合并前缀（这里是整份文件，应原样保留）。
+            var resumed = new GeZi.DownloadEngine.Storage.FragmentMergeStorage(path, total, true, -1);
+            Check("fragment.resume_trusts_prefix", resumed.Length == total,
+                "续传时应信任已合并前缀 " + total + "，实际 " + resumed.Length);
+            resumed.Dispose();
+
+            // ⑤ 续传时前缀按「整片边界」对齐：截短一半的文件只能信到片边界。
+            try
+            {
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
+                    fs.SetLength(total / 2 + 12345);   // 故意不对齐
+            }
+            catch { }
+            var half = new GeZi.DownloadEngine.Storage.FragmentMergeStorage(path, total, true, -1);
+            long fileLen = new FileInfo(path).Length;
+            Check("fragment.resume_aligned", half.Length == fileLen && half.Length % (1024 * 1024) == 0,
+                "续传前缀必须向下对齐到片边界，实际 " + half.Length + " / 文件 " + fileLen);
+            half.Dispose();
         }
 
         /// <summary>

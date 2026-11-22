@@ -157,7 +157,7 @@ public class DownloadPackage : IDisposable
     public void BuildStorage(bool reserveFileSize, long maxMemoryBufferBytes = 0, ILogger logger = null,
         StorageMode mode = StorageMode.Shared, long sequentialWindowBytes = 0,
         bool preserveExisting = false, long preserveFromOffset = -1,
-        int batchMaxCount = 0, long batchMaxBytes = 0)
+        int batchMaxCount = 0, long batchMaxBytes = 0, bool fragmentMerge = false)
     {
         bool memory = string.IsNullOrWhiteSpace(FileName);
 
@@ -168,9 +168,20 @@ public class DownloadPackage : IDisposable
                 : new SharedFileStorage(FileName, reserveFileSize ? TotalFileSize : 0, maxMemoryBufferBytes, logger,
                     batchMaxCount, batchMaxBytes);
         }
+        else if (fragmentMerge && !memory && TotalFileSize > 0)
+        {
+            // 顺序模式（新实现，2026-11-22）：分片独立落盘 + 流式按序合并。
+            // ⚠️ 总长未知（TotalFileSize == 0）时不走这条：没有总长就没有「最后一片」，
+            //    片永远判不完整、合并永远不启动 —— 那种极少见的情况退回旧实现。
+            // 每个临时片自己顺序追加、后台按序拼进目标文件 —— 没有重排窗口、没有背压、
+            // 没有队头阻塞（详见 FragmentMergeStorage 的说明）。
+            // preserveExisting / preserveFromOffset 的语义与旧实现完全一致：
+            // 只信任「已合并的连续前缀」，其余作废重下。
+            Storage = new FragmentMergeStorage(FileName, TotalFileSize, preserveExisting, preserveFromOffset);
+        }
         else
         {
-            // 顺序模式：不预分配，目标文件从 0 连续增长。
+            // 顺序模式（旧实现，保留作回退）：内存重排窗口 + 严格按序追加。
             // preserveExisting 只在「续传命中」时为 true —— 那时必须保留已有内容。
             Storage = new SequentialFileStorage(
                 FileName, TotalFileSize, sequentialWindowBytes, preserveExisting, preserveFromOffset);

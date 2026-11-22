@@ -326,6 +326,23 @@ namespace GeZi
             // 那个方法只认老引擎的 .qparts / .qmeta。所以「删除并移除文件」之后
             // 目标文件没了、.geziresume 还留在旁边（用户实测：删完还剩一个 3 KB 的文件）。
             // 这里单独清一次。
+            // 2026-11-22：顺序写的新落盘实现（分片独立落盘 + 流式合并）会在目标文件旁边
+            // 留一个 `.geziparts` 临时目录。它不在 PartsPaths 的覆盖范围里，
+            // 不单独清就会留下几百 MB 的残片（用户看到的「删了还占空间」）。
+            try
+            {
+                string fragDir = dest + GeZi.DownloadEngine.Storage.FragmentMergeStorage.PartsDirSuffix;
+                if (Directory.Exists(fragDir))
+                {
+                    Directory.Delete(fragDir, true);
+                    deleted++;
+                }
+            }
+            catch (Exception ex)
+            {
+                failed.Add(dest + " 临时分片目录 — " + ex.Message);
+            }
+
             try
             {
                 string resumeFile = dest + ".geziresume";

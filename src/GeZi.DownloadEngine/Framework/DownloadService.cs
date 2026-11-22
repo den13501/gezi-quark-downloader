@@ -345,7 +345,7 @@ public class DownloadService : AbstractDownloadService
             long safeOffset = resume != null ? SafeResumeOffset(resume) : -1;
             Package.BuildStorage(Options.ReserveStorageSpaceBeforeStartingDownload, Options.MaximumMemoryBufferBytes,
             _logger, Options.StorageMode, Options.SequentialWindowBytes, resume != null, safeOffset,
-            Options.BatchMaxCount, Options.BatchMaxBytes);
+            Options.BatchMaxCount, Options.BatchMaxBytes, Options.SequentialFragmentMerge);
             ValidateBeforeChunking();
 
             // 「moov 优先」：MP4 的索引表常在文件末尾，先把它单独抓下来写到正确偏移，
