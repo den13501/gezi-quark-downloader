@@ -152,6 +152,7 @@ namespace GeZi.SelfTest
     Run("chunk_split_accounting", TestChunkSplitAccounting);
     Run("chunk_forced_reconnect", TestChunkForcedReconnect);
     Run("fragment_merge", TestFragmentMergeStorage);
+    Run("fragment_real", TestFragmentMergeRealShape);
     Run("connection_climber", TestConnectionClimber);
     Run("disk_conn_budget", TestDiskConnBudget);
     Run("range_downgrade_gate", TestRangeDowngradeGate);
@@ -3447,6 +3448,63 @@ namespace GeZi.SelfTest
             Check("watch.endgame_dead_still_reconnect",
                 SlowWatchdog.ShouldReconnect(0, 40 * 1024, SlowWatchdog.EndgameReconnectCostMs),
                 "收尾期读到 0 字节（彻底挂死）仍必须换，不受门槛抬高影响");
+        }
+
+        /// <summary>
+        /// 2026-11-22：真实形态复现 —— 用户那轮 122,985,358 字节、1217 个分片（片长 130,975，
+        /// 不按 64KB 对齐）、512 路乱序完成。现场症状是「已刷盘 0.0 MB」，即合并一次都没推进。
+        /// </summary>
+        private static void TestFragmentMergeRealShape()
+        {
+            const long total = 122985358L;      // 用户那轮的真实大小
+            const long segLen = 130975L;        // 真实片长（不是 2 的幂、不按块对齐）
+            const int block = 64 * 1024;
+
+            string dir = Path.Combine(_tmp, "fragment_real");
+            try { Directory.CreateDirectory(dir); } catch { }
+            string path = Path.Combine(dir, "real.bin");
+            try { if (File.Exists(path)) File.Delete(path); } catch { }
+
+            int segCount = (int)((total + segLen - 1) / segLen);
+            var order = new List<int>(segCount);
+            for (int i = 0; i < segCount; i++) order.Add(i);
+            var rnd = new Random(20261122);
+            for (int i = order.Count - 1; i > 0; i--)     // 乱序完成：模拟 512 路你追我赶
+            {
+                int j = rnd.Next(i + 1);
+                int t = order[i]; order[i] = order[j]; order[j] = t;
+            }
+
+            var storage = new GeZi.DownloadEngine.Storage.FragmentMergeStorage(path, total);
+            var buf = new byte[block];
+            for (int k = 0; k < block; k++) buf[k] = (byte)(k * 7 + 3);
+
+            foreach (int seg in order)
+            {
+                long start = seg * segLen;
+                long len = Math.Min(segLen, total - start);
+                for (long off = 0; off < len; off += block)
+                {
+                    int n = (int)Math.Min(block, len - off);
+                    storage.WriteAsync(start + off, buf, n).GetAwaiter().GetResult();
+                }
+            }
+
+            long waited = 0;
+            while (storage.Length < total && waited < 8000)
+            {
+                Thread.Sleep(50);
+                waited += 50;
+            }
+            Check("fragment_real.merged", storage.Length == total,
+                "真实形态（" + total + " 字节 / 片长 " + segLen + " / " + segCount + " 片乱序）必须合并到最后，"
+                + "实际已合并 " + storage.Length + "（等了 " + waited + "ms）");
+
+            bool sizeOk = false;
+            try { sizeOk = new FileInfo(path).Length == total; } catch { }
+            Check("fragment_real.file_size", sizeOk, "目标文件长度应等于总长");
+
+            storage.Dispose();
         }
 
         /// <summary>

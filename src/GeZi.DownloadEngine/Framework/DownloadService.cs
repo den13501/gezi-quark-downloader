@@ -374,6 +374,7 @@ public class DownloadService : AbstractDownloadService
             if (resume != null)
             {
                 ApplyResume(Package, resume);
+                ClampResumeToStoragePrefix(Package);
                 _logger?.LogInfo($"续传命中：{resume.Chunks.Length} 片，已有 {resume.ReceivedBytes}/{resume.TotalBytes} 字节");
             }
             else
@@ -1522,6 +1523,43 @@ public class DownloadService : AbstractDownloadService
 
         // 全部分片都已完成：整个文件都可信（收尾的长度校验会兜底）
         return expect;
+    }
+
+    /// <summary>
+    /// 把续传恢复出来的分片位置夹到**落盘层敢保证的边界**以内。
+    /// </summary>
+    /// <remarks>
+    /// 2026-11-22：分片落盘（<see cref="Storage.FragmentMergeStorage"/>）在崩溃/重试后会作废
+    /// 「写了一半的临时片」，只保留完整片；而 <c>.geziresume</c> 记的位置可能更靠后。
+    /// 不回退的话，worker 会从磁盘上并不存在的偏移继续写 —— 那一片永远凑不齐，
+    /// 合并永远不启动，表现就是「进度 100%、文件不长、最后长度核对失败」。
+    /// </remarks>
+    private void ClampResumeToStoragePrefix(DownloadPackage package)
+    {
+        var frag = package != null ? package.Storage as Storage.FragmentMergeStorage : null;
+        if (frag == null) return;
+
+        long trusted = frag.TrustedPrefix;
+        Chunk[] chunks = package.Chunks;
+        if (chunks == null) return;
+
+        long pulled = 0;
+        foreach (Chunk c in chunks)
+        {
+            if (c == null) continue;
+            long allowed = trusted - c.Start;
+            if (allowed < 0) allowed = 0;
+            if (c.Position > allowed)
+            {
+                pulled += c.Position - allowed;
+                c.Position = allowed;
+            }
+        }
+
+        if (pulled > 0)
+            _logger?.LogInfo("续传位置回退：" + (pulled / 1048576.0).ToString("0.0")
+                + " MB 落在「未合并且不可信」的区域，这部分重新下载（可信边界 "
+                + (trusted / 1048576.0).ToString("0.0") + " MB）。");
     }
 
     private void ApplyResume(DownloadPackage package, ResumeState state)

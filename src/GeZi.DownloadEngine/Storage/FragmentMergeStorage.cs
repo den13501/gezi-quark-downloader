@@ -78,6 +78,9 @@ public sealed class FragmentMergeStorage : IChunkStorage
         public readonly List<(long S, long E)> Coverage = new List<(long S, long E)>(4);
 
         public bool Closed;
+
+        /// <summary>这一片已经完整（可能来自磁盘恢复，Stream 为 null）。</summary>
+        public bool Complete;
     }
 
     /// <summary>创建分片合并落盘。</summary>
@@ -148,8 +151,13 @@ public sealed class FragmentMergeStorage : IChunkStorage
 
         _mergedOffset = merged;
 
-        // 续传只信已合并前缀：残留的临时片一律作废（它们的完整性没有跨进程保证）。
-        ClearPartsDir();
+        // 🚨 2026-11-22 修「重试/重启后又从头下」：
+        //   原来这里无条件清空临时片目录 —— 于是引擎记着「这片下到 900KB」，
+        //   磁盘上那 900KB 却被删了，写进去就是空洞；而且中断一次就把几 GB 白下的数据丢掉。
+        //   现在：续传时**保留完整的临时片**（文件长度够一整片），只删不完整的那些；
+        //   并把「已合并前缀 + 连续完整片」算成可信前缀交给引擎夹取分片位置（见 TrustedPrefix）。
+        if (preserveExisting) AdoptExistingParts();
+        else ClearPartsDir();
 
         _mergeThread = new Thread(MergeLoop)
         {
@@ -165,6 +173,12 @@ public sealed class FragmentMergeStorage : IChunkStorage
 
     /// <summary>已连续合并到目标文件的偏移 —— 可以直接当续传点、也等于「可播放长度」。</summary>
     public long Length => Volatile.Read(ref _mergedOffset);
+
+    /// <summary>
+    /// 落盘层**敢保证**的数据边界：已合并前缀 + 其后连续的完整临时片。
+    /// 引擎必须把每个分片的续传位置夹到这个边界以内，否则会写出空洞（那片永远不完整、永不合并）。
+    /// </summary>
+    public long TrustedPrefix { get; private set; }
 
     /// <summary>已接收但还没合并进目标文件的字节（诊断用）。</summary>
     public long UnmergedBytes
@@ -217,7 +231,7 @@ public sealed class FragmentMergeStorage : IChunkStorage
             {
                 lock (kv.Value)
                 {
-                    if (kv.Value.Closed) continue;
+                    if (kv.Value.Closed || kv.Value.Stream == null) continue;
                     try { kv.Value.Stream.Flush(); } catch { }
                 }
             }
@@ -269,8 +283,11 @@ public sealed class FragmentMergeStorage : IChunkStorage
                 {
                     if (kv.Value.Closed) continue;
                     kv.Value.Closed = true;
-                    try { kv.Value.Stream.Flush(); } catch { }
-                    try { kv.Value.Stream.Dispose(); } catch { }
+                    if (kv.Value.Stream != null)
+                    {
+                        try { kv.Value.Stream.Flush(); } catch { }
+                        try { kv.Value.Stream.Dispose(); } catch { }
+                    }
                 }
             }
             _parts.Clear();
@@ -290,6 +307,62 @@ public sealed class FragmentMergeStorage : IChunkStorage
 
     // ==================== 内部 ====================
 
+    /// <summary>
+    /// 续传：认领磁盘上已经写完的临时片，删掉写了一半的，并算出可信前缀。
+    /// </summary>
+    private void AdoptExistingParts()
+    {
+        long merged = _mergedOffset;
+        TrustedPrefix = merged;
+
+        if (!Directory.Exists(_partsDir))
+            return;
+
+        var complete = new HashSet<int>();
+        foreach (var file in Directory.GetFiles(_partsDir, "*.part"))
+        {
+            int idx;
+            if (!int.TryParse(Path.GetFileNameWithoutExtension(file), out idx) || idx < 0)
+            {
+                try { File.Delete(file); } catch { }
+                continue;
+            }
+
+            long len = PartLength(idx);
+            long actual = 0;
+            try { actual = new FileInfo(file).Length; } catch { }
+
+            if (actual >= len)
+            {
+                complete.Add(idx);
+            }
+            else
+            {
+                // 写了一半：内容边界不可信（崩溃时缓冲可能丢尾部），整片作废重下。
+                try { File.Delete(file); } catch { }
+            }
+        }
+
+        // 从已合并前缀开始，把连续的完整片计入可信范围。
+        long cursor = merged;
+        while (true)
+        {
+            int idx = (int)(cursor / _partBytes);
+            if (!complete.Contains(idx)) break;
+            long len = PartLength(idx);
+            if (len <= 0) break;
+
+            var p = new Part { Complete = true };
+            p.Coverage.Add((0, len - 1));
+            lock (_gate) _parts[idx] = p;
+
+            cursor += len;
+            if (_total > 0 && cursor >= _total) break;
+        }
+
+        TrustedPrefix = cursor;
+    }
+
     private static long ComputePartBytes(long total)
     {
         if (total <= 0) return 4L * 1024 * 1024;
@@ -301,31 +374,49 @@ public sealed class FragmentMergeStorage : IChunkStorage
 
     private void WriteToPart(long position, byte[] bytes, int length)
     {
-        int idx = (int)(position / _partBytes);
-        long off = position - (long)idx * _partBytes;
-        Part part = GetOrOpenPart(idx);
-        if (part == null) return;
-
-        bool complete;
-        lock (part)
+        // 🚨🚨 2026-11-22 修：一次写入**可能跨临时片边界**。
+        //
+        //   临时片长（1~16MB，按文件大小定）与引擎分片长（几十 KB ~ 十几 MB，按并发算）
+        //   没有任何对齐关系。原来这里只按起点算一次片号就把整段写进去：
+        //   超出片长的部分被写到了片文件末尾之外，该片的覆盖区间变成 [off, 越界)，
+        //   永远不可能等于 [0, 片长-1] —— 于是**合并一次都不会启动**。
+        //   用户实测现场：122,985,358 字节 / 片长 130,975 / 已下 98.5%，
+        //   「换链全断：已刷盘 0.0 MB」= 目标文件一个字节都没长出来，
+        //   最后长度核对拿到 -1（文件根本不存在）→ 整份重下。
+        //   现在按片边界切开，逐段写进各自所属的临时片。
+        long written = 0;
+        while (written < length && !_disposed)
         {
-            if (part.Closed) return;
-            try
-            {
-                part.Stream.Seek(off, SeekOrigin.Begin);
-                part.Stream.Write(bytes, 0, length);
-            }
-            catch (Exception ex)
-            {
-                _fault = ex;
-                System.Diagnostics.Debug.WriteLine("[分片落盘] 写临时片失败：" + ex.Message);
-                return;
-            }
-            AddCoverage(part.Coverage, off, off + length - 1);   // 闭区间
-            complete = IsPartComplete(part, idx);
-        }
+            long pos = position + written;
+            int idx = (int)(pos / _partBytes);
+            long off = pos - (long)idx * _partBytes;
+            int n = (int)Math.Min(length - written, _partBytes - off);
 
-        if (complete) _mergeWake.Set();
+            Part part = GetOrOpenPart(idx);
+            if (part == null) return;
+
+            bool complete;
+            lock (part)
+            {
+                if (part.Closed || part.Complete) { written += n; continue; }
+                try
+                {
+                    part.Stream.Seek(off, SeekOrigin.Begin);
+                    part.Stream.Write(bytes, (int)written, n);
+                }
+                catch (Exception ex)
+                {
+                    _fault = ex;
+                    System.Diagnostics.Debug.WriteLine("[分片落盘] 写临时片失败：" + ex.Message);
+                    return;
+                }
+                AddCoverage(part.Coverage, off, off + n - 1);   // 闭区间
+                complete = IsPartComplete(part, idx);
+            }
+
+            if (complete) _mergeWake.Set();
+            written += n;
+        }
     }
 
     private Part GetOrOpenPart(int idx)
@@ -339,8 +430,10 @@ public sealed class FragmentMergeStorage : IChunkStorage
             try
             {
                 Directory.CreateDirectory(_partsDir);
+                // ⚠️ 缓冲只用 64 KB：跑 512 路时同时打开的临时片可能上百个，
+                //    1 MB 缓冲就是几百 MB 常驻，GC 与内存压力会直接把速度拖死。
                 var fs = SafeFileStream.Open(PartPath(idx), FileMode.OpenOrCreate, FileAccess.Write,
-                    FileShare.Read | FileShare.Delete, 1024 * 1024, FileOptions.None);
+                    FileShare.Read | FileShare.Delete, 64 * 1024, FileOptions.None);
                 p = new Part { Stream = fs };
                 _parts[idx] = p;
                 return p;
@@ -453,8 +546,11 @@ public sealed class FragmentMergeStorage : IChunkStorage
         lock (part)
         {
             if (part.Closed) return false;
-            try { part.Stream.Flush(); } catch { }
-            try { part.Stream.Dispose(); } catch { }
+            if (part.Stream != null)
+            {
+                try { part.Stream.Flush(); } catch { }
+                try { part.Stream.Dispose(); } catch { }
+            }
             part.Closed = true;
         }
 
@@ -501,8 +597,11 @@ public sealed class FragmentMergeStorage : IChunkStorage
                 {
                     if (!p.Closed)
                     {
-                        try { p.Stream.Flush(); } catch { }
-                        try { p.Stream.Dispose(); } catch { }
+                        if (p.Stream != null)
+                        {
+                            try { p.Stream.Flush(); } catch { }
+                            try { p.Stream.Dispose(); } catch { }
+                        }
                         p.Closed = true;
                     }
                 }
