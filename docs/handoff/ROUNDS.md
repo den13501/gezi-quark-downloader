@@ -900,3 +900,38 @@ FlushWrite → WriteCore` 抛 IOException —— **终结器里抛异常无法�
 排队中删除是否几百毫秒内消失，都只有代码级推理。看门狗的 30 秒阈值也没按真实卡死场景标定过。
 
 **下一步**：真机跑一个大文件 → 右键「删除并移除」→ 看行是否先变「正在删除…」再消失 → 期间点关闭确认弹窗与列表一致。
+
+---
+
+## 2026-11-22 顺序写片长装进窗口 + 限速期即时抑制 + 换链全断不再被拦
+
+**用户原话**：「让顺序写模式适配所有线程、所有文件大小」「这次更改完全不会影响到共写模式」
+「让顺序写模式适配咱们的机制，比如换链机制」。
+
+**三个根因（都有日志数据）**
+1. **片长装不进窗口**：13.8GB / 512 路时片长 `total/(并发×8)` = 3.21MB，512 路在飞需 1645MB，
+   窗口只有 128MB → 只装得下 40 片 → 有效并发 40 路 → 预测 1.3 MB/s，与实测 1.47 MB/s 吻合。
+2. **限速期重连风暴**：单流中位数 4.5KB/s 时死亡底线塌到 2279 B/s，几十路同时判慢；
+   `OverallSlowGate` 要 30 秒 hold，19 秒的短任务永远等不到。
+3. **换链被闸门拦掉**：换链只在限速期发生，而那时 `SuppressSlowReconnect` /
+   `SpeedReconnectGovernor` 正好都关着 → 「一次性全断」实际只断了一小部分。
+
+**改了什么**
+- `DownloadSizing.SequentialWindowBytes(parallel)`：窗口公式从 `FusionDownloader` 抽成纯函数，
+  规划层与落盘层共用；`ChunkSplitter.Split` 新增 `seqMaxSegBytes`，仅在 `zoomHead=true` 时把
+  片长夹到「窗口 ÷ 并发」（128KB 硬底线优先）；`AdaptiveChunkPlanner` 负责算这个上限。
+- `SlowWatchdog.InstantThrottle(median, samples, endgameInflight)`：中位数 < 6KB/s 且
+  `samples > 收尾门槛×2` 时立刻抑制慢重连（不再等 30 秒 hold）。
+- `Chunk.RequestForcedReconnect/TakeForcedReconnect`：换链走强制标记，绕开限速两道闸，
+  重连预算仍由 `ResetSpeedReconnects` 重置；`PreemptRound` 的掉队连接仍受约束。
+- 顺序写换链时记一行「已刷盘 / 窗口内待写」。
+
+**验证（实测）**：Rebuild 0 错误（仅既有 MSB3836）；`SELFTEST_OK` 772 → **782** 项
+（`split.seq_fits_window` 4 档大小 × 6 档并发、`watch.instant_throttle_*` 4 条、
+`forced_reconnect.*` 5 条；`split.shared_unchanged` 等共写断言继续通过）；
+部署 md5 `af5cd8de` 一致。
+
+**什么没验证**：真机吞吐 —— 顺序写大文件能否从 1.4 MB/s 回到十几兆、前缀是否几秒内开始推进、
+限速期重连次数是否真的下降、换链后是否真的全断重连，**都没跑过**。
+13.8GB 片长降到 256KB 后片数 ~5.4 万，`.qmeta` 体积与请求数对 CDN 的实际影响未测。
+机械盘仍无法实测（本机只有一块 PCIe SSD）。
