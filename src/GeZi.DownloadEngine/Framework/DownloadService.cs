@@ -585,6 +585,29 @@ public class DownloadService : AbstractDownloadService
     }
 
     /// <summary>
+    /// 运行中热切换直链（2026-11-22）。
+    /// <para>
+    /// 只把**后续请求**的地址换掉 —— <see cref="Request.Redirect"/> 改的是模板请求，
+    /// 每个分片发起下一次 Range 时才读它；已经在飞的那条连接用它自己建好的
+    /// <c>HttpWebRequest</c>，把手里的分片下完自然结束。
+    /// </para>
+    /// <para>
+    /// 🚨 为什么需要它：`FusionDownloader` 的降速自愈原来是 `CancelAsync()` 把整个
+    /// 服务实例判死再重建 —— 连接池全灭（16 次 TCP+TLS 握手空窗）、速度计从 0 起、
+    /// 诊断快照读到活跃连接 0（车道全灰）、5 秒平滑要重新爬。用户实测那段断崖
+    /// 「13:38:58 自愈 → 13:39:01 总速度 0 B/s → 13:39:11 才回到 2%」就是这四层叠加。
+    /// 走这里换链：统计、连接池、进度适配器全部原地不动，速度曲线是过渡不是断崖。
+    /// </para>
+    /// <returns>地址合法并已生效返回 true；实例还没准备好或地址非法返回 false。</returns>
+    /// </summary>
+    public bool HotSwitchLink(string address)
+    {
+        Request first = _requestInstances != null ? _requestInstances.FirstOrDefault() : null;
+        if (first == null) return false;
+        return first.Redirect(address);
+    }
+
+    /// <summary>
     /// 发一次 <c>Range: bytes=0-0</c> 探测，抓取资源标识（强 ETag / Last-Modified）。
     /// 失败一律返回空串 —— 探测不到就不做 If-Range，不能让探测本身挡住下载。
     /// </summary>

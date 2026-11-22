@@ -1751,6 +1751,20 @@ namespace GeZi
         /// </summary>
         private static readonly int[] ThreadPresets = { 16, 32, 64, 128, 256, 512, 1024, 2048, 3000, 4096 };
 
+        /// <summary>
+        /// 迅雷云盘单独的并发档位（2026-11-22，用户要求加 6 路 / 8 路）。
+        /// <para>
+        /// 为什么单独一份：<see cref="ThreadPresets"/> 最小就是 16，而迅雷在 16 路时
+        /// 单连接中位数只有 64 KB/s、六条连接掉到 21.8 KB/s 以下，503 频发（用户诊断包实测）。
+        /// 降到 6~8 路单连接往往更快、503 也少，但 16 是四家共用的下界，动它会影响夸克/UC。
+        /// </para>
+        /// <para>
+        /// 默认值**不变**（<see cref="DefaultThreadsFor"/> 仍返回 16）：这里只放开可选范围，
+        /// 不替用户决定。末尾仍是 <see cref="ConcurrencyCap"/>，与静态构造里的断言一致。
+        /// </para>
+        /// </summary>
+        private static readonly int[] XunleiThreadPresets = { 6, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 3000, 4096 };
+
 
         /// <summary>
         /// 「机械盘连接上限」的可选档位。顺序必须与 XAML 里 HddThreadsBox 的

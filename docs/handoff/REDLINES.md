@@ -209,3 +209,26 @@ worker 在 `finally` 里看到冷却就延迟放回队列，连接立刻让给�
 规则：按**过滤后的可见行**保留最近 `LogVisibleMaxLines = 800` 条，顶部注明省略条数指向 GeZi.log；
 增量 `AppendText` 累积 200 条就整体重建一次，防止行数无限增长。
 位置：`MainWindow.Log.cs` 的 `RebuildLogBox` / `FlushLogs`、`MainWindow.xaml.cs` 的两个常量。
+
+**44. 换链不许中断本轮：只改「下一次请求用哪个地址」，不重建服务实例。**
+`CancelAsync` + `new DownloadService` 的代价是四层的：连接池全灭（握手空窗）、速度计归零、
+诊断快照读到活跃连接 0（车道全灰）、5 秒平滑重新爬 —— 用户看到的是十几秒断崖。
+正路：取到新链后 `service.HotSwitchLink(url)`（内部 `Request.Redirect`），
+在飞的连接用手里的旧链把分片下完，新连接自动走新链。
+换链后必须重置本轮判定窗口（`roundStartTicks` / `peakBps` / `peakSmoothBps` / `lowStreak` / `lastEvalTicks`），
+否则爬升期会被上一轮的峰值判据再判成掉速、变成连环换链。
+取不到链才退回重建（`CancelAsync`）—— 兜底不能丢。
+位置：`DownloadService.HotSwitchLink`、`FusionDownloader` 的降速自愈分支。
+
+**45. 每家网盘的下拉档位必须用自己那份候选数组。**
+迅雷多了 6 / 8 两档（`XunleiThreadPresets`），其余三家仍用 `ThreadPresets`。
+弹窗里「初值定位 / 恢复默认 / 选中写盘」三处都要按 `PanKind` 取对应数组 ——
+漏一处就会出现「下拉显示 8、实际写进去 16」这种静默错位（索引对不上，用户看不出）。
+默认值不许跟着改：迅雷仍是 16，新档位只是放开可选范围。
+位置：`MainWindow.xaml.cs` 的两个数组、`MainWindow.Settings.cs` 的 `presetsOf`。
+
+**46. 去重摘要行不许上屏。**
+「（同类 N 条已合并）」是去重机制的副产品，每 8 秒补一条，在 503 风暴里本身就成了刷屏源
+（用户诊断包实测 1166 行里 319 行是它，占 27%）。它对看界面的人零价值，
+而原始行本来就打了。一律走诊断级：只进 GeZi.log，简单和详细两个视图都不显示。
+位置：`MainWindow.Download.cs` 的 `EnqueueLog`（按「（同类」前缀判 `summaryLine`）。

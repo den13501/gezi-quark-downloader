@@ -124,6 +124,7 @@ namespace GeZi.SelfTest
         Run("hot_link_switch", TestHotLinkSwitch);
         Run("chunk_external_reconnect", TestChunkExternalReconnect);
         Run("chunk_stall_cooldown", TestChunkStallCooldown);
+        Run("progress_percent_guard", TestProgressPercentGuard);
         Run("adaptive_slow_threshold", TestAdaptiveSlowThreshold);
     Run("overall_slow_gate", TestOverallSlowGate);
     Run("slow_start_gate", TestSlowStartGate);
@@ -2098,6 +2099,28 @@ namespace GeZi.SelfTest
                 "连续置位后第一次应取到");
             Check("chunk.ext_double_second", !c.TakeExternalReconnectRequest(),
                 "标志是布尔语义，连续置位不应留下第二次请求");
+        }
+
+
+        /// <summary>
+        /// 2026-11-22：<see cref="DownloadProgress.Percent"/> 在总长未知时返回 0 ——
+        /// 这是界面「一瞬间归零」的源头，UI 侧必须靠「Total &gt; 0 才覆盖」来守。
+        /// 这里把引擎语义钉死，免得以后有人「顺手」把它改成别的兜底值，
+        /// 让界面那条守卫失去依据。
+        /// </summary>
+        private static void TestProgressPercentGuard()
+        {
+            var unknown = new DownloadProgress { Done = 100 * 1024 * 1024, Total = 0 };
+            Check("progress.zero_total_zero_percent", unknown.Percent == 0.0,
+                "总长为 0（续传重建后的头几帧）时 Percent 必须是 0，UI 才能据此判断「这帧不可信」");
+
+            var normal = new DownloadProgress { Done = 50, Total = 200 };
+            Check("progress.normal", Math.Abs(normal.Percent - 25.0) < 1e-9,
+                "正常帧 50/200 应为 25%");
+
+            var empty = new DownloadProgress { Done = 0, Total = 0 };
+            Check("progress.empty_zero", empty.Percent == 0.0,
+                "全空帧也必须是 0，不能出现 NaN");
         }
 
 

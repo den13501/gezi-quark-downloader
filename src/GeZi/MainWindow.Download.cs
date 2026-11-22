@@ -90,7 +90,13 @@ namespace GeZi
             {
                 string text = DateTime.Now.ToString("HH:mm:ss") + "  " + msg;
                 // 诊断级：引擎的分片级噪音 —— 连「详细」视图都不显示，只落盘进诊断包。
-                bool trace = detail && IsDiagnosticOnly(msg);
+                //
+                // 🚨 2026-11-22：去重摘要行也不上屏（用户实测反馈「合并多少项没有必要」）。
+                //   拿 13:32 那份诊断包数的：1166 行里 319 行是「（同类 N 条已合并）」，占 27%。
+                //   它是去重机制的副产品 —— 原始行已经打了，那个 N 对看界面的人零价值；
+                //   而它每 8 秒补一条，本身又成了新的刷屏源。只留 GeZi.log，界面不显示。
+                bool summaryLine = msg != null && msg.StartsWith("（同类", StringComparison.Ordinal);
+                bool trace = summaryLine || (detail && IsDiagnosticOnly(msg));
                 _logQueue.Enqueue(new LogLine
                 {
                     Text = text,

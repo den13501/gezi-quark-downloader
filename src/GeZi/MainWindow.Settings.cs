@@ -471,11 +471,22 @@ namespace GeZi
             //    否则「标准」档下用户还能在下拉里选到 4096，等于档位形同虚设。
             //    VisiblePresets 至少会返回一项（最小那档），不会出现空下拉。
             int[] presets = SpeedTier.VisiblePresets(ThreadPresets, _settings.SpeedTier);
+            // 🚨 2026-11-22：迅雷单独一份候选（多出 6 / 8 两档），其余三家仍用通用档位。
+            //   每家的下拉、初值、恢复默认、写盘都必须用**自己那份**数组，
+            //   漏一处就会出现「下拉显示 8、实际写进去 16」这种静默错位。
+            int[] xunleiPresets = SpeedTier.VisiblePresets(XunleiThreadPresets, _settings.SpeedTier);
+            var presetsOf = new Dictionary<PanKind, int[]>
+            {
+                { PanKind.Quark, presets },
+                { PanKind.Uc, presets },
+                { PanKind.Aliyun, presets },
+                { PanKind.Xunlei, xunleiPresets },
+            };
 
             AddPerPanRow(rows, boxes, presets, PanKind.Quark, "夸克网盘", "按连接限速，加连接线性有效");
             AddPerPanRow(rows, boxes, presets, PanKind.Uc, "UC 网盘", "单 IP 总带宽约 7~8 MB/s");
             AddPerPanRow(rows, boxes, presets, PanKind.Aliyun, "阿里云盘", "单 IP 约 2.5 MB/s 硬限速");
-            AddPerPanRow(rows, boxes, presets, PanKind.Xunlei, "迅雷云盘", "超过 16 条会大面积 503");
+            AddPerPanRow(rows, boxes, xunleiPresets, PanKind.Xunlei, "迅雷云盘", "16 路以上易 503，降到 8 路常常更快");
 
             var card = DialogChrome.Card(rows);
             Grid.SetRow(card, 1);
@@ -486,7 +497,7 @@ namespace GeZi
             // 🚨 2026-11-08：档位可能把候选列表截短了，所以这里按**过滤后的 presets** 找最近项；
             //    先赋初值、后面才挂 SelectionChanged 事件，所以不会误触发写盘。
             foreach (var kv in boxes)
-                kv.Value.SelectedIndex = PresetIndexIn(presets, ThreadsFor(kv.Key));
+                kv.Value.SelectedIndex = PresetIndexIn(presetsOf[kv.Key], ThreadsFor(kv.Key));
 
             var resetBtn = DialogChrome.SecondaryButton("恢复默认");
             resetBtn.ToolTip = "把四家网盘的连接数恢复成按各家上限取好的默认值";
@@ -496,7 +507,7 @@ namespace GeZi
             resetBtn.Click += (s2, e2) =>
             {
                 foreach (var kv in boxes)
-                    kv.Value.SelectedIndex = PresetIndexIn(presets, DefaultThreadsFor(kv.Key));
+                    kv.Value.SelectedIndex = PresetIndexIn(presetsOf[kv.Key], DefaultThreadsFor(kv.Key));
             };
             okBtn.Click += (s2, e2) => { dlg.Close(); };
 
@@ -516,10 +527,12 @@ namespace GeZi
                 box.SelectionChanged += (s2, e2) =>
                 {
                     // 🚨 2026-11-08：索引对的是**按档位过滤后**的 presets，不是全局 ThreadPresets。
-                    if (box.SelectedIndex < 0 || box.SelectedIndex >= presets.Length) return;
+                    // 🚨 2026-11-22：而且必须是**这一家自己**那份（迅雷多 6/8 两档）。
+                    int[] own = presetsOf[kind];
+                    if (box.SelectedIndex < 0 || box.SelectedIndex >= own.Length) return;
                     // 🚨 2026-11-07：没有「跟随全局」占位项了，索引直接对应档位。
                     //    选中即写 per-pan 覆盖值（迅雷/阿里等仍会被 ThreadsFor 的上限夹住）。
-                    int val = presets[box.SelectedIndex];
+                    int val = own[box.SelectedIndex];
                     WritePerPanThreads(kind, val);
                 };
             }

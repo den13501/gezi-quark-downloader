@@ -206,6 +206,10 @@ namespace GeZi.DownloadEngine
             // 还要多付几个连接池的握手成本，所以这里直接退回单链。
             var linkPool = new System.Collections.Generic.List<string>();
             int linkPoolCursor = 0;
+            // 2026-11-22：热切换换链要在线程池里取链（池轮换 / 重取多链），
+            // 而外层重建路径也在动这两个字段 —— 用一把锁把纯粹的 list 操作互斥开。
+            // 不在 await 期间持锁，避免把线程池线程堵死。
+            var linkPoolGate = new object();
             if (job.AlternateUrls != null)
             {
                 foreach (string u in job.AlternateUrls)
@@ -414,13 +418,132 @@ namespace GeZi.DownloadEngine
                             {
                                 log?.Invoke(string.Format(
                                     "降速自愈：{0}，平滑 {1:0.0} MB/s（本轮峰值 {2:0.0}，全局 {3:0.0}），"
-                                    + "持续 {4:0} 秒，中断本轮重新取链（第 {5} 次，不限次数）…",
+                                    + "持续 {4:0} 秒，热切换直链（第 {5} 次，不限次数）…",
                                     lowAbs
                                         ? ("跌破 " + (AbsoluteFloorBps / 1048576.0).ToString("0") + " MB/s")
                                         : "跌破本轮峰值 40%",
                                     smoothNow / 1048576.0, peakBps / 1048576.0, globalPeakBps / 1048576.0,
                                     neededStreak * 2, selfHealCount + 1));
-                                try { service.CancelAsync(); } catch { }
+
+                                // 🚨🚨 2026-11-22 换链不再中断本轮（用户实测「换链时速度根本不是平稳过渡」）。
+                                //
+                                // 原来这里一句 service.CancelAsync()：整个 DownloadService 被判死，
+                                // 外层 continue 后 new 一个实例 —— 四层代价同时发生：
+                                //   · 连接层：16 路连接一起断，接下来 16 次 TCP+TLS 握手，期间零字节；
+                                //   · 统计层：新实例速度计从 0 起，5 秒平滑要重新积累；
+                                //   · 显示层：DiagnosticsSnapshot 读到活跃连接 0 → 车道全灰；
+                                //   · 判定层：roundStartTicks 重置，12 秒爬升豁免期间什么都不算。
+                                // 用户日志里「13:38:58 自愈 → 13:39:01 总速度 0 B/s → 13:39:11 才回 2%」
+                                // 就是这四层叠出来的十几秒断崖。
+                                //
+                                // 现在：异步取一条新链，service.HotSwitchLink 只改**后续请求**的地址。
+                                // 已经在传的连接继续用旧链把手里的分片下完（Request.Redirect 的语义），
+                                // 连接池/速度计/进度适配器原地不动 —— 曲线是过渡，不是断崖。
+                                // 取不到链才退回原来的重建路径（CancelAsync），所以兜底还在。
+                                var healService = service;
+                                int healAttempt = selfHealCount + 1;
+                                _ = System.Threading.Tasks.Task.Run(async () =>
+                                {
+                                    try
+                                    {
+                                        string healed = null;
+                                        bool fromPool = false;
+
+                                        lock (linkPoolGate)
+                                        {
+                                            while (linkPoolCursor < linkPool.Count)
+                                            {
+                                                string pooled = linkPool[linkPoolCursor];
+                                                linkPoolCursor++;
+                                                if (!string.IsNullOrEmpty(pooled)
+                                                    && !string.Equals(pooled, currentUrl, StringComparison.Ordinal))
+                                                {
+                                                    healed = pooled;
+                                                    fromPool = true;
+                                                    break;
+                                                }
+                                            }
+                                        }
+
+                                        if (string.IsNullOrEmpty(healed) && job.AlternateUrlsRefresher != null)
+                                        {
+                                            try
+                                            {
+                                                System.Collections.Generic.IList<string> fresh =
+                                                    await job.AlternateUrlsRefresher(cancel).ConfigureAwait(false);
+                                                if (fresh != null && fresh.Count > 0)
+                                                {
+                                                    lock (linkPoolGate)
+                                                    {
+                                                        linkPool.Clear();
+                                                        foreach (string u in fresh)
+                                                            if (!string.IsNullOrEmpty(u)) linkPool.Add(u);
+                                                        linkPoolCursor = 0;
+                                                        while (linkPoolCursor < linkPool.Count)
+                                                        {
+                                                            string pooled = linkPool[linkPoolCursor];
+                                                            linkPoolCursor++;
+                                                            if (!string.IsNullOrEmpty(pooled)
+                                                                && !string.Equals(pooled, currentUrl, StringComparison.Ordinal))
+                                                            {
+                                                                healed = pooled;
+                                                                fromPool = true;
+                                                                break;
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            catch (OperationCanceledException) { throw; }
+                                            catch (Exception ex) { log?.Invoke("热切换重取多链失败：" + ex.Message); }
+                                        }
+
+                                        if (string.IsNullOrEmpty(healed) && job.LinkRefresher != null)
+                                        {
+                                            try { healed = await job.LinkRefresher(cancel).ConfigureAwait(false); }
+                                            catch (OperationCanceledException) { throw; }
+                                            catch (Exception ex) { log?.Invoke("热切换重新取链失败：" + ex.Message); }
+                                        }
+
+                                        if (!string.IsNullOrEmpty(healed) && healService.HotSwitchLink(healed))
+                                        {
+                                            // 换链前这一轮的峰值用来判「换链到底有没有用」，必须**先读后清**。
+                                            double peakBeforeReset = peakSmoothBps;
+                                            currentUrl = healed;
+                                            Interlocked.Increment(ref selfHealCount);
+
+                                            // 重置判定窗口：新链从「现在」开始爬。不清的话
+                                            // 上一轮的峰值/连击数会把爬升期再次判成掉速 → 连环热切换。
+                                            roundStartTicks = Environment.TickCount;
+                                            peakBps = 0;
+                                            peakSmoothBps = 0;
+                                            lowStreak = 0;
+                                            lastEvalTicks = 0;
+                                            if (peakBeforeReset >= 5.0 * 1024 * 1024) healFutileStreak = 0;
+                                            else healFutileStreak++;
+                                            healFailStreak = 0;
+                                            Interlocked.Exchange(ref selfHealNeeded, 0);
+
+                                            int poolLeft;
+                                            lock (linkPoolGate)
+                                                poolLeft = Math.Max(0, linkPool.Count - linkPoolCursor);
+                                            log?.Invoke(string.Format(
+                                                "降速自愈：{0}，连接与速度不中断（第 {1} 次，不限次数；池内剩余 {2} 条）",
+                                                fromPool ? "已切池内下一条直链" : "已换新直链",
+                                                healAttempt, poolLeft));
+                                        }
+                                        else
+                                        {
+                                            // 取不到链：退回原来的整轮重建（那里有完整的失败文案与退避）。
+                                            log?.Invoke("降速自愈：没拿到新直链，退回重建本轮。");
+                                            try { healService.CancelAsync(); } catch { }
+                                        }
+                                    }
+                                    catch
+                                    {
+                                        try { healService.CancelAsync(); } catch { }
+                                    }
+                                });
                             }
                         }
                     }
