@@ -420,47 +420,23 @@ namespace GeZi
         /// </summary>
         public static string StableCookieFingerprint(string cookie)
         {
-            if (string.IsNullOrEmpty(cookie))
-                return "";
-            string pus = null, uid = null, ctoken = null;
-            foreach (var seg in cookie.Split(';'))
-            {
-                var s = seg.Trim();
-                int eq = s.IndexOf('=');
-                if (eq <= 0)
-                    continue;
-                string k = s.Substring(0, eq).Trim();
-                string v = s.Substring(eq + 1).Trim();
-                if (k == "__pus") pus = v;
-                else if (k == "__uid") uid = v;
-                else if (k == "ctoken") ctoken = v;
-            }
-            if (!string.IsNullOrEmpty(pus))
-                return "pus:" + pus;
-            if (!string.IsNullOrEmpty(uid))
-                return "uid:" + uid;
-            if (!string.IsNullOrEmpty(ctoken))
-                return "ctk:" + ctoken;
-
-            // 🚨🚨🚨 2026-11-03 修「迅雷/阿里每次续期就多一个账号」：
+            // 🚨 2026-11-22：判据只剩**一份**实现，在 GeZi.Core.Support.AccountIdentity。
             //
-            //   原来这里直接 `return "raw:" + cookie`（整串凭证参与指纹）。
-            //   而阿里/迅雷的凭证**不是 Cookie**，是 access_token + refresh_token ——
-            //   两者每次续期都会轮换（迅雷 refresh_token 单次有效、阿里 access_token 约 2 小时过期），
-            //   于是同一个账号每续期一次就算出一个新指纹 → 新建一份档案。
-            //   实测：`accounts/xunlei/` 里堆了 4 份「迅雷用户」，全是同一个账号；
-            //        `accounts/aliyun/` 里 2 份。用户以为「怎么冒出这么多账号」。
-            //
-            //   正解：用**设备标识**做指纹 —— 它是稳定的，且本来就是同一账号的判据。
-            //   · 迅雷：XunleiDeviceId（AGENTS.md 明确要求「设备标识必须稳定复用」）
-            //   · 阿里：AliyunDeviceId（设备签名用，账号级别固定不变）
-            //   两者都在凭证串里有对应字段，解析出来即可。
-            string deviceId = ExtractDeviceId(cookie);
-            if (!string.IsNullOrEmpty(deviceId))
-                return "dev:" + deviceId;
+            //   这里原来自己写了一套（账号 id / Cookie 字段 / 设备号 / 整串凭证），
+            //   而续传校验那边的 ComputeAccountTag 是另一套 —— 两份判据各改各的，
+            //   11-03「迅雷每次续期就多一个账号」与 11-14「同账号续传被误判成换账号」
+            //   都是只改了其中一份造成的。而且旧版只认 `xlrec:{json}` 形态，
+            //   网页登录的 `xlrec:at|rt|sub|dev|cap` 一概解析不出来 →
+            //   指纹退回「整串凭证」（含两小时轮换的 access_token）→ 每次续期都换一个人。
+            //   现在统一走 AccountIdentity，账号 id（sub）优先，设备号只做兜底。
+            return GeZi.Core.Support.AccountIdentity.Fingerprint(cookie);
+        }
 
-            // 真的提取不到设备号时，才退回整串（老凭证格式可能没有这个字段）。
-            return "raw:" + cookie;
+        /// <summary>这个凭证串属于哪个账号（稳定 id）；取不到返回空串。</summary>
+        public static string AccountIdOf(string credential)
+        {
+            string id = GeZi.Core.Support.AccountIdentity.AccountIdFrom(credential);
+            return id ?? "";
         }
 
         /// <summary>
@@ -490,61 +466,12 @@ namespace GeZi
 
         private static string ExtractDeviceId(string credential)
         {
-            if (string.IsNullOrEmpty(credential))
-                return null;
-            try
-            {
-                // ① 迅雷：xlrec:{...json...}
-                const string xlrec = "xlrec:";
-                if (credential.StartsWith(xlrec, StringComparison.Ordinal))
-                {
-                    string json = credential.Substring(xlrec.Length);
-                    // 不做完整 JSON 解析（这里在 Core 层，避免引入序列化依赖）：
-                    // 直接找 "device_id":"xxx" 这种模式，够用且不会抛异常。
-                    return ExtractJsonField(json, "device_id");
-                }
-
-                // ② 阿里/迅雷也可能存成 key=value 的 Cookie 风格串
-                foreach (var seg in credential.Split(';'))
-                {
-                    var s = seg.Trim();
-                    int eq = s.IndexOf('=');
-                    if (eq <= 0) continue;
-                    string k = s.Substring(0, eq).Trim();
-                    string v = s.Substring(eq + 1).Trim();
-                    if (k.Equals("device_id", StringComparison.OrdinalIgnoreCase)
-                        || k.Equals("deviceId", StringComparison.OrdinalIgnoreCase)
-                        || k.Equals("aliyun_device_id", StringComparison.OrdinalIgnoreCase))
-                    {
-                        if (!string.IsNullOrEmpty(v)) return v;
-                    }
-                }
-            }
-            catch
-            {
-                // 指纹计算绝不能抛 —— 抛了会让整个存档流程失败。
-            }
-            return null;
+            // 见 AccountIdentity.DeviceIdFrom 的注释：网页登录的凭证是
+            // `xlrec:at|rt|sub|dev|cap` 形态，原来这里只认 JSON，于是恒解析出空设备号。
+            return GeZi.Core.Support.AccountIdentity.DeviceIdFrom(credential);
         }
 
         /// <summary>从一段 JSON 文本里抠出某个字符串字段（不引序列化器，容错优先）。</summary>
-        private static string ExtractJsonField(string json, string field)
-        {
-            if (string.IsNullOrEmpty(json) || string.IsNullOrEmpty(field))
-                return null;
-            // 匹配 "field" : "value"（允许冒号两侧有空格）
-            string needle = "\"" + field + "\"";
-            int i = json.IndexOf(needle, StringComparison.OrdinalIgnoreCase);
-            if (i < 0) return null;
-            int colon = json.IndexOf(':', i + needle.Length);
-            if (colon < 0) return null;
-            int q1 = json.IndexOf('"', colon + 1);
-            if (q1 < 0) return null;
-            int q2 = json.IndexOf('"', q1 + 1);
-            if (q2 <= q1) return null;
-            string val = json.Substring(q1 + 1, q2 - q1 - 1);
-            return string.IsNullOrEmpty(val) ? null : val;
-        }
 
         /// <summary>
         /// 把稳定指纹压成 8 位十六进制短码，用于「同名不同号」时区分档案文件名。

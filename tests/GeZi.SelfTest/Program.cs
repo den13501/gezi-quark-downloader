@@ -118,6 +118,7 @@ namespace GeZi.SelfTest
         Run("resume_gaps", TestResumeGaps);
         Run("resume_source_key", TestResumeSourceKey);
         Run("resume_source_key_rule", TestSourceKeyRule);
+        Run("account_identity", TestAccountIdentity);
         Run("chunk_external_reconnect", TestChunkExternalReconnect);
         Run("adaptive_slow_threshold", TestAdaptiveSlowThreshold);
     Run("overall_slow_gate", TestOverallSlowGate);
@@ -3816,6 +3817,78 @@ namespace GeZi.SelfTest
             cfg2.OverallSlowActive = true;    // 重复设同一个值，不应再通知
             Check("overall.active_notify_once", changed == 1,
                 "OverallSlowActive 只在真正变化时通知，实际通知 " + changed + " 次");
+        }
+
+
+        private static void TestAccountIdentity()
+        {
+            // 2026-11-22：「这个账号是谁」的判据只许有一份实现（Core 的 AccountIdentity）。
+            // 现场事故：迅雷网页登录的凭证是 xlrec:at|rt|sub|dev|cap，旧解析只认 JSON 形态，
+            // 于是设备号恒为空、指纹退回整串（含两小时轮换的 token）→
+            // 同一个账号每次续期都被算成新账号。
+            var id = typeof(GeZi.Core.Support.AccountIdentity);
+
+            // ① 网页登录形态：sub 是账号 id，第 4 段是设备号
+            string web = "xlrec:AT1|RT1|SUBID|DEV1234|CAP";
+            Check("account_identity.web_account_id",
+                GeZi.Core.Support.AccountIdentity.AccountIdFrom(web) == "SUBID",
+                "web_account_id=" + GeZi.Core.Support.AccountIdentity.AccountIdFrom(web));
+            Check("account_identity.web_device_id",
+                GeZi.Core.Support.AccountIdentity.DeviceIdFrom(web) == "DEV1234",
+                "web_device_id=" + GeZi.Core.Support.AccountIdentity.DeviceIdFrom(web));
+
+            // ② 同一账号、换了 token 与设备（模拟换个登录方式）→ 指纹必须不变
+            string web2 = "xlrec:AT2|RT2|SUBID|DEV9999|CAP";
+            Check("account_identity.stable_across_relogin",
+                GeZi.Core.Support.AccountIdentity.Fingerprint(web)
+                == GeZi.Core.Support.AccountIdentity.Fingerprint(web2),
+                "换登录方式后指纹变了：" + GeZi.Core.Support.AccountIdentity.Fingerprint(web)
+                + " vs " + GeZi.Core.Support.AccountIdentity.Fingerprint(web2));
+
+            // ③ 账号 id 优先于设备号
+            Check("account_identity.prefers_account_id",
+                GeZi.Core.Support.AccountIdentity.Fingerprint(web) == "aid:SUBID",
+                "fingerprint=" + GeZi.Core.Support.AccountIdentity.Fingerprint(web));
+
+            // ④ 账号登录的 JSON 形态
+            string json = "xlrec:{\"device_id\":\"D1\",\"user_id\":\"U1\"}";
+            Check("account_identity.json_account_id",
+                GeZi.Core.Support.AccountIdentity.AccountIdFrom(json) == "U1",
+                "json_account_id=" + GeZi.Core.Support.AccountIdentity.AccountIdFrom(json));
+
+            // ⑤ 夸克/UC 的 Cookie 仍然走 __pus
+            Check("account_identity.quark_pus",
+                GeZi.Core.Support.AccountIdentity.Fingerprint("__pus=abc; __puus=def") == "pus:abc",
+                "quark=" + GeZi.Core.Support.AccountIdentity.Fingerprint("__pus=abc; __puus=def"));
+
+            // ⑥ 不同账号必须区分开
+            string other = "xlrec:AT3|RT3|SUBID2|DEV1234|CAP";
+            Check("account_identity.diff_account",
+                GeZi.Core.Support.AccountIdentity.Fingerprint(web)
+                != GeZi.Core.Support.AccountIdentity.Fingerprint(other),
+                "不同账号算出同一个指纹");
+
+            // ⑦ key=value 形态
+            Check("account_identity.kv_user_id",
+                GeZi.Core.Support.AccountIdentity.AccountIdFrom("device_id=D9; user_id=U9") == "U9",
+                "kv_user_id=" + GeZi.Core.Support.AccountIdentity.AccountIdFrom("device_id=D9; user_id=U9"));
+
+            // ⑧ 短记录（没有设备号那段）不抛异常、账号 id 仍可读
+            Check("account_identity.short_record",
+                GeZi.Core.Support.AccountIdentity.AccountIdFrom("xlrec:a|b|c") == "c"
+                && GeZi.Core.Support.AccountIdentity.DeviceIdFrom("xlrec:a|b|c") == null,
+                "短记录解析异常");
+
+            // ⑨ 空输入不能抛、不能算成"有身份"
+            Check("account_identity.empty",
+                GeZi.Core.Support.AccountIdentity.Fingerprint("") == ""
+                && GeZi.Core.Support.AccountIdentity.AccountIdFrom(null) == null,
+                "空凭证处理不对");
+
+            // ⑩ 兜底：完全认不出时退回整串（保持旧行为，只是不再优先）
+            Check("account_identity.raw_fallback",
+                GeZi.Core.Support.AccountIdentity.Fingerprint("opaque-token-xyz") == "raw:opaque-token-xyz",
+                "raw 兜底行为变了");
         }
 
 

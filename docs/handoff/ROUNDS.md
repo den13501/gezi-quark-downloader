@@ -5,6 +5,27 @@
 
 ---
 
+## 2026-11-22 账号身份：把「谁是同一个账号」收敛成一份判据
+
+**怎么找到的**：按要求通盘审机制冲突。全项目统计出「当前账号」有六种表示（`Who` 20 处、`CurrentAccountKey` 16、`AccountTag` 46、`AccountKey` 32、`StableCookieFingerprint` 18、`ComputeAccountTag` 12），其中**同一件事有两套指纹实现** —— 11-03 修过 `AccountStore.StableCookieFingerprint`，11-14 修过 `ComputeAccountTag`，各改各的，本轮第三次踩同一个坑（设备号当账号身份）。
+
+**更关键的发现**：真正的账号 id 一直躺在凭证串里没人读。迅雷网页登录的凭证是 `xlrec:at|rt|sub|dev|cap`，而 `ExtractDeviceId` 只认 `xlrec:{json}`（账号登录那条路）—— 于是网页登录恒解析出空设备号，指纹退回「整串凭证」，而整串里含两小时轮换的 access_token。**同一个账号每次续期都算成新账号**，账号列表堆满自己，续传被判「换了账号」；`acctKey` 也退化成纯昵称「迅雷用户」，同名冲突靠加后缀区分。
+
+**改了什么**
+- 新增 `GeZi.Core.Support.AccountIdentity`：`AccountIdFrom`（迅雷 sub / user_id）、`DeviceIdFrom`（补上 `at|rt|sub|dev|cap` 形态）、`Fingerprint`（`aid:` 账号 id → `pus:`/`uid:`/`ctk:` Cookie 字段 → `dev:` 设备号 → `raw:` 整串兜底）。
+- `AccountStore.StableCookieFingerprint` / `ExtractDeviceId` 改为只做委托，自己那套实现删掉；新增 `AccountIdOf`。旧的 `ExtractJsonField` 随之无调用者，已删。
+- `ApplyProviderLoginAsync` 的档案 key 优先用账号 id（`昵称-uid前8位`），设备号只做兜底。
+- 自检新增 11 条 `account_identity.*` 断言，其中「同账号换 token 换设备后指纹必须不变」正是这次事故的回归测试。
+
+**验证**：Rebuild 0 错误（仅既有 MSB3836）；`SELFTEST_OK` **707** 项；部署 md5 80538b8b 一致。
+
+**什么没验证**：没有真机登录迅雷确认 `sub` 在网页登录记录里确实是账号 id（只能从 `TryParseRecord` 的第 3 段与 OAuth 语义推断）。旧档案不会被自动迁移——已有 `迅雷用户-xxxxxxxx` 这类历史档案仍留在列表里，用户可能一次性看到新旧两条，得手动删旧的。阿里的账号 id 还没接（要改 `AliyunClient.ValidateAsync` 返回 user_id），本轮只做了迅雷这条。
+
+**下一步**：阿里拿 user_id；然后可以把 `ComputeAccountTag` 对阿里/迅雷的校验恢复回来（现在为了不误伤旧记录仍是空串），判据是「两侧都以 aid: 开头才比较」。
+
+
+---
+
 ## 2026-11-22 失败原因落盘：把「设计好却没接上」的字段接上
 
 **发现**：`PendingTask.ResumeHint` 注释写得很清楚 ——「上一次续传失败的真实原因（人话，直接显示在界面上）。原来失败原因只在日志里闪一下，用户重开软件后什么都看不到」。但全项目只有一处**写**它（缺分享 ID），`SyncPending` 建新记录时根本没复制，界面也没读它。于是这个字段一直是死的：用户重开软件只看到「失败」两个字，不知道上次怎么断的。

@@ -142,3 +142,12 @@ ETag 探测不到、文件总长当时还没测出来，都是**常态**（CDN �
 原来只有「失败」两个字，用户重开软件完全不知道上次为什么断 —— `ResumeHint` 字段注释早就写明了这件事，却一直没人写它。
 写字段时记得**问一句：这个字段真的有人写、有人读吗**？设计齐全但没接上的字段比没有更糟（看着像已实现）。
 位置：`MainWindow.Pending.cs` 的 `SyncPending` / `ShowPendingOnStartup`，`MainWindow.xaml.cs` 的 `PendingRow`。
+
+**35. 「谁是同一个账号」只许有一份判据，而且必须从账号 id 算，不许从设备号算。**
+实现只有 `GeZi.Core.Support.AccountIdentity`（`AccountIdFrom` / `DeviceIdFrom` / `Fingerprint`）。
+取值顺序：账号 id（`aid:`，迅雷 sub / user_id）→ 夸克系 Cookie 字段（`pus:`/`uid:`/`ctk:`）→ 设备号（`dev:`）→ 整串（`raw:`）。
+**设备号是登录方式级的**：令牌登录与网页登录各一套，网页登录还可能重发 —— 拿它当账号身份，用户每重登一次就多出一个"自己"，
+续传也会被判成换了账号（2026-11-03 / 11-14 / 11-22 三次事故同源）。
+**`raw:` 整串兜底最危险**：里面含两小时轮换的 access_token，等于每次续期都换个人。只在前面全部拿不到时才允许落到它。
+历史上 `AccountStore.StableCookieFingerprint` 与 `MainWindow.Pending.ComputeAccountTag` 各写了一套，只改一份就复发 —— 新代码一律走 `AccountIdentity`。
+位置：`src/GeZi.Core/Support/AccountIdentity.cs`，调用方 `AccountStore`（档案查重）、`ApplyProviderLoginAsync`（档案 key）。

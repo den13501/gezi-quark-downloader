@@ -2220,10 +2220,24 @@ namespace GeZi
                 string acctKey = provider.AccountName;
                 if (string.IsNullOrEmpty(acctKey))
                 {
-                    string dev = AccountStore.ExtractDeviceIdForDisplay(credentialForArchive ?? "");
-                    acctKey = string.IsNullOrEmpty(dev)
-                        ? _settings.Who
-                        : _settings.Who + "-" + dev.Substring(0, Math.Min(8, dev.Length));
+                    // 🚨 2026-11-22：优先用**账号 id**（迅雷 sub / user_id）。
+                    //   它是真正的账号身份：换设备、换登录方式（令牌登录 ↔ 网页登录）
+                    //   都不变，所以同一账号永远落进同一份档案。
+                    //   设备号是**登录方式级**的（两种登录各一套，网页登录还常常重发），
+                    //   拿它做 Key 就是「每重登一次多出一个自己」的根源
+                    //   （11-03 那次冒出 4 个「迅雷用户」就是这个）。只做兜底。
+                    string aid = AccountStore.AccountIdOf(credentialForArchive ?? "");
+                    if (!string.IsNullOrEmpty(aid))
+                    {
+                        acctKey = _settings.Who + "-" + aid.Substring(0, Math.Min(8, aid.Length));
+                    }
+                    else
+                    {
+                        string dev = AccountStore.ExtractDeviceIdForDisplay(credentialForArchive ?? "");
+                        acctKey = string.IsNullOrEmpty(dev)
+                            ? _settings.Who
+                            : _settings.Who + "-" + dev.Substring(0, Math.Min(8, dev.Length));
+                    }
                 }
 
                 // 🚨 2026-11-22：`CurrentAccountKey` 必须与**档案 key** 完全一致。
