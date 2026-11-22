@@ -815,6 +815,42 @@ namespace GeZi
             }
         }
 
+        /// <summary>
+        /// 按 Cookie 的稳定指纹，在本家网盘的档案目录里反查它属于哪个账号。找不到返回空串。
+        ///
+        /// <para>
+        /// 🚨 2026-11-22：Cookie 续期落盘时用这个方法确定归属。
+        /// 不能拿全局的 <c>CurrentAccountKey</c> 去猜 —— 那是「登录身份」，
+        /// 而此刻在续期的可能是另一个正在浏览的账号（方案 A 允许两者不一致），
+        /// 猜错就会把 A 的 Cookie 写进 B 的档案里，账号列表直接串掉。
+        /// </para>
+        /// </summary>
+        public static string FindKeyByCookie(int panKind, string cookie)
+        {
+            string fp = StableCookieFingerprint(cookie);
+            if (string.IsNullOrEmpty(fp)) return "";
+
+            try
+            {
+                string dir = KindDirPath(panKind);
+                if (!Directory.Exists(dir)) return "";
+
+                foreach (var f in Directory.GetFiles(dir, "*.xml"))
+                {
+                    var p = LoadRaw(f);
+                    if (p == null || string.IsNullOrEmpty(p.Key)) continue;
+                    if (StableCookieFingerprint(SecretProtector.Unprotect(p.Cookie)) == fp)
+                        return p.Key;
+                }
+            }
+            catch
+            {
+                // 认不出来就当没找到 —— 调用方会退回到"不写档案"
+            }
+
+            return "";
+        }
+
         /// <summary>按（网盘, 标识）取一个档案（含已解密的 cookie）。找不到返回 null。</summary>
         public static AccountProfile Get(int panKind, string key)
         {

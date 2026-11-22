@@ -112,3 +112,8 @@ bash（MSYS）下恒定 `MSB3883: 意外的异常` + `拒绝访问`，根因是 
 位置：`MainWindow.Tasks.cs` 的 `OnTaskDeleteLocal` / `FinishDelete` / `ScheduleDeleteWatchdog`。
 配套：`RunOneAsync` 排队等并发槽时也要响应该任务的取消（`sem.WaitAsync` 与 `job.Cancel` 赛跑），
 否则排在第 N 位的任务被删掉后，「正在删除…」要等前面全部跑完才消失。
+**31. 换链 / 续传 / 下载请求只许用「任务自己的上下文」，不许用「当前浏览那一家」的凭证。**
+用户切了网盘、或同网盘另一个账号之后，旧任务必须凭 item 上记的 `PanKind`/`PwdId`/`Stoken`/`AccountKey` 判断「还是不是当初那个账号」。
+指纹不一致要**明确拒绝换链并说明原因**，绝不拿新账号的 Cookie 去撞旧分享链接（轻则 404，重则下到别人的同名文件）。
+拿不到指纹（老任务、字段为空）一律**不校验** —— 不能因此把历史任务判死（与第 14 条同一件事）。
+位置：`MainWindow.Download.cs` 的 `RefreshLinkAsync` / `CheckItemAccountMismatch`，`MainWindow.Tasks.cs` 的 `LiveCookieFor`。

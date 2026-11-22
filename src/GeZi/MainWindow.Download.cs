@@ -1057,6 +1057,10 @@ namespace GeZi
                     Name = item.Name, Url = item.Url, Dest = dest,
                     // 非夸克网盘用签名直链，不带夸克 Cookie（避免把夸克登录态发给别家 CDN）
                     Cookie = DownloadCookie,
+                    // 🚨 2026-11-22：会话续期后（__puus 约 3 小时一换）让下载请求跟着用新 Cookie，
+                    //   否则「换链成功、下载一直 401」——长任务必然踩到。
+                    //   回调在账号被切走时会返回 null（引擎退回上面的快照），不会串到别人名下。
+                    CookieProvider = () => LiveCookieFor(srcKind, item.AccountKey),
                     Referer = OwnDownloadReferer,
                     UserAgent = OwnDownloadUserAgent,
                     Origin = OwnDownloadOrigin,
@@ -1739,6 +1743,9 @@ namespace GeZi
                 {
                     Name = item.Name, Url = item.Url, Dest = dest,
                     Cookie = DownloadCookie,
+                    // 🚨 2026-11-22：同第一处 —— 会话续期后让下载请求跟着用新 Cookie；
+                    //   账号被切走时回调返回 null，引擎退回这份快照。
+                    CookieProvider = () => LiveCookieFor(srcKind, item.AccountKey),
                     Referer = OwnDownloadReferer,
                     UserAgent = OwnDownloadUserAgent,
                     Origin = OwnDownloadOrigin,
@@ -2298,6 +2305,23 @@ namespace GeZi
             if (item == null || string.IsNullOrEmpty(item.Fid))
                 return null;
 
+            // 🚨 2026-11-22：换链一律用**任务自己的**上下文（item 上的快照）。
+            //   原来这里读的是 MainWindow 的全局 `_pwdId` / `_stoken` / `_panKind` / `_client`，
+            //   而那几个是「界面现在停在哪」—— 用户在任务运行期间又解析了一个分享、
+            //   或切到另一家网盘/另一个账号，全局值就被覆盖了。
+            //   这条任务再去换链，等于拿别人的凭证取自己的文件：
+            //   轻则取不到链（任务失败），重则取到**另一个账号里的同名文件**。
+            PanKind kind = item.PanKind;
+
+            // 账号校验：任务不是当前主账号下的 → 明确拒绝，别拿错账号去撞。
+            // `AccountKey` 为空（老任务/没记录）不校验 —— 不能因此把历史任务判死。
+            string mismatch = CheckItemAccountMismatch(item);
+            if (!string.IsNullOrEmpty(mismatch))
+            {
+                Log("换链放弃「" + item.Name + "」：" + mismatch);
+                return null;
+            }
+
             // 缓存里的链可能仍然有效（例如只是瞬时网络抖动触发了重取），
             // 先看一眼能省一次接口调用。但注意：下载器**是因为旧链失败才来刷新**的，
             // 所以这里必须**绕过命中缓存**，否则会把同一条坏链再喂回去 → 死循环。
@@ -2305,19 +2329,29 @@ namespace GeZi
             _linkCache.Invalidate(item.Fid);
 
             List<DownloadLink> links;
-            if (item.FromShare && UsesProvider)
+            if (item.FromShare && (kind == PanKind.Aliyun || kind == PanKind.Xunlei))
             {
-                // 非夸克网盘：直接向对应 provider 重新取一次链。
+                // 非夸克系分享：用**这条任务所属网盘**的 provider，分享引用按任务自己的字段重建。
+                // 🚨 2026-11-22：原来是 `UsesProvider`（读全局 _panKind）+ `_panProvider` / `_panShareRef`，
+                //   用户解析别的分享后，这里就会拿错网盘的客户端和别人的分享去取链。
                 // 这些客户端的取链接口每次都重新换 token，天然支持"过期重取"，
                 // 不需要夸克那套 GetShareLinkWithReResolveAsync（重解析分享换 stoken）。
+                var shareProvider = ProviderForKind(kind);
+                if (shareProvider == null)
+                {
+                    LogDetail("换链失败：当前没有可用的 " + PanUrlParser.DisplayNameOf(kind)
+                        + " 会话（这条任务来自该网盘的分享）");
+                    return null;
+                }
+
                 try
                 {
                     var one = new List<PanFileEntry>
                     {
                         new PanFileEntry { Fid = item.Fid, Name = item.Name, Token = item.Token ?? "" },
                     };
-                    var fresh = await _panProvider
-                        .GetShareDownloadLinksAsync(_panShareRef, one, ct)
+                    var fresh = await shareProvider
+                        .GetShareDownloadLinksAsync(BuildShareRefForItem(item), one, ct)
                         .ConfigureAwait(false);
                     var hit2 = fresh == null
                         ? null
@@ -2325,7 +2359,7 @@ namespace GeZi
                     if (hit2 != null)
                     {
                         // 重取链又转存了一份 —— 记下来（含落盘），终态一起删。
-                        NoteStored(item, _panKind, hit2.StoredId);
+                        NoteStored(item, kind, hit2.StoredId);
                         _linkCache.Put(item.Fid, hit2.DownloadUrl);
                         return hit2.DownloadUrl;
                     }
@@ -2340,15 +2374,28 @@ namespace GeZi
             if (item.FromShare)
             {
                 // stoken 过期时自动重解析分享：换新 stoken + 新
-                // share_fid_token 再取链。写回 _stoken / item.Token ——
+                // share_fid_token 再取链。写回**这条任务**的 item.Stoken / item.Token ——
                 // 当前会话后续取链都用新值（下载器回调在线程池线程，不能读 PassBox，
                 // 所以提取码从 item 字段拿）。
+                // 🚨 2026-11-22：改用 item 自己的 PwdId/Stoken 与按任务网盘取的 client。
+                //   原来传的是全局 `_pwdId` / `_stoken` / `ShareClient`，
+                //   用户解析别的分享之后这里就会拿别人的分享 id 去取链。
+                var shareClient = ClientForKind(kind);
+                if (shareClient == null)
+                {
+                    LogDetail("换链失败：当前没有可用的 " + PanUrlParser.DisplayNameOf(kind)
+                        + " 客户端（这条任务来自该网盘的分享）");
+                    return null;
+                }
+
                 string url = await GetShareLinkWithReResolveAsync(
-                    ShareClient, item.Fid, item.Token, _pwdId, _stoken, item.Passcode,
+                    shareClient, item.Fid, item.Token, item.PwdId, item.Stoken, item.Passcode,
                     item.StartFid, item.ShareRelDir,
                     (freshStoken, freshToken) =>
                     {
-                        _stoken = freshStoken;
+                        // 新凭证只回写这条任务，**绝不再动全局 _stoken** ——
+                        // 全局那份可能已经是另一个分享的了，写回去就是串台。
+                        item.Stoken = freshStoken;
                         item.Token = freshToken;
                     }, ct).ConfigureAwait(false);
                 if (url != null)
@@ -2357,12 +2404,13 @@ namespace GeZi
             }
             else
             {
-                // 自有网盘：夸克/UC 走 _client，阿里/迅雷走 _ownProvider（由助手分派）。
+                // 自有网盘：按**这条任务所属的网盘**取客户端（夸克/UC 走 QuarkClient，
+                // 阿里/迅雷走 provider）。不能再用"当前网盘"那套 —— 切过网盘之后就取错了家。
                 var one = new List<PanFileEntry>
                 {
                     new PanFileEntry { Fid = item.Fid, Token = item.Token ?? "" },
                 };
-                links = (await OwnLinksAsync(one).ConfigureAwait(false)).ToList();
+                links = (await OwnLinksForKindAsync(kind, one).ConfigureAwait(false)).ToList();
             }
 
             if (links == null)
@@ -2378,15 +2426,122 @@ namespace GeZi
                 // 自有网盘重取链（阿里走转存兜底）也可能再转存一份。
                 if (!string.IsNullOrEmpty(hit.StoredId))
                 {
-                    // 兜底判据用 DownloadPanKind（分享看 _panKind、自有看 _activeKind），
-                    // 不能用 _activeKind：登录夸克却下阿里分享时，会把转存副本记到夸克名下，
-                    // 终态清理就会去找夸克客户端删 —— 删不掉，还留一堆残留目录。
-                    PanKind storedKind = item.StoredKind == default(PanKind) ? DownloadPanKind : item.StoredKind;
+                    // 兜底判据用**这条任务的网盘**（2026-11-22 起不再读全局 DownloadPanKind）：
+                    // 记错网盘的话，终态清理会去找错客户端删，删不掉还留一堆残留目录。
+                    PanKind storedKind = item.StoredKind == default(PanKind) ? item.PanKind : item.StoredKind;
                     NoteStored(item, storedKind, hit.StoredId);
                 }
                 _linkCache.PutLink(hit);   // 新链写回缓存，供后续同类操作复用
             }
             return u;
+        }
+
+        /// <summary>
+        /// 这条任务所属网盘的 QuarkClient（夸克/UC）。缓存里没有就退回当前实例。
+        /// <para>返回 null 表示"这家现在没有可用会话"，调用方应明确报错而不是硬闯。</para>
+        /// </summary>
+        private QuarkClient ClientForKind(PanKind kind)
+        {
+            QuarkClient c;
+            if (_quarkCache.TryGetValue(kind, out c) && c != null)
+                return c;
+            if (_activeKind == kind && _client != null)
+                return _client;
+            return null;
+        }
+
+        /// <summary>
+        /// 这条任务所属网盘的 provider（阿里/迅雷）。缓存里没有就退回当前实例。
+        /// </summary>
+        private IPanProvider ProviderForKind(PanKind kind)
+        {
+            IPanProvider p;
+            if (_providerCache.TryGetValue(kind, out p) && p != null)
+                return p;
+            if (_activeKind == kind && _ownProvider != null)
+                return _ownProvider;
+            return null;
+        }
+
+        /// <summary>
+        /// 按任务自己的字段重建分享引用（阿里/迅雷分享换链要用）。
+        /// 不能再用全局 <c>_panShareRef</c> —— 那是"当前解析的这个分享"。
+        /// </summary>
+        private PanShareRef BuildShareRefForItem(DownloadItem item)
+        {
+            return new PanShareRef
+            {
+                Kind = item.PanKind,
+                ShareId = item.PwdId ?? "",
+                Passcode = item.Passcode ?? "",
+                StartFid = string.IsNullOrEmpty(item.StartFid) ? "0" : item.StartFid,
+                RawUrl = item.ShareUrl ?? "",
+            };
+        }
+
+        /// <summary>
+        /// 按指定网盘取自有网盘的直链。
+        /// <para>
+        /// 与 <see cref="OwnLinksAsync"/> 的区别：那个按"当前网盘"（<c>OwnIsQuarkLike</c>）分派，
+        /// 用户一切网盘就会把旧任务送到错的家。这里按任务自己的网盘分派。
+        /// </para>
+        /// </summary>
+        private async Task<IReadOnlyList<DownloadLink>> OwnLinksForKindAsync(PanKind kind, IList<PanFileEntry> files)
+        {
+            if (files == null || files.Count == 0)
+                return new List<DownloadLink>();
+
+            if (kind == PanKind.Quark || kind == PanKind.Uc)
+            {
+                var client = ClientForKind(kind);
+                if (client == null)
+                {
+                    LogDetail("换链失败：当前没有可用的 " + PanUrlParser.DisplayNameOf(kind) + " 客户端");
+                    return new List<DownloadLink>();
+                }
+
+                var fids = new List<string>(files.Count);
+                foreach (var f in files)
+                    fids.Add(f.Fid);
+                return await client.GetDownloadAsync(fids).ConfigureAwait(false);
+            }
+
+            var provider = ProviderForKind(kind);
+            if (provider == null)
+            {
+                LogDetail("换链失败：当前没有可用的 " + PanUrlParser.DisplayNameOf(kind) + " 会话");
+                return new List<DownloadLink>();
+            }
+            return await provider.GetOwnDownloadLinksAsync(files).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// 这条任务能不能在当前账号下换链。
+        /// <para>
+        /// 🚨 2026-11-22：同网盘多账号时，A 账号创建的任务在切到 B 之后去换链，
+        /// 拿的是 B 的凭证：轻则取不到链（任务失败），重则取到 B 账号里的同名文件。
+        /// 这里明确拒绝并给一句人话，用户换回原账号就能接着续（进度都还在）。
+        /// </para>
+        /// <para>
+        /// 返回空串 = 可以继续；非空 = 拒绝理由。`AccountKey` 为空（老任务）不校验 ——
+        /// 不能因为一条历史记录没有账号信息就把它判死。
+        /// </para>
+        /// </summary>
+        private string CheckItemAccountMismatch(DownloadItem item)
+        {
+            if (item == null || string.IsNullOrEmpty(item.AccountKey))
+                return "";
+
+            string now = ComputeAccountTag((int)item.PanKind);
+            if (string.IsNullOrEmpty(now))
+                return "";
+            if (string.Equals(now, item.AccountKey, StringComparison.Ordinal))
+                return "";
+
+            string panName = PanUrlParser.DisplayNameOf(item.PanKind);
+            string shortKey = item.AccountKey.Length > 8 ? item.AccountKey.Substring(0, 8) + "…" : item.AccountKey;
+            return "这条任务是用另一个 " + panName + " 账号（" + shortKey + "）创建的，当前主账号不是它。"
+                + "换回原来的账号再继续即可，已下载的部分都在，不会重下。";
         }
 
 

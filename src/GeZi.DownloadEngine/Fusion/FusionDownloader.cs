@@ -884,9 +884,27 @@ namespace GeZi.DownloadEngine
             }
             // Cookie 与 Origin 走 Headers：ChunkDownloader.BuildChunkRequest 从这里读，
             // 而 CookieContainer 还要按域匹配（夸克 / UC / 阿里 / 迅雷四个域各不相同，容易漏）。
-            if (!string.IsNullOrEmpty(job.Cookie))
+            //
+            // 🚨 2026-11-22：优先向宿主要「最新 Cookie」（会话续期后 __puus 会换）。
+            //   宿主返回 null 表示"当前账号已不是创建任务时的那个，别给新的"，
+            //   这时退回任务快照 —— 宁可继续用旧账号的凭证，也不能拿别人的。
+            string cookie = job.Cookie;
+            if (job.CookieProvider != null)
             {
-                request.Headers["Cookie"] = job.Cookie;
+                try
+                {
+                    string fresh = job.CookieProvider();
+                    if (!string.IsNullOrEmpty(fresh))
+                        cookie = fresh;
+                }
+                catch
+                {
+                    // 回调异常绝不能影响下载：用快照继续
+                }
+            }
+            if (!string.IsNullOrEmpty(cookie))
+            {
+                request.Headers["Cookie"] = cookie;
             }
             if (!string.IsNullOrEmpty(job.Origin))
             {

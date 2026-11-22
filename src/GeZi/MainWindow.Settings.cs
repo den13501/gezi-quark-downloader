@@ -179,6 +179,10 @@ namespace GeZi
                         Passcode = passcode, StartFid = startFid,
                         ShareRelDir = Path.Combine(shareDir, f.RelDir ?? ""),
                         StoredKind = _panKind,
+                        // 🚨 2026-11-22：分享上下文跟着任务走，换链不再读全局 _pwdId/_stoken
+                        PwdId = _pwdId, Stoken = _stoken,
+                        PanKind = _panKind,
+                        AccountKey = ComputeAccountTag((int)_panKind),
                     };
                     // 阿里/迅雷分享取链会先转存一份，这个 id 要留到任务结束再删。
                     // ⚠️ 必须走 NoteStored：它同时落盘，崩溃后下次启动能补删。
@@ -306,6 +310,9 @@ namespace GeZi
                                 // 🚨 2026-11-03：原始链接 + 转存后 fid 都带上（续传兜底）
                                 ShareUrl = _shareUrl,
                                 SavedFid = newFids[j],
+                                // 🚨 2026-11-22：转存后仍是"这家网盘"的任务，换链要用对客户端
+                                PanKind = _panKind,
+                                AccountKey = ComputeAccountTag((int)_panKind),
                             });
                         else
                             LogDetail("无直链: " + batch[j].Name);

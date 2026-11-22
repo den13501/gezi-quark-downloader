@@ -1687,6 +1687,10 @@ namespace GeZi
                             //    + UC 还必须走 OpenSSL 桥（否则 TLS 指纹被拒）。
                             //    症状和「新建任务下不了」一模一样，用户重启后续传才发现。
                             Cookie = PendingDownloadCookie(kind, client),
+                            // 🚨 2026-11-22：续传任务同样要能跟着会话续期换 Cookie，
+                            //   否则长任务续传上去之后一样会卡在 401。
+                            //   账号指纹对不上时回调返回 null，引擎退回上面那份快照。
+                            CookieProvider = () => LiveCookieFor(kind, p.AccountTag),
                             Referer = DownloadRefererFor(kind),
                             UserAgent = DownloadUserAgentFor(kind),
                             Origin = DownloadOriginFor(kind),
@@ -2245,7 +2249,17 @@ namespace GeZi
                 }
 
                 // 夸克/UC：__pus 是长期登录态（不轮换），StableCookieFingerprint 能提取稳定指纹。
-                return AccountStore.StableCookieFingerprint(PanCredentialFor(kind));
+                //
+                // 🚨 2026-11-22：必须取**这家网盘自己的**客户端（ClientForKind）。
+                //   原来走 PanCredentialFor → 夸克分支优先 `_client.CookieStr`，
+                //   而 `_client` 是"当前正在浏览那一家"的实例 —— 浏览 UC 时去算夸克指纹，
+                //   拿到的是 UC 的 Cookie，指纹直接错掉：
+                //   ① 续传被误判成「换了账号」；② AccountTag 打错，好的续传也救不回来。
+                var ownClient = ClientForKind(kind);
+                string cred = ownClient != null && !string.IsNullOrEmpty(ownClient.CookieStr)
+                    ? ownClient.CookieStr
+                    : PanCredentialFor(kind);
+                return AccountStore.StableCookieFingerprint(cred);
             }
             catch { return ""; }
         }

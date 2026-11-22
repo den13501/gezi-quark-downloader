@@ -1699,10 +1699,31 @@ namespace GeZi
                 SettingsStore.Save(_settings);
 
                 // 账号档案里的那份也要同步，否则「切换账号」切回来的还是旧 Cookie。
-                string acctKey = _settings.CurrentAccountKey;
+                //
+                // 🚨 2026-11-22 修「串账号」：原来这里直接拿全局 `CurrentAccountKey` 当归属。
+                //   但它是「登录身份」，而上面写 Cookie 用的是 `_activeKind`（正在浏览的网盘）——
+                //   方案 A 明确规定这两件事可以不一致：用户在「我的网盘」切到别家浏览时，
+                //   登录身份不变。于是「浏览 UC 时 UC 会话正好续期」就会走到
+                //   `AccountStore.Save(夸克的账号 key, …, 网盘=UC)`，在 uc/ 目录下
+                //   用**另一个账号的 key** 建出一条档案 —— 列表里就冒出个名字对不上的账号。
+                //   现在：先从档案里按 Cookie 指纹反查它到底属于谁，查不到就不写档案
+                //   （宁可不写，也不能写错人的）。
+                string acctKey = AccountStore.FindKeyByCookie((int)kind, cookie);
+                if (string.IsNullOrEmpty(acctKey)
+                    && _settings.ActivePanKind == (int)kind
+                    && !string.IsNullOrEmpty(_settings.CurrentAccountKey))
+                {
+                    // 指纹认不出来，但"登录身份"就是这家 → 用全局 key 是安全的
+                    acctKey = _settings.CurrentAccountKey;
+                }
+
                 if (!string.IsNullOrEmpty(acctKey))
                 {
                     AccountStore.Save(acctKey, _settings.Who, cookie, (int)kind);
+                }
+                else
+                {
+                    LogDetail("Cookie 已续期落盘，但没能确定它属于哪份账号档案（不写档案，避免串号）");
                 }
 
                 // 🚨 2026-10-28：续期成功说明登录态其实还活着，必须撤掉「已过期」标记。
@@ -2185,8 +2206,6 @@ namespace GeZi
                 // 头像：阿里从 /v2/user/get 的 avatar、迅雷从 /drive/v1/about 的头像字段取。
                 // 该账号没设头像时 provider 返回空串 → 界面回退"昵称首字"头像。
                 _settings.AvatarUrl = provider.AvatarUrl ?? "";
-                _settings.CurrentAccountKey = _settings.Who;
-                SettingsStore.Save(_settings);
 
                 // 存一份账号档案 —— 原来这里**只有夸克/UC 会存**（ApplyLoginAsync 里那处），
                 // 阿里/迅雷登录成功后从不写档案，结果「账号列表」里永远是空的，
@@ -2206,6 +2225,17 @@ namespace GeZi
                         ? _settings.Who
                         : _settings.Who + "-" + dev.Substring(0, Math.Min(8, dev.Length));
                 }
+
+                // 🚨 2026-11-22：`CurrentAccountKey` 必须与**档案 key** 完全一致。
+                //   原来这行写的是 `_settings.Who`（纯昵称），而档案 key 是
+                //   「昵称-设备号8位」或 provider 给的账号名 —— 两者对不上，
+                //   账号列表高亮（`Account.cs:752` 那段注释自己都承认"容易错位"）、
+                //   Cookie 续期写档案都会落到错的档案上。
+                if (string.IsNullOrEmpty(acctKey))
+                    acctKey = _settings.Who;
+                _settings.CurrentAccountKey = acctKey;
+                SettingsStore.Save(_settings);
+
                 if (!string.IsNullOrEmpty(acctKey))
                 {
                     AccountStore.Save(acctKey, _settings.Who, credentialForArchive ?? "", (int)kind);

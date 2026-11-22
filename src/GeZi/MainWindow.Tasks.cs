@@ -1750,6 +1750,54 @@ namespace GeZi
         }
 
 
+
+        /// <summary>
+        /// 给引擎的「最新 Cookie」回调（见 <see cref="DownloadJob.CookieProvider"/>）。
+        ///
+        /// <para>
+        /// 同一账号：直接给内存里会话的当前 Cookie —— 这样会话续期后，下载请求也跟着用新的，
+        /// 不会出现「换链成功、下载却一直 401」。
+        /// </para>
+        /// <para>
+        /// 🚨 账号变了（用户切到同网盘另一个账号）：**必须返回 null**。
+        /// 返回新账号的 Cookie 等于拿着 B 的登录态去下载 A 的文件，
+        /// 轻则 403，重则取到 B 账号里的同名文件。null 让引擎退回任务创建时的快照。
+        /// </para>
+        /// </summary>
+        private string LiveCookieFor(PanKind kind, string accountKey)
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(accountKey))
+                {
+                    string now = ComputeAccountTag((int)kind);
+                    if (!string.IsNullOrEmpty(now)
+                        && !string.Equals(now, accountKey, StringComparison.Ordinal))
+                        return null;
+                }
+
+                if (kind == PanKind.Quark || kind == PanKind.Uc)
+                {
+                    // 与 DownloadCookie 的语义对齐：优先用**这家网盘的客户端**里的活会话
+                    //（分享时它是 ShareClient，自有网盘时是 _client，两者都按 kind 取得到）
+                    var c = ClientForKind(kind);
+                    if (c != null && !string.IsNullOrEmpty(c.CookieStr))
+                        return c.CookieStr;
+
+                    return kind == PanKind.Uc
+                        ? (string.IsNullOrEmpty(_settings.UcCookie) ? null : _settings.UcCookie)
+                        : (_settings.Cookie ?? null);
+                }
+
+                // 阿里/迅雷的请求不带 Cookie（走 token 签名），别在这里乱给
+                return null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
         private bool HasPanCredential(PanKind kind)
         {
             switch (kind)

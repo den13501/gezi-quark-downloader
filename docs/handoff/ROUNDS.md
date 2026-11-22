@@ -5,6 +5,25 @@
 
 ---
 
+## 2026-11-22 换链必须用任务自己的上下文（四条账号修复）
+
+**根因**：`RefreshLinkAsync` 取的是「**正在浏览那一家**」的凭证。用户切到别的网盘、或同网盘另一个账号后再点续传，就是拿新账号的 Cookie 去撞旧任务的分享链接 —— 要么 404，要么下到别人的同名文件。同源问题还有三处。
+
+**改了什么**
+- `DownloadItem` 加 `PwdId`/`Stoken`/`PanKind`/`AccountKey`（存 `ComputeAccountTag` 指纹），三处构造点填充；`RefreshLinkAsync` 改用 item 自己的上下文（`ClientForKind`/`ProviderForKind`/`BuildShareRefForItem`/`OwnLinksForKindAsync`），`PutLink` 的 kind 也用 `item.PanKind`。指纹不一致走新增的 `CheckItemAccountMismatch` **明确拒绝换链**并说明原因；空串 / 老任务不校验（红线 14 不判死）。
+- `AccountStore.FindKeyByCookie` + `_cachedCookieChangedHandler`：按指纹反查归属，查不到就不写档案（原来会把续期 Cookie 写串到另一个账号）。
+- 阿里/迅雷 `_settings.CurrentAccountKey` 存档案 `acctKey` 而不是昵称 `Who`，并挪到 `SettingsStore.Save` 之后。
+- `DownloadJob.CookieProvider`：引擎每次请求优先向宿主取最新 Cookie（null 才退回快照），`LiveCookieFor(kind, accountKey)` 在三个 job 创建点绑定，账号变了返回 null。`ComputeAccountTag` 的夸克/UC 分支改用 `ClientForKind(kind)`；删掉已无调用者的 `PrimaryAccountKeyOf`。
+
+**验证**：Rebuild 0 错误（仅既有 MSB3836）；`SELFTEST_OK` 687 项；部署 md5 `98cb461` 一致；包 SHA-256 `684a6060…`、包内 exe 与 bin 一致。
+
+**什么没验证**：四条全是代码级推理，**没有真机跑过** —— 切账号后续传是否真被拒、夸克会话续期后下载是否还 401、阿里/迅雷换号后旧任务表现，都没实测；`job.Cookie` 那条的严重度取决于夸克 CDN 是否校验 Cookie。
+
+**下一步**：两个夸克账号 A 建任务 → 切 B → 点续传，看是否提示账号不一致而不是报 404；再跑一次长下载，看会话过期后能否自愈。
+
+
+---
+
 ## 2026-11-19 · 内存治理第二步 + 顺序写重新启用（已构建并部署）
 
 **改了什么**

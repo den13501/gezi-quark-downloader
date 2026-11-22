@@ -1470,6 +1470,9 @@ namespace GeZi
                         Md5 = link.Md5, Sha1 = link.Sha1, Sha256 = link.Sha256,
                         Fid = f.Fid, FromShare = false,
                         StoredKind = driveKind,
+                        // 🚨 2026-11-22：换链要用任务自己的上下文（见 DownloadItem.PanKind 注释）
+                        PanKind = driveKind,
+                        AccountKey = ComputeAccountTag((int)driveKind),
                     };
                     // 阿里/迅雷取链时会先转存一份，这个 id 要留到任务结束再删。
                     // ⚠️ 必须走 NoteStored 而不是 item.AddStored —— 它同时落盘到

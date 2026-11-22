@@ -39,6 +39,24 @@ namespace GeZi.DownloadEngine
         public string Cookie { get; set; } = "";
 
         /// <summary>
+        /// 取「当前最新 Cookie」的回调（可选，宿主注入）。
+        ///
+        /// <para>
+        /// 🚨 2026-11-22：<see cref="Cookie"/> 是**任务创建时的快照**，而夸克/UC 的
+        /// <c>__puus</c> 大约 3 小时轮换一次。原来每个请求都带这份旧快照：
+        /// 长任务跑到轮换点之后，下载请求一直 401 —— 换链接口（走的是最新 Cookie）
+        /// 明明成功，下载却继续失败，最后表现成「任务莫名其妙下不动」。
+        /// </para>
+        /// <para>
+        /// 约定：**返回 null 表示"不能给新的"**，引擎退回用 <see cref="Cookie"/> 快照。
+        /// 宿主在"当前账号已经不是创建任务时的那个账号"时必须返回 null ——
+        /// 拿新账号的 Cookie 去下旧账号的文件，等于把请求发到别人名下。
+        /// </para>
+        /// <para>回调由引擎在请求构建阶段调用，必须快、不能抛异常（抛了引擎会兜住并退回快照）。</para>
+        /// </summary>
+        public Func<string> CookieProvider { get; set; }
+
+        /// <summary>
         /// 下载请求的 Referer。空 = 沿用下载器的默认值（夸克）。
         /// <para>
         /// <b>阿里云盘必须显式给</b>：它的 OSS 直链在签名时把 Referer 也算进去了
