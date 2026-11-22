@@ -110,6 +110,32 @@ public class Chunk
         return Interlocked.Exchange(ref _externalReconnectRequested, 0) != 0;
     }
 
+    /// <summary>「换链全断」专用的强制标记：**不受限速期抑制与全局限速闸门约束**。</summary>
+    private int _forcedReconnectRequested;
+
+    /// <summary>
+    /// 换链全断：打上标记，worker 读到后必须断流重连。
+    /// </summary>
+    /// <remarks>
+    /// 2026-11-22：换链与「这条连接掉队」共用同一个标记时，换链会被限速期的两道闸
+    /// （<c>SuppressSlowReconnect</c> 与 <c>SpeedReconnectGovernor</c>）拦掉 ——
+    /// 而换链恰恰**只在限速期发生**（低速才触发自愈），于是「一次性全断」实际只断了
+    /// 一小部分，其余连接继续挂在旧直链上，用户看到的就是「换了链还是那个速度」。
+    /// 换链是用户/引擎主动换整条地址，不是「某条连接自己慢」，必须绕开那两道闸；
+    /// 重连次数预算仍由 <see cref="ResetSpeedReconnects"/> 重置，不会无限重连。
+    /// </remarks>
+    public void RequestForcedReconnect()
+    {
+        Interlocked.Exchange(ref _forcedReconnectRequested, 1);
+        Interlocked.Exchange(ref _externalReconnectRequested, 1);
+    }
+
+    /// <summary>读取并清除「换链全断」强制标记。</summary>
+    public bool TakeForcedReconnect()
+    {
+        return Interlocked.Exchange(ref _forcedReconnectRequested, 0) != 0;
+    }
+
     /// <summary>
     /// Length of current chunk. 
     /// When the chunk length is zero, the file is open to receive new bytes

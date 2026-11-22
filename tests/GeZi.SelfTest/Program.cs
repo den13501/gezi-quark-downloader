@@ -112,6 +112,7 @@ namespace GeZi.SelfTest
                 Run("xunlei_login_protocol", TestXunleiLoginProtocol);
                 Run("mp4_moov_probe", TestMp4MoovProbe);
                 Run("write_merge", TestWriteMerge);
+                Run("sequential_storage", TestSequentialStorage);
         Run("disk_media", TestDiskMedia);
         Run("storage_policy", TestStoragePolicy);
         Run("chunk_queue", TestChunkQueue);
@@ -149,6 +150,7 @@ namespace GeZi.SelfTest
     Run("chunk_splitter", TestChunkSplitter);
     Run("slow_watchdog", TestSlowWatchdog);
     Run("chunk_split_accounting", TestChunkSplitAccounting);
+    Run("chunk_forced_reconnect", TestChunkForcedReconnect);
     Run("connection_climber", TestConnectionClimber);
     Run("disk_conn_budget", TestDiskConnBudget);
     Run("range_downgrade_gate", TestRangeDowngradeGate);
@@ -1281,6 +1283,81 @@ namespace GeZi.SelfTest
         /// 合并算法一旦把偏移算错，产出的就是「长度对、内容坏」的文件，
         /// 而那种损坏在长度校验里看不出来（这正是 gopeed 只能 Truncate(0) 重下的原因）。
         /// </summary>
+        /// <summary>
+        /// 顺序落盘：乱序到达 + 窗口故意开小（128KB），验证
+        /// ① 窗口满时「正好接在已刷盘位置」的块仍能被接收（否则死锁）
+        /// ② 磁盘上最终是严格连续的正确内容
+        /// ③ Length 只在真正写盘之后才推进
+        /// </summary>
+        private static void TestSequentialStorage()
+        {
+            const int blockSize = 64 * 1024;
+            const int blockCount = 8;
+            const int total = blockSize * blockCount;
+
+            var expected = new byte[total];
+            for (int i = 0; i < blockCount; i++)
+                for (int k = 0; k < blockSize; k++)
+                    expected[i * blockSize + k] = (byte)(i + 1);
+
+            string path = Path.Combine(_tmp, "sequential_storage.bin");
+            try
+            {
+                if (File.Exists(path)) File.Delete(path);
+            }
+            catch { }
+
+            // 故意乱序：第 0 块排在第 3 个才写，前两次写入就会把 128KB 窗口占满。
+            int[] order = { 3, 1, 0, 2, 5, 4, 7, 6 };
+
+            byte[] actual = null;
+            long lengthAfterFlush = -1;
+            Exception failure = null;
+
+            var work = new System.Threading.Thread(() =>
+            {
+                SequentialFileStorage storage = null;
+                try
+                {
+                    storage = new SequentialFileStorage(path, total, 128 * 1024);
+                    foreach (int idx in order)
+                    {
+                        var block = new byte[blockSize];
+                        for (int k = 0; k < blockSize; k++) block[k] = (byte)(idx + 1);
+                        storage.WriteAsync(idx * blockSize, block, blockSize, false)
+                            .GetAwaiter().GetResult();
+                    }
+                    storage.FlushAsync().GetAwaiter().GetResult();
+                    lengthAfterFlush = storage.Length;
+                }
+                catch (Exception ex)
+                {
+                    failure = ex;
+                }
+                finally
+                {
+                    try { storage?.Dispose(); } catch { }
+                }
+            });
+            work.IsBackground = true;
+            work.Start();
+
+            // 这个用例本身就是防死锁的：卡住超过 20 秒按失败处理，别把整份自检挂死。
+            bool done = work.Join(TimeSpan.FromSeconds(20));
+            Check("seqstorage.no_deadlock", done, done ? "" : "写入卡住 20 秒（窗口满时头块进不来？）");
+            if (!done) return;
+
+            Check("seqstorage.no_exception", failure == null, failure?.Message ?? "");
+            if (failure != null) return;
+
+            try { actual = File.ReadAllBytes(path); } catch { }
+            Check("seqstorage.length", actual != null && actual.Length == total,
+                actual == null ? "文件读不到" : ("len=" + actual.Length));
+            Check("seqstorage.content", actual != null && BytesEqual(expected, actual),
+                actual == null ? "" : DiffSummary(expected, actual));
+            Check("seqstorage.length_property", lengthAfterFlush == total, "len=" + lengthAfterFlush);
+        }
+
         private static void TestWriteMerge()
         {
             const int total = 64 * 1024;          // 64KB 文件，用 4KB 块拼
@@ -2466,8 +2543,8 @@ namespace GeZi.SelfTest
                 "共写即使文件长度=1000，仍必须用分片计数 100");
 
             pkg.Storage = new FakeStorage("sequential", 1000);
-            Check("mode.sequential_uses_storage_len", pkg.EffectiveReceivedBytes == 1000,
-                "顺序写必须用落盘长度 1000");
+            Check("mode.sequential_flushed_from_storage", pkg.FlushedBytes == 1000,
+                "顺序写的磁盘事实（FlushedBytes）必须取落盘长度 1000");
 
             // 双模式对拍：同一输入下两种模式都不得返回负数或超过总长量级的值；
             // 这里不预设绝对基线，只保证「分流判据唯一且各自单调」。
@@ -2888,6 +2965,94 @@ namespace GeZi.SelfTest
                     }
                 }
             }
+            // ---- ①b 共写兼容：不传 zoomHead 时，头部规则必须与 2026-10-13 版逐字节一致 ----
+            // 共写、老引擎都走这条路，它们的分片表一个字节都不能变。
+            bool compatOk = true;
+            string compatErr = "";
+            foreach (long sz in sizes)
+            {
+                foreach (int th in threadsArr)
+                {
+                    var ps = GeZi.DownloadEngine.Planning.ChunkSplitter.Split(sz, th, false);
+                    if (sz < 8L * 1024 * 1024) continue;      // 小文件没有头部区
+                    long headZone = Math.Min(64L * 1024 * 1024, sz / 4);
+                    long expectParts = headZone / (1024 * 1024);
+                    if (expectParts > 256) expectParts = 256;
+                    long expectHeadSeg = 1024 * 1024;
+                    if (ps.Count < 2)
+                    {
+                        compatOk = false;
+                        if (compatErr.Length == 0) compatErr = sz + "B 片数异常";
+                        continue;
+                    }
+                    long headSeg = ps[0].End - ps[0].Start + 1;
+                    int headCount = 0;
+                    while (headCount < ps.Count && ps[headCount].End - ps[headCount].Start + 1 == headSeg) headCount++;
+                    // 小文件（total/4 < 8MB 等）可能不足 2 片，用「头片 = 1MB 且片数 = 期望」判定
+                    if (headSeg != expectHeadSeg || headCount != expectParts)
+                    {
+                        compatOk = false;
+                        if (compatErr.Length == 0)
+                            compatErr = sz + "B/" + th + "路: 头片 " + headSeg + " 片数 " + headCount
+                                + "（期望 " + expectHeadSeg + " / " + expectParts + "）";
+                    }
+                }
+            }
+            Check("split.shared_unchanged", compatOk,
+                "共写走 Split(zoomHead=false) 必须保持原头部规则" + (compatOk ? "" : "（首个失败：" + compatErr + "）"));
+
+            // ---- ①c 顺序写：头部片长要随并发缩小，保证浏览器/播放器几秒内就有数据 ----
+            var seq117 = GeZi.DownloadEngine.Planning.ChunkSplitter.Split(117L * 1024 * 1024, 512, true);
+            long seqHeadSeg = seq117[0].End - seq117[0].Start + 1;
+            Check("split.seq_head_zoomed", seqHeadSeg >= 32 * 1024 && seqHeadSeg <= 128 * 1024,
+                "512 路顺序写的头片应在 32~128KB，实际 " + seqHeadSeg);
+            Check("split.seq_head_parts", seq117.Count > 512, "顺序写总片数应多于并发数，实际 " + seq117.Count);
+            Check("split.seq_full_coverage", coverageError(seq117, 117L * 1024 * 1024) == "",
+                coverageError(seq117, 117L * 1024 * 1024));
+            Check("split.seq_guard", seq117.Count <= 65536, "片数越护栏：" + seq117.Count);
+
+            // 低并发下不能比原来更碎：16 路时头片仍是 1MB
+            var seq16 = GeZi.DownloadEngine.Planning.ChunkSplitter.Split(88L * 1024 * 1024, 16, true);
+            long seq16Head = seq16[0].End - seq16[0].Start + 1;
+            Check("split.seq_low_threads_not_finer", seq16Head == 1024 * 1024,
+                "16 路时头片仍应是 1MB，实际 " + seq16Head);
+
+            // ---- ①d 顺序写：片长必须装得进重排窗口 ----
+            // 在飞字节 ≈ 并发 × 片长，而窗口是硬上限：装不下的 worker 全阻塞在背压里。
+            // 实测 13.8GB / 512 路时片长 3.21MB、窗口 128MB → 有效并发只有 40 路、1.47 MB/s。
+            string seqWinErr = "";
+            long[] seqWinSizes = { 13_800_000_000L, 4L * 1024 * 1024 * 1024, 117L * 1024 * 1024, 88L * 1024 * 1024 };
+            int[] seqWinThreads = { 512, 256, 128, 64, 32, 16 };
+            foreach (long sz in seqWinSizes)
+            {
+                foreach (int th in seqWinThreads)
+                {
+                    long win = GeZi.Core.Support.DownloadSizing.SequentialWindowBytes(th);
+                    long capSeg = win / th;
+                    var ws = GeZi.DownloadEngine.Planning.ChunkSplitter.Split(sz, th, true, capSeg);
+                    if (ws.Count < 1) { seqWinErr = sz + "B/" + th + "路 片数为 0"; break; }
+                    string covErr = coverageError(ws, sz);
+                    if (covErr.Length != 0) { seqWinErr = sz + "B/" + th + "路 覆盖：" + covErr; break; }
+                    if (ws.Count > 65536) { seqWinErr = sz + "B/" + th + "路 越护栏：" + ws.Count; break; }
+                    long tailSeg = ws[ws.Count - 1].End - ws[ws.Count - 1].Start + 1;
+                    long allowed = Math.Max(capSeg, 128L * 1024);   // 128KB 是硬底线，见 minSegBytes
+                    if (tailSeg > allowed)
+                    {
+                        seqWinErr = sz + "B/" + th + "路 片长 " + tailSeg + " > 上限 " + allowed;
+                        break;
+                    }
+                    long inFlight = win / tailSeg;
+                    if (tailSeg > 128L * 1024 && inFlight < th)
+                    {
+                        seqWinErr = sz + "B/" + th + "路 有效并发 " + inFlight + " < " + th;
+                        break;
+                    }
+                }
+                if (seqWinErr.Length != 0) break;
+            }
+            Check("split.seq_fits_window", seqWinErr.Length == 0,
+                "顺序写片长必须 ≤ 窗口/并发，否则连接全卡在背压里" + (seqWinErr.Length == 0 ? "" : "（" + seqWinErr + "）"));
+
             Check("split.full_coverage", allCover,
                 "任何大小×任何并发都必须首尾相接、完整覆盖" + (allCover ? "" : "（首个失败：" + firstCoverErr + "）"));
 
@@ -3281,6 +3446,43 @@ namespace GeZi.SelfTest
             Check("watch.endgame_dead_still_reconnect",
                 SlowWatchdog.ShouldReconnect(0, 40 * 1024, SlowWatchdog.EndgameReconnectCostMs),
                 "收尾期读到 0 字节（彻底挂死）仍必须换，不受门槛抬高影响");
+
+            // ---- 即时限速判定（2026-11-22）：中位数塌到 6KB/s 以下立刻抑制慢重连 ----
+            // 实测 19 秒样本：中位数 4.5KB/s，几十路判慢、每秒数十次重连，全是自伤。
+            Check("watch.instant_throttle_fires", SlowWatchdog.InstantThrottle(4.5 * 1024, 400, 3),
+                "400 路中位数 4.5KB/s 属于被压死，必须立刻抑制慢重连");
+            Check("watch.instant_throttle_spares_normal", !SlowWatchdog.InstantThrottle(9 * 1024, 512, 3),
+                "512 路中位数 8~9KB/s 是正常限速期，不能抑制（抑制会停止抢占救慢片）");
+            Check("watch.instant_throttle_spares_endgame", !SlowWatchdog.InstantThrottle(1.5 * 1024, 4, 3),
+                "收尾期在飞只剩几路，中位数天然低，绝不能在收尾期抑制");
+            Check("watch.instant_throttle_zero", !SlowWatchdog.InstantThrottle(0, 400, 3),
+                "中位数 0（无样本）不该由这条判据接管");
+        }
+
+        /// <summary>
+        /// 2026-11-22：换链全断的标记必须与「掉队连接」区分开 —— 前者要绕过限速期的两道闸，
+        /// 否则换链时大部分连接会继续挂在旧直链上（用户实测「换了链还是那个速度」）。
+        /// </summary>
+        private static void TestChunkForcedReconnect()
+        {
+            var c = new GeZi.DownloadEngine.Framework.Chunk(0, 1024);
+            Check("forced_reconnect.sets_both",
+                false == c.TakeForcedReconnect() && false == c.TakeExternalReconnectRequest(),
+                "初始状态不应有任何重连标记");
+
+            c.RequestForcedReconnect();
+            Check("forced_reconnect.external_taken", c.TakeExternalReconnectRequest(),
+                "强制重连必须同时置外部重连标志（worker 只看那一个）");
+            Check("forced_reconnect.forced_taken", c.TakeForcedReconnect(),
+                "强制标记必须能被取到，worker 据此绕过限速闸门");
+            Check("forced_reconnect.one_shot",
+                !c.TakeForcedReconnect() && !c.TakeExternalReconnectRequest(),
+                "两个标志都是读并清除，取过一次不留残");
+
+            c.RequestExternalReconnect();
+            Check("forced_reconnect.peer_not_forced",
+                c.TakeExternalReconnectRequest() && !c.TakeForcedReconnect(),
+                "掉队连接（PreemptRound）不能带强制标记，必须继续受限速闸门约束");
         }
 
         /// <summary>
@@ -3526,14 +3728,21 @@ namespace GeZi.SelfTest
             Check("eff.shared_uses_counter", pkg.EffectiveReceivedBytes == 1000,
                 "共写不能拿文件长度当进度（预分配会让它恒等于总长）");
 
-            // 顺序写：改用真实刷盘长度，头部缺口时可以是 0
+            // 顺序写（2026-11-22 改）：进度与速度同源，一律用「已接收」；
+            // 磁盘事实改由 FlushedBytes 暴露，完成/播放判据读它。
+            // 原契约是「顺序写进度 = 已刷盘前缀」，导致 512 路并发时
+            // 界面显示「8 MB/s 却 3.9%」，最后一次性跳到 100%。
             pkg.Storage = new FakeStorage("sequential", 0);
-            Check("eff.sequential_zero_when_stalled", pkg.EffectiveReceivedBytes == 0,
-                "顺序写头部缺口时应上报 0，而不是分片计数 1000");
+            Check("eff.sequential_uses_received", pkg.EffectiveReceivedBytes == 1000,
+                "顺序写的进度也应按已接收上报（与速度同源），实=" + pkg.EffectiveReceivedBytes);
+            Check("eff.sequential_flushed_zero", pkg.FlushedBytes == 0,
+                "头部缺口时 FlushedBytes 必须是 0（磁盘事实不能被进度口径带偏）");
 
             pkg.Storage = new FakeStorage("sequential", 350);
-            Check("eff.sequential_reports_flushed", pkg.EffectiveReceivedBytes == 350,
-                "顺序写应上报已连续刷盘偏移");
+            Check("eff.sequential_flushed_reports", pkg.FlushedBytes == 350,
+                "FlushedBytes 应上报已连续刷盘偏移，实=" + pkg.FlushedBytes);
+            Check("eff.sequential_progress_not_flushed", pkg.EffectiveReceivedBytes == 1000,
+                "进度不能被刷盘前缀拖住，实=" + pkg.EffectiveReceivedBytes);
 
             // 未知策略名也要安全回落到计数
             pkg.Storage = new FakeStorage("other", 999);

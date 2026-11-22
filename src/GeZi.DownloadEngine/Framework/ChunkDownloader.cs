@@ -490,14 +490,19 @@ internal class ChunkDownloader
                 //   如果写成 `Take() && 额度够`，额度不足时标志已被清掉，
                 //   这次请求就白丢了（下次还得等监控再置一次）。
                 //   取出来再判，额度不足时也不残留脏标志。
+                // ⚠️ 必须先取强制标记：它是「换链全断」写的，跟掉队连接共用同一个标志位。
+                bool forcedReconnect = Chunk.TakeForcedReconnect();
                 if (Chunk.TakeExternalReconnectRequest())
                 {
                     // 🚨 2026-11-22：这条路径原来只查「每片重连次数」，没查整体限速与全局限速闸门 ——
                     //   实测限速期一轮漏出 605 次「掉队连接」重连，全打在同一个 IP 上。
                     //   慢检测分支（下面那段）早就有这两道闸，这里口径必须一致。
+                    // 🚨 2026-11-22：换链全断（forcedReconnect）**不受**这两道闸约束 ——
+                    //   换链只在限速期发生，被它们拦住就等于「换了链大部分连接没换」。
+                    //   掉队连接（PreemptRound 置的标志）仍走原来的两道闸。
                     if (Chunk.SpeedReconnectCount < _configuration.MaxSpeedReconnects
-                        && !_configuration.SuppressSlowReconnect
-                        && SpeedReconnectGovernor.TryAcquire())
+                        && (forcedReconnect
+                            || (!_configuration.SuppressSlowReconnect && SpeedReconnectGovernor.TryAcquire())))
                     {
                         Chunk.SpeedReconnectCount++;
                         _logger?.LogWarning(

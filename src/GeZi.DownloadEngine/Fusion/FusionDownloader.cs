@@ -1156,21 +1156,10 @@ namespace GeZi.DownloadEngine
             long effWindow = sequentialWindowBytes;
             if (storageMode == StorageMode.Sequential && effWindow <= 0)
             {
-                effWindow = (long)eff * 512L * 1024L;
-                if (effWindow < 32L * 1024 * 1024) effWindow = 32L * 1024 * 1024;
-                // 🚨 2026-11-21：上限从 128MB 提到 512MB，并按并发分档。
-                //    128MB 是 512 路时的天花板（并发 × 512KB = 256MB 已经被截断过），
-                //    并发上到 1024 路后乱序堆积能到 900MB 量级，窗口不够就会
-                //    大面积等磁盘 —— 表现是「冲到一半卡住不动」，而这跟网络无关。
-                //    分档而不是一律放宽，是为了让 128 路这类小任务别白占内存。
-                // 🚨 2026-11-21：再降一档。512 路每路一个 64KB 块，即使全部乱序到极致
-                //    也只有 512 × 64KB = 32MB，而窗口给的是 并发 × 512KB = 256MB ——
-                //    八倍余量，纯属白占。乱序深度由 worker 调度决定，实测远小于"每路一整块"，
-                //    128MB 对 512 路已经足够宽裕；窗口太小才会背压，宁可留 4 倍也不要 8 倍。
-                long windowCap = eff <= 512 ? 128L * 1024 * 1024
-                    : eff <= 1024 ? 256L * 1024 * 1024
-                    : 384L * 1024 * 1024;   // 3000 路档
-                if (effWindow > windowCap) effWindow = windowCap;
+                // 2026-11-22：公式抽到 DownloadSizing，分片规划要用同一份（片长 ≤ 窗口/并发）。
+                effWindow = GeZi.Core.Support.DownloadSizing.SequentialWindowBytes(eff);
+                // 上限按并发分档（128 / 256 / 384 MB），公式在同名纯函数里。
+                // 窗口太小会背压（「冲到一半卡住不动」），太大则纯属白占内存。
             }
 
             // 🚨 机械盘必须放大写合并批次（2026-10-24 补的缺口）。

@@ -69,7 +69,12 @@ namespace GeZi.DownloadEngine.Planning
         /// 是否按并发缩放头部片长。**只有顺序写传 true**；共写、老引擎一律传 false，
         /// 拿到的片表与 2026-10-13 的规则逐字节相同（共写模式完全不受影响）。
         /// </param>
-        public static List<(long Start, long End)> Split(long total, int threads, bool zoomHead = false)
+        /// <param name="seqMaxSegBytes">
+        /// 顺序写时的片长上限（字节），由落盘层的重排窗口除以并发得出；0 表示不限。
+        /// **只有 <paramref name="zoomHead"/> 为 true 时才生效**，共写永远传 0。
+        /// </param>
+        public static List<(long Start, long End)> Split(long total, int threads,
+            bool zoomHead = false, long seqMaxSegBytes = 0)
         {
             if (total <= 0)
                 return new List<(long, long)>();
@@ -125,6 +130,21 @@ namespace GeZi.DownloadEngine.Planning
             if (seg < 1) seg = 1;
             if (seg < minSegBytes) seg = minSegBytes;
             if (seg > maxSegBytes) seg = maxSegBytes;
+
+            // 🚨🚨 2026-11-22：顺序写的片长必须装得进重排窗口。
+            //
+            //   在飞字节 ≈ 并发 × 片长，而顺序写的窗口是硬上限（超出的 worker 会阻塞在
+            //   背压里干等，不会像共写那样照收）。实测 13.8GB / 512 路：片长 3.21MB，
+            //   512 路在飞需要 1645MB，窗口只有 128MB → 只装得下 40 片 → 有效并发 40 路
+            //   → 1.47 MB/s。片长压到「窗口 ÷ 并发」后，窗口刚好容下全部并发。
+            //   ⚠️ 128KB 的硬底线优先（见 minSegBytes 注释）：并发高到窗口连 128KB × N
+            //   都装不下时，宁可有效并发低于目标并发，也不把片切到握手开销吃掉净收益。
+            //   ⚠️ 共写（zoomHead=false）永远不传这个值，片表逐字节不变。
+            if (zoomHead && seqMaxSegBytes > 0 && seg > seqMaxSegBytes)
+            {
+                seg = seqMaxSegBytes;
+                if (seg < minSegBytes) seg = minSegBytes;
+            }
             if (seg < 1) seg = 1;
 
             // 片数由「片长覆盖整个文件」自然得出 —— 这里**不做任何反向夹取**。

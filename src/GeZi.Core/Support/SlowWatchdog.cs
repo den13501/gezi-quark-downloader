@@ -176,5 +176,36 @@ namespace GeZi.Core.Support
         {
             return ShouldReconnect(bps, remainingBytes, ReconnectCostMs);
         }
+
+        /// <summary>单连接中位数低于它（6 KB/s）就说明服务端已经把整条 IP 压死。</summary>
+        /// <remarks>
+        /// 取值依据：正常限速期 4.5 MB/s ÷ 512 路 ≈ 8~9 KB/s，不该抑制；
+        /// 真被压到 6 KB/s 以下时（实测日志 4.5 KB/s、死亡底线 2279 B/s），
+        /// 换连接只会再握一次手、换回来还是同一个配额。
+        /// </remarks>
+        public const double InstantThrottleBps = 6 * 1024;
+
+        /// <summary>
+        /// 是否「立刻」判定为整体限速（不等 <c>OverallSlowGate</c> 的 30 秒 hold）。
+        /// </summary>
+        /// <remarks>
+        /// 2026-11-22：限速是一秒内发生的事，而 <c>OverallSlowGate</c> 要连续 30 秒
+        /// 才肯抑制；用户的任务常常十几秒就结束，那个窗口永远等不到 —— 期间每秒
+        /// 数十次「判慢→重连」全打在同一个 IP 上，属于纯自伤。
+        /// <para>
+        /// 收尾期豁免：在飞只剩几路时中位数天然低（就是那几路自己），
+        /// 抑制会让收尾卡死。判据用「样本数 &gt; 收尾门槛 × 2」。
+        /// </para>
+        /// </remarks>
+        /// <param name="medianBps">本轮单连接速度中位数（字节/秒）。</param>
+        /// <param name="samples">本轮参与统计的在飞连接数。</param>
+        /// <param name="endgameInflight">收尾期门槛（在飞 ≤ 它算收尾期）。</param>
+        public static bool InstantThrottle(double medianBps, int samples, int endgameInflight)
+        {
+            if (medianBps <= 0 || medianBps >= InstantThrottleBps)
+                return false;
+            int gate = endgameInflight > 0 ? endgameInflight : 3;
+            return samples > gate * 2;
+        }
     }
 }

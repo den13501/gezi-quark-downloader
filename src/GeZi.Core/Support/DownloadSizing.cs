@@ -69,6 +69,27 @@ namespace GeZi.Core.Support
         }
 
         /// <summary>
+        /// 顺序写的内存重排窗口（字节）：全局唯一公式，规划层与落盘层共用同一份。
+        /// </summary>
+        /// <remarks>
+        /// 2026-11-22：这个值原来只长在 FusionDownloader.BuildOptions 里，分片规划完全
+        /// 不知道窗口有多大 —— 512 路 + 13.8GB 时算出 3.21MB 片长，窗口只装得下 40 片，
+        /// 其余 472 个 worker 全卡在背压里，实测 1.47 MB/s。抽出来是为了让
+        /// 「片长 <= 窗口 / 并发」这条约束能在规划阶段就成立。
+        /// </remarks>
+        public static long SequentialWindowBytes(int parallel)
+        {
+            int eff = parallel > 0 ? parallel : 1;
+            long win = (long)eff * 512L * 1024L;
+            if (win < 32L * 1024 * 1024) win = 32L * 1024 * 1024;
+            long cap = eff <= 512 ? 128L * 1024 * 1024
+                : eff <= 1024 ? 256L * 1024 * 1024
+                : 384L * 1024 * 1024;
+            if (win > cap) win = cap;
+            return win;
+        }
+
+        /// <summary>
         /// 🚨 2026-11-14：共写落盘的内存写缓冲上限（字节）。0 表示不限（老语义）。
         ///
         /// <para>

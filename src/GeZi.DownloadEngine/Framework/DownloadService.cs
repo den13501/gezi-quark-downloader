@@ -664,6 +664,25 @@ public class DownloadService : AbstractDownloadService
     {
         int n = 0;
         Chunk[] chunks = Package != null ? Package.Chunks : null;
+
+        // 2026-11-22：顺序写时把「已刷盘 / 窗口内待写」记一行，换链后能直接看出
+        // 有多少数据悬在内存窗口里（那也是「断流后磁盘不动」期间的真实数据量）。
+        if (chunks != null && Options.StorageMode == StorageMode.Sequential)
+        {
+            try
+            {
+                long flushed = Package.FlushedBytes;
+                long pending = Package.ReceivedBytesSize - flushed;
+                if (pending < 0) pending = 0;
+                _logger?.LogInfo("换链全断：已刷盘 " + (flushed / 1048576.0).ToString("0.0")
+                    + " MB，窗口内待写 " + (pending / 1048576.0).ToString("0.0")
+                    + " MB，将让全部未完成分片用新直链重连。");
+            }
+            catch
+            {
+                // 只写日志，失败不影响断流
+            }
+        }
         if (chunks != null)
         {
             foreach (Chunk c in chunks)
@@ -673,7 +692,8 @@ public class DownloadService : AbstractDownloadService
                 //   ReadStream 消费标记时要过 MaxSpeedReconnects 那一关，额度用完的分片
                 //   会把标记丢掉、连接继续挂着旧链（日志里「第 2/3 次」一百多条）。
                 c.ResetSpeedReconnects();
-                c.RequestExternalReconnect();
+                // 🚨 2026-11-22：换链全断必须绕过限速期的两道闸（见 RequestForcedReconnect）。
+                c.RequestForcedReconnect();
                 n++;
             }
         }
@@ -685,7 +705,7 @@ public class DownloadService : AbstractDownloadService
             Chunk extra = kv.Value;
             if (extra == null || extra.IsDownloadCompleted()) continue;
             extra.ResetSpeedReconnects();
-            extra.RequestExternalReconnect();
+            extra.RequestForcedReconnect();
             n++;
         }
         return n;
@@ -3022,6 +3042,28 @@ public class DownloadService : AbstractDownloadService
         long shrunkFloor = (long)(median * 0.5);
         if (shrunkFloor < 512L) shrunkFloor = 512L;
         Options.SlowDeathFloorBps = shrunkFloor < deathFloor ? shrunkFloor : deathFloor;
+
+        // 🚨🚨 2026-11-22：中位数已经塌到个位数 KB/s 时，**立刻**抑制慢重连。
+        //
+        //    下面的 OverallSlowGate 要连续 30 秒（OverallSlowHoldMs）才肯抑制，理由是
+        //    「别被瞬时抖动骗了」。可服务端按 IP 限速时，中位数从 30KB/s 掉到 4KB/s
+        //    是**一秒内**的事，而用户的任务常常十几秒就被暂停/结束 —— 那个 30 秒
+        //    永远等不到。实测日志：19 秒的样本里单流中位数 4.5KB/s、死亡底线塌到
+        //    2279 B/s，几十路同时判慢、每秒数十次重连，每条都要握手 200~600ms，
+        //    换回来还是 4KB/s（同一个 IP 配额）—— 纯自伤。
+        //
+        //    判据取「中位数 < 6KB/s」：正常限速期（4.5MB/s ÷ 512 路）单流是 8~9KB/s，
+        //    不该抑制；真被压到 6KB/s 以下时，换连接不可能变快。
+        //    ⚠️ 收尾期豁免：那时在飞只剩几路，中位数天然低，抑制会拖死收尾。
+        //    ⚠️ 只拦「慢→重连」，超时/断连与头片（顺序写咽喉）的换连接不受影响，
+        //       见 ChunkDownloader 的两道闸与 isHeadChunk 例外。
+        if (GeZi.Core.Support.SlowWatchdog.InstantThrottle(
+                median, speeds.Count, Options.PreemptEndgameInflight))
+        {
+            Options.OverallSlowActive = true;
+            Options.SuppressSlowReconnect = true;
+            return;
+        }
 
         // 3) 慢的判定阈值 = max(绝对下限, 中位数 × 比例)。
         //
