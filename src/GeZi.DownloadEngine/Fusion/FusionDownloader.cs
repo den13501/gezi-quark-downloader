@@ -1152,6 +1152,10 @@ namespace GeZi.DownloadEngine
                 AlternateUrls = job.AlternateUrls,
                 // 分链速度统计：引擎每读一块就记在对应链上，这里做窗口差分。
                 LinkCounter = linkCounter,
+                // 🚨 2026-11-22：把宿主的取链回调交给引擎 —— 分片撞到 401/403/412 时
+                //   就地换条链继续，而不是让整轮失败、外层重建服务实例
+                //   （那样速度曲线与连接车道会被打回 0，用户看得出「又重来了」）。
+                LinkRefresher = job.LinkRefresher,
             };
         }
 

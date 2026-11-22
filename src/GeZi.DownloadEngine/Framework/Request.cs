@@ -23,6 +23,23 @@ public class Request
     public Uri Address { get; private set; }
 
     /// <summary>
+    /// 把这条请求的地址换成新签发的直链（换链）。
+    /// <para>
+    /// 每次真正发请求时才读 <see cref="Address"/>（<c>GetRequest</c> / <c>BuildChunkRequest</c>），
+    /// **已经在飞的那个请求**用的是它自己建好的 <c>HttpWebRequest</c>，不受影响 ——
+    /// 所以换链对用户是不可见的：老连接把手里的分片下完，新起的连接自动走新链。
+    /// </para>
+    /// </summary>
+    public bool Redirect(string address)
+    {
+        if (string.IsNullOrEmpty(address)) return false;
+        Uri uri;
+        if (!Uri.TryCreate(address, UriKind.Absolute, out uri)) return false;
+        Address = uri;
+        return true;
+    }
+
+    /// <summary>
     /// 本次请求使用的配置（取流层需要读 UA / Referer / Cookie 等头）。
     /// </summary>
     public RequestConfiguration Configuration

@@ -86,6 +86,16 @@ internal class ChunkDownloader
                 + "本次按普通失败重试，不判定下载失败");
             return await ContinueWithDelay(downloadRequest, pause, cancelToken).ConfigureAwait(false);
         }
+        catch (LinkRefreshedException refreshed)
+        {
+            // 换链成功：零退避、不消耗 FailoverCount、不动 Timeout ——
+            // 这不是失败，只是这条链的签名到期了。下一次 DownloadChunk 会用新地址
+            // 从 Chunk.Position 接着拉（已下字节一个不重下）。
+            _logger?.LogInfo(
+                $"分片 {Chunk.Id} 直链已更新（{refreshed.StatusCode}），原地继续，进度 "
+                + Chunk.Position + "/" + Chunk.Length);
+            return await Download(downloadRequest, pause, cancelToken).ConfigureAwait(false);
+        }
         catch (SlowReconnectException slow)
         {
             // 🚨🚨 2026-11-05 新增：慢连接换连接 —— **零退避、零代价**。
@@ -226,6 +236,22 @@ internal class ChunkDownloader
             ChunkRequest chunkRequest = BuildChunkRequest(downloadRequest);
             using (ChunkResponse response = await _transport.OpenAsync(chunkRequest, cancelToken).ConfigureAwait(false))
             {
+                // 🚨 2026-11-22 用户诉求「换链要无形」：
+                //   签名过期时不要让整个任务失败、更不要重建服务实例（那会把速度曲线
+                //   和连接车道全部打回 0）。就地换一条链、立刻重试 —— 同一个 service、
+                //   同一批连接，用户看不出换过链。
+                //   取不到新链时保持原行为（当作普通失败，交给上层重试/自愈）。
+                if (response.StatusCode == 401 || response.StatusCode == 403 || response.StatusCode == 412)
+                {
+                    string fresh = await _configuration.TryRefreshLinkAsync(cancelToken)
+                        .ConfigureAwait(false);
+                    if (!string.IsNullOrEmpty(fresh) && downloadRequest.Redirect(fresh))
+                    {
+                        throw new LinkRefreshedException(
+                            $"分片 {Chunk.Id} 收到 {response.StatusCode}，已换新直链原地重试", response.StatusCode);
+                    }
+                }
+
                 if (response.StatusCode == 200 || response.StatusCode == 206 ||
                     response.StatusCode == 201 || response.StatusCode == 202 ||
                     response.StatusCode == 205)

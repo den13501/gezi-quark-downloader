@@ -121,6 +121,7 @@ namespace GeZi.SelfTest
         Run("account_identity", TestAccountIdentity);
         Run("link_snapshot", TestLinkSnapshot);
         Run("resume_guard", TestResumeGuard);
+        Run("hot_link_switch", TestHotLinkSwitch);
         Run("chunk_external_reconnect", TestChunkExternalReconnect);
         Run("adaptive_slow_threshold", TestAdaptiveSlowThreshold);
     Run("overall_slow_gate", TestOverallSlowGate);
@@ -3819,6 +3820,45 @@ namespace GeZi.SelfTest
             cfg2.OverallSlowActive = true;    // 重复设同一个值，不应再通知
             Check("overall.active_notify_once", changed == 1,
                 "OverallSlowActive 只在真正变化时通知，实际通知 " + changed + " 次");
+        }
+
+
+        private static void TestHotLinkSwitch()
+        {
+            // 2026-11-22：分片级换链（用户诉求「换链要无形，别让速度和线程重新开始」）。
+            var req = new GeZi.DownloadEngine.Framework.Request("https://cdn.example.com/a?sig=old");
+            Check("hot_link.redirect_ok", req.Redirect("https://cdn.example.com/a?sig=new"),
+                "换链应成功");
+            Check("hot_link.redirect_applied",
+                req.Address.OriginalString == "https://cdn.example.com/a?sig=new",
+                "地址没换成功: " + req.Address.OriginalString);
+            Check("hot_link.redirect_rejects_garbage",
+                !req.Redirect("") && !req.Redirect(null)
+                && req.Address.OriginalString == "https://cdn.example.com/a?sig=new",
+                "空地址不该清掉已有的链");
+
+            // 节流：512 路同时撞 403 时只许取一次链
+            var cfg = new GeZi.DownloadEngine.Framework.DownloadConfiguration();
+            int calls = 0;
+            cfg.LinkRefresher = _ =>
+            {
+                System.Threading.Interlocked.Increment(ref calls);
+                return Task.FromResult("https://cdn.example.com/a?sig=fresh");
+            };
+            string a = cfg.TryRefreshLinkAsync(CancellationToken.None).GetAwaiter().GetResult();
+            string b = cfg.TryRefreshLinkAsync(CancellationToken.None).GetAwaiter().GetResult();
+            Check("hot_link.throttled_once", calls == 1 && a == b && !string.IsNullOrEmpty(a),
+                "3 秒内应只取一次链，实际 " + calls + " 次");
+
+            // 取链失败不能抛
+            var cfg2 = new GeZi.DownloadEngine.Framework.DownloadConfiguration();
+            cfg2.LinkRefresher = _ => throw new InvalidOperationException("boom");
+            string none = null;
+            bool threw = false;
+            try { none = cfg2.TryRefreshLinkAsync(CancellationToken.None).GetAwaiter().GetResult(); }
+            catch { threw = true; }
+            Check("hot_link.refresher_failure_safe", !threw && none == null,
+                "取链回调抛异常时不该把分片带崩");
         }
 
 

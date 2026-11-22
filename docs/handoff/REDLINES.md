@@ -172,3 +172,17 @@ ETag 探测不到、文件总长当时还没测出来，都是**常态**（CDN �
 规则：标识只能**证明相同**；要证明「不同」必须靠本地源文件指纹（`总长|网盘|fid`，与网络无关）。
 统一入口 `ResumeGuard.ValidatorUsable`，不许再手写 `hasNow && hasOld && !Equals` 这种东西（2026-11-04 与 11-22 各漏一次）。
 位置：`src/GeZi.DownloadEngine/Resume/ResumeGuard.cs`、`DownloadService.LoadResumeAsync`。
+
+**39. 换链要在分片级做，不许为了换一条链把整个服务实例重建。**
+重建 = 速度统计归零 + 连接车道全灭 + 重扫续传表（几百毫秒空窗），用户看得见「又重来了」。
+正路：`ChunkDownloader` 撞到 401/403/412 → `DownloadConfiguration.TryRefreshLinkAsync`（3 秒复用，512 路只取一次）→
+`Request.Redirect` → 抛 `LinkRefreshedException` → `Download()` 零退避原地重试。
+外层 `FusionDownloader` 的重建换链**只作兜底**（连续失败/取不到链时）。
+位置：`Request.Redirect`、`LinkRefreshedException`、`DownloadConfiguration.TryRefreshLinkAsync`、`ChunkDownloader`。
+
+**40. 日志三级：简单（`Log`）、详细（`LogDetail`）、诊断（`LogTrace`/`[诊]`）。**
+诊断级**两个视图都不显示**，只进 GeZi.log 与诊断包：引擎的 `[调试]`/`[警告]`/`[h2]` 前缀、
+`续传命中`、`收尾`、`连接租约` 一律归它 —— 用户点开「详细」看到满屏重试，就会以为程序一直在坏。
+启动**不许**把 `[诊] ` 行回填进界面（历史上就是它让用户一开机就看到昨天几百条重试）。
+日常级参与通用去重（45 秒窗口，结果性信息豁免）。
+位置：`MainWindow.Log.cs` 的 `IsDiagnosticOnly` / `IsDuplicateCandidate` / `FlushLogs` / 恢复分支。

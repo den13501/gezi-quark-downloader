@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
+using System.Threading;
+using System.Threading.Tasks;
 using GeZi.DownloadEngine.Planning;
 using GeZi.DownloadEngine.Storage;
 using GeZi.DownloadEngine.Resume;
@@ -686,6 +688,57 @@ public class DownloadConfiguration : ICloneable, INotifyPropertyChanged
     /// 传 null 时 <c>ChunkDownloader</c> 退回老行为（直接致命错误），保证默认等价。
     /// </para>
     /// </summary>
+    /// <summary>
+    /// 换链回调（由宿主注入，通常是「重新取一条直链」）。
+    /// <para>
+    /// 🚨 2026-11-22：给**分片级**换链用 —— 某个分片撞到 401/403/412 时不再让整个任务失败，
+    /// 而是就地要一条新链、换地址、立刻重试。服务实例与连接数全程不动，
+    /// 用户看不到「速度归零 → 重新爬」的过程。
+    /// </para>
+    /// </summary>
+    public Func<CancellationToken, Task<string>> LinkRefresher { get; set; }
+
+    private readonly object _linkRefreshGate = new object();
+    private string _cachedFreshLink;
+    private DateTime _cachedFreshAt = DateTime.MinValue;
+
+    /// <summary>
+    /// 取一条新直链；3 秒内复用同一条（512 路同时撞 403 时只取一次），取不到返回 null。
+    /// 异常一律吞掉 —— 换链失败不能让分片崩。
+    /// </summary>
+    public async Task<string> TryRefreshLinkAsync(CancellationToken cancel)
+    {
+        Func<CancellationToken, Task<string>> refresher = LinkRefresher;
+        if (refresher == null) return null;
+
+        lock (_linkRefreshGate)
+        {
+            if (!string.IsNullOrEmpty(_cachedFreshLink)
+                && (DateTime.UtcNow - _cachedFreshAt).TotalSeconds < 3.0)
+                return _cachedFreshLink;
+        }
+
+        string fresh = null;
+        try
+        {
+            fresh = await refresher(cancel).ConfigureAwait(false);
+        }
+        catch
+        {
+            fresh = null;
+        }
+
+        if (!string.IsNullOrEmpty(fresh))
+        {
+            lock (_linkRefreshGate)
+            {
+                _cachedFreshLink = fresh;
+                _cachedFreshAt = DateTime.UtcNow;
+            }
+        }
+        return fresh;
+    }
+
     public GeZi.Core.Support.RangeDowngradeGate RangeDowngrade
     {
         get { return _rangeDowngrade; }
