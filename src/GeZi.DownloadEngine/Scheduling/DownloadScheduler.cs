@@ -314,6 +314,7 @@ namespace GeZi.DownloadEngine
             // 误判代价不对称：固态被当机械盘只是并发保守一点，机械盘被当固态就是
             // 512 路随机写，直接掉到个位数 MB/s。
             bool isHdd = DiskMedia.TreatsAsHdd(job.Dest);
+            bool usb = DiskMedia.IsUsbAttached(job.Dest);
 
             StorageMode mode;
             if (FusionStorageMode.HasValue)
@@ -322,10 +323,13 @@ namespace GeZi.DownloadEngine
             }
             else
             {
-                // 2026-11-19：没显式指定时按介质自动选。
-                // 机械盘走顺序写（按偏移递增刷盘，磁头几乎不跳，且没有内存写队列）；
-                // 固态走共写（无寻道代价，还能边下边看）。
-                mode = isHdd ? StorageMode.Sequential : StorageMode.Shared;
+                // 2026-11-22：自动选择收口到 DiskMedia.AutoModeForPath，规则只有一处，
+                // 设置页显示的「当前生效值」读的也是同一个函数，不会两边不一致。
+                //   机械盘 / 探测不出 → 顺序写（磁头不跳，且没有内存写队列）
+                //   固态但走 USB      → 也顺序写（移动硬盘盒/U 盘的随机写代价不可信，
+                //                       2026-11-22 掉盘事故就是这块盘在 512 路随机写下被拖崩的）
+                //   内置固态          → 共写（无寻道代价，还能边下边看）
+                mode = DiskMedia.AutoModeForPath(job.Dest);
             }
 
             // 给 UI 用：顺序写的任务在完成前不提供播放入口（见 TaskItem.CanPlay）。
@@ -335,6 +339,7 @@ namespace GeZi.DownloadEngine
             if (DiskMedia.TryConsumeFirstProbeForPath(job.Dest, out drive))
             {
                 Log?.Invoke("[落盘] " + drive + ": 判定为 " + DiskMedia.Describe(kind)
+                    + (usb ? "，走 USB 总线" : "")
                     + "，本次走 " + (mode == StorageMode.Sequential
                         ? "顺序写（机械盘友好，不参与边下边看）"
                         : "共写（预分配 + 写合并，可边下边看）")
@@ -342,7 +347,9 @@ namespace GeZi.DownloadEngine
                         ? "（用户指定）"
                         : kind == DiskMediaKind.Unknown
                             ? "（按介质自动选择；卷和物理盘都没问出介质，已按机械盘保守处理）"
-                            : "（按介质自动选择）"));
+                            : usb && !isHdd
+                                ? "（按介质自动选择；报的是固态但挂 USB，按可移动盘走顺序写）"
+                                : "（按介质自动选择）"));
             }
             return mode;
         }

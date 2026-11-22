@@ -2094,10 +2094,10 @@
                                                 </ComboBox>
                                             </Grid>
 
-                                            <!-- 2026-11-21：落盘方式恢复成三选。
-                                                 自动 = 按介质选（机械→顺序、固态→共写）；
-                                                 顺序写 = 机械盘最友好，但不支持边下边看；
-                                                 共写 = 多连接各写偏移，支持边下边看。 -->
+                                            <!-- 2026-11-22：三选改两项（用户要求）。
+                                                 「自动」不再是一个可见选项：默认就是自动 —— 按下载目录的
+                                                 介质挑其中一个，亮着的那个就是当前生效值；
+                                                 用户一旦亲手点选，就钉成固定值，之后换盘换目录都不再自动变。 -->
                                             <Grid Style="{StaticResource SettingsRow3}" Margin="0">
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="160"/>
@@ -2105,28 +2105,27 @@
                                                 </Grid.ColumnDefinitions>
                                                 <TextBlock Grid.Column="0" Text="落盘方式"
                                                            Style="{StaticResource SettingsRowLabel}"/>
-                                                <StackPanel Grid.Column="1" Orientation="Horizontal"
-                                                            VerticalAlignment="Center">
-                                                    <RadioButton x:Name="StorageAutoRadio" Content="自动"
-                                                                 GroupName="StorageMode"
-                                                                 Style="{StaticResource AppRadioButton}"
-                                                                 Checked="OnStorageModeChanged"
-                                                                 AutomationProperties.Name="自动选择落盘方式"
-                                                                 ToolTip="按目标盘自动选：机械盘→顺序写，固态盘→共写。"/>
-                                                    <RadioButton x:Name="StorageSequentialRadio" Content="顺序写"
-                                                                 GroupName="StorageMode"
-                                                                 Style="{StaticResource AppRadioButton}"
-                                                                 Checked="OnStorageModeChanged"
-                                                                 Margin="20,0,0,0"
-                                                                 AutomationProperties.Name="顺序写落盘"
-                                                                 ToolTip="单连接按偏移递增写，机械盘磁头几乎不跳。⚠️ 不支持边下边看。"/>
-                                                    <RadioButton x:Name="StorageSharedRadio" Content="共写"
-                                                                 GroupName="StorageMode"
-                                                                 Style="{StaticResource AppRadioButton}"
-                                                                 Checked="OnStorageModeChanged"
-                                                                 Margin="20,0,0,0"
-                                                                 AutomationProperties.Name="共写落盘"
-                                                                 ToolTip="多连接各写最终偏移，写合并成连续大段。支持边下边看。"/>
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <RadioButton x:Name="StorageSequentialRadio" Content="顺序写"
+                                                                     GroupName="StorageMode"
+                                                                     Style="{StaticResource AppRadioButton}"
+                                                                     Checked="OnStorageModeChanged"
+                                                                     AutomationProperties.Name="顺序写落盘"
+                                                                     ToolTip="单连接按偏移递增写，机械盘磁头几乎不跳。⚠️ 不支持边下边看。"/>
+                                                        <RadioButton x:Name="StorageSharedRadio" Content="共写"
+                                                                     GroupName="StorageMode"
+                                                                     Style="{StaticResource AppRadioButton}"
+                                                                     Checked="OnStorageModeChanged"
+                                                                     Margin="20,0,0,0"
+                                                                     AutomationProperties.Name="共写落盘"
+                                                                     ToolTip="多连接各写最终偏移，写合并成连续大段。支持边下边看。"/>
+                                                    </StackPanel>
+                                                    <TextBlock x:Name="StorageModeHint"
+                                                               Style="{StaticResource SettingsRowHint}"
+                                                               Margin="0,6,0,0" MaxWidth="9999"
+                                                               HorizontalAlignment="Left"
+                                                               TextWrapping="Wrap"/>
                                                 </StackPanel>
                                             </Grid>
 
@@ -2358,7 +2357,7 @@
                                                         </Grid.ColumnDefinitions>
                                                         <TextBox x:Name="OutDirBox" Grid.Column="0" Height="34"
                                                                  Style="{StaticResource AppTextBox}"
-                                                                 LostFocus="OnGuardedSettingChanged"
+                                                                 LostFocus="OnGuardedOutDirLostFocus"
                                                                  KeyDown="OnGuardedSettingKeyDown"/>
                                                         <Button Grid.Column="1" Content="浏览…"
                                                                 Click="OnGuardedBrowseOutDir"

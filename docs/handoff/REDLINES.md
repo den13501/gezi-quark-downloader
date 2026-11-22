@@ -35,9 +35,19 @@ bash（MSYS）下恒定 `MSB3883: 意外的异常` + `拒绝访问`，根因是 
 
 ## 三、数据与配置
 
-**9-b. 落盘方式按介质自动选（2026-11-19 起）：机械盘走顺序写、固态走共写。**
+**9-b. 落盘方式按介质自动选（2026-11-19 起；2026-11-22 改成「隐式自动」）。**
+设置页**只有两个选项**：顺序写 / 共写，**没有「自动」这一项**（用户要求删掉）。
+默认就是自动：用户没点过 → `StorageModeExplicit = false` → 按介质挑一个，radio 上亮着的那个
+就是当前生效值；**用户点过任何一项 → `StorageModeExplicit = true` → 永久固定**，换盘不再变。
+所有调用方一律读 `EffectiveStorageMode`，**不要直接读 `StorageMode`**（老配置里存的是 1，
+直接读会把「从没点过」误当成「用户指定共写」）。
+判定规则只有一处：`DiskMedia.AutoModeForPath`（机械盘 / 探测不出 / **USB 总线** → 顺序写，
+内置固态 → 共写）；UI 提示行与调度器共用它，不要各写一套。
+⚠️ `IsUsbAttached` 只影响**落盘方式**，不影响并发：并发压制看的是 `TreatsAsHdd`（寻道惩罚），
+把 USB 也砍到 128 会让 h2 只剩 5~7 MB/s（见 ROUNDS 2026-11-21）。
 顺序写**不参与边下边看**（用户明确要求，避免 moov 优先/播放抢占把顺序写变成乱序写），
-`TaskItem.CanPlay` 在顺序写且未完成时返回 false。设置里 `2` = 自动（默认），`0`/`1` 为强制。
+`TaskItem.CanPlay` 在顺序写且未完成时返回 false；
+判断「这个任务是不是顺序写」必须用 `job.ResolvedStorageMode`，不能用 `_settings.StorageMode == 0`。
 `MainWindow.Misc.cs` 里原本硬编码 `FusionStorageMode = Shared` 的那行**不要改回去** ——
 它会绕过全部设置，让顺序写永远不可能生效。
 

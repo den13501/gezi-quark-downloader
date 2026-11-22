@@ -2475,10 +2475,28 @@ namespace GeZi.SelfTest
             Check("storage.enum_kept", (int)GeZi.DownloadEngine.Storage.StorageMode.Sequential == 0
                 && (int)GeZi.DownloadEngine.Storage.StorageMode.Shared == 1,
                 "枚举成员必须保留（老配置反序列化依赖）");
-            Check("storage.diskmedia_shared",
-                GeZi.DownloadEngine.Storage.DiskMedia.RecommendedModeForPath("C:\\x") ==
-                    GeZi.DownloadEngine.Storage.StorageMode.Shared,
-                "机械盘推荐也必须恒为共写（靠批次参数照顾）");
+            // 2026-11-22：自动选择不再恒为共写 —— 收口到 DiskMedia.AutoModeForPath：
+            //   机械盘 / 探测不出 / UNC → 顺序写；
+            //   报「无寻道代价」但走 USB（移动硬盘盒、U 盘）→ 也顺序写；
+            //   内置固态 → 共写。
+            // ⚠️ 这里只断言「与宿主无关」的那几条：空路径/UNC 必然顺序写；
+            //    本机盘符判成什么取决于宿主的盘，不能在 CI 上硬断言
+            //    （2026-11-21 的 disk.c_detected 就是这么让 main 连红两次的）。
+            Check("storage.auto_null_sequential",
+                GeZi.DownloadEngine.Storage.DiskMedia.AutoModeForPath(null) ==
+                    GeZi.DownloadEngine.Storage.StorageMode.Sequential,
+                "空路径/无盘符 → 按机械盘保守处理 → 顺序写");
+            Check("storage.auto_unc_sequential",
+                GeZi.DownloadEngine.Storage.DiskMedia.AutoModeForPath(@"\\server\share\x") ==
+                    GeZi.DownloadEngine.Storage.StorageMode.Sequential,
+                "UNC 路径判断不了介质 → 顺序写");
+            Check("storage.usb_null_false",
+                !GeZi.DownloadEngine.Storage.DiskMedia.IsUsbAttached(null),
+                "空路径不能判成 USB，否则会凭空改变落盘方式");
+            Check("storage.recommended_matches_auto",
+                GeZi.DownloadEngine.Storage.DiskMedia.RecommendedModeForPath(@"\\server\share\x")
+                    == GeZi.DownloadEngine.Storage.DiskMedia.AutoModeForPath(@"\\server\share\x"),
+                "RecommendedModeForPath 必须与 AutoModeForPath 走同一套规则，不能各写一份");
         }
 
         /// <summary>

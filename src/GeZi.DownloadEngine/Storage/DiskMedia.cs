@@ -47,7 +47,11 @@ public static class DiskMedia
 {
     private const uint IoctlStorageQueryProperty = 0x2D1400;
     private const int StorageDeviceSeekPenaltyProperty = 7;
+    // STORAGE_PROPERTY_ID：0 = StorageDeviceProperty（厂商/总线类型），7 = 寻道惩罚。
+    private const int StorageDeviceProperty = 0;
     private const int PropertyStandardQuery = 0;
+    // STORAGE_BUS_TYPE：7 = BusTypeUsb。USB 硬盘盒/U 盘都在这一类。
+    private const int BusTypeUsb = 7;
 
     /// <summary>
     /// 从卷设备问出它落在哪块物理盘上（<c>VOLUME_DISK_EXTENTS</c>）。
@@ -81,6 +85,30 @@ public static class DiskMedia
         [MarshalAs(UnmanagedType.U1)] public bool IncursSeekPenalty;
     }
 
+    /// <summary>
+    /// <c>STORAGE_DEVICE_DESCRIPTOR</c> 的定长头部（后面的 VendorId/ProductId 字符串不取）。
+    /// <para>布局来自 winioctl.h，字段顺序不能动：BusType 固定在偏移 28。</para>
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential)]
+    private struct StorageDeviceDescriptor
+    {
+        public uint Version;
+        public uint Size;
+        public byte DeviceType;
+        public byte DeviceTypeModifier;
+        [MarshalAs(UnmanagedType.U1)] public bool RemovableMedia;
+        [MarshalAs(UnmanagedType.U1)] public bool CommandQueueing;
+        public uint VendorIdOffset;
+        public uint ProductIdOffset;
+        public uint ProductRevisionOffset;
+        public uint SerialNumberOffset;
+        public int BusType;
+        public uint RawPropertiesLength;
+    }
+
+    /// <summary><c>StorageDeviceDescriptor.BusType</c> 的字节偏移（4+4+1+1+1+1+4+4+4+4）。</summary>
+    private const int BusTypeOffset = 28;
+
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern SafeFileHandle CreateFileW(
         string lpFileName, uint dwDesiredAccess, uint dwShareMode,
@@ -110,6 +138,10 @@ public static class DiskMedia
 
     /// <summary>每个盘符的探测结论是否已经打过日志（避免每个任务刷一遍）。</summary>
     private static readonly ConcurrentDictionary<char, bool> LoggedDrives =
+        new ConcurrentDictionary<char, bool>();
+
+    /// <summary>按盘符缓存「是不是 USB 总线」，只缓存 true（确定走 USB 才记）。</summary>
+    private static readonly ConcurrentDictionary<char, bool> UsbCache =
         new ConcurrentDictionary<char, bool>();
 
     /// <summary>
@@ -190,14 +222,64 @@ public static class DiskMedia
     }
 
     /// <summary>
-    /// 给出该路径推荐的落盘策略。
-    /// <para>🚨 2026-11-07：恒定返回 <see cref="StorageMode.Shared"/>。
-    /// 机械盘友好不由「换落盘模型」实现，而由共写侧的大批量写合并
-    /// （hdd 判定 → 512 包 / 64 MB 一批）+ 降低并发共同完成，这本来就是共写已有的能力。</para>
+    /// 这块盘是不是挂在 USB 上（USB 移动硬盘盒、U 盘、读卡器）。
+    ///
+    /// <para>
+    /// 🚨 2026-11-22 新增，起因是一次真实的掉盘事故：用户的外接盘在下载途中
+    /// 「卷被外部更改」整块消失，而程序当时把它当成了固态 —— 512 路随机写、
+    /// 1 MB 缓冲、三个任务同时灌同一块盘，写队列连续 5 小时没能排空
+    /// （215 次「刷盘等待超过 30 秒强制放行」）。USB-SATA 桥在深队列 +
+    /// 单条命令长时间不返回时会做端口复位，Windows 那边看到的就是设备被移除。
+    /// </para>
+    /// <para>
+    /// 判定走 <c>StorageDeviceProperty</c> 的 <c>BusType</c>（USB = 7），
+    /// 不信 <see cref="DriveInfo.DriveType"/> —— USB 移动硬盘在 Windows 里
+    /// 普遍报成 <c>Fixed</c>，用 DriveType 会把它们全漏掉。
+    /// 探不到一律返回 false（不额外改变行为，未知路径已由 <see cref="TreatsAsHdd"/> 兜住）。
+    /// </para>
+    /// </summary>
+    public static bool IsUsbAttached(string path)
+    {
+        char drive = DriveOf(path);
+        if (drive == '\0') return false;
+
+        bool cached;
+        if (UsbCache.TryGetValue(drive, out cached)) return cached;
+
+        bool usb = ProbeUsbBus(drive);
+        if (usb) UsbCache[drive] = true;   // 只缓存确定结论，与 DetectCached 同一策略
+        return usb;
+    }
+
+    /// <summary>
+    /// 自动模式下该给这块盘选哪种落盘。
+    ///
+    /// <list type="bullet">
+    /// <item>机械盘 / 探测不出（<see cref="TreatsAsHdd"/>）→ 顺序写，磁头不跳；</item>
+    /// <item>嘴里报「无寻道代价」但实际走 USB（廉价桥、U 盘、SMR 盒）→ 也走顺序写。
+    ///   这类设备的实际随机写代价不可信，而顺序写不会更慢；</item>
+    /// <item>其余（内置 NVMe/SATA 固态）→ 共写，还能边下边看。</item>
+    /// </list>
+    ///
+    /// <para>
+    /// ⚠️ 注意这里**只管落盘方式，不管并发**：并发压制看的是 <see cref="TreatsAsHdd"/>，
+    /// 不要因为「USB 就走顺序写」顺手把并发也砍到 128 —— 那会把 h2 的连接窗口砍没，
+    /// 实测 128 路只够喂 2 条连接，上限约 5~7 MB/s（见 ROUNDS 2026-11-21）。
+    /// </para>
+    /// </summary>
+    public static StorageMode AutoModeForPath(string path)
+    {
+        if (TreatsAsHdd(path)) return StorageMode.Sequential;
+        if (IsUsbAttached(path)) return StorageMode.Sequential;
+        return StorageMode.Shared;
+    }
+
+    /// <summary>
+    /// 给出该路径推荐的落盘策略（自动模式的唯一入口，2026-11-22 起不再恒返回共写）。
     /// </summary>
     public static StorageMode RecommendedModeForPath(string path)
     {
-        return StorageMode.Shared;
+        return AutoModeForPath(path);
     }
 
     /// <summary>清空缓存（切换目标盘或用户手动改设置时用）。</summary>
@@ -205,6 +287,108 @@ public static class DiskMedia
     {
         Cache.Clear();
         LoggedDrives.Clear();
+        UsbCache.Clear();
+    }
+
+    /// <summary>
+    /// 从任意路径里取出盘符（大写）；UNC、相对路径、无盘符一律返回 <c>'\0'</c>。
+    /// 原来这段在 <see cref="DetectForPath"/> 和 <see cref="TryConsumeFirstProbeForPath"/>
+    /// 里各写了一遍，现在多一个调用方，抽出来免得三份逻辑慢慢漂移。
+    /// </summary>
+    private static char DriveOf(string path)
+    {
+        if (string.IsNullOrEmpty(path)) return '\0';
+
+        try
+        {
+            string root = Path.GetPathRoot(path);
+            if (string.IsNullOrEmpty(root) || root.Length < 2 || root[1] != ':') return '\0';
+            char drive = char.ToUpperInvariant(root[0]);
+            if (drive < 'A' || drive > 'Z') return '\0';
+            return drive;
+        }
+        catch (ArgumentException)
+        {
+            return '\0';
+        }
+    }
+
+    /// <summary>顺着卷找到物理盘，问它的总线类型是不是 USB。任何一步失败都返回 false。</summary>
+    private static bool ProbeUsbBus(char drive)
+    {
+        string volumePath = "\\\\.\\" + drive + ":";
+        SafeFileHandle volume = CreateFileW(
+            volumePath, FileReadAttributes, FileShareRead | FileShareWrite,
+            IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
+
+        if (volume.IsInvalid)
+        {
+            volume.Dispose();
+            return false;
+        }
+
+        try
+        {
+            int diskNumber = QueryPhysicalDiskNumber(volume);
+            if (diskNumber < 0) return false;
+            return QueryBusType("\\\\.\\PhysicalDrive" + diskNumber) == BusTypeUsb;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+        finally
+        {
+            volume.Dispose();
+        }
+    }
+
+    /// <summary>问设备的 <c>STORAGE_BUS_TYPE</c>；问不出来返回 -1。</summary>
+    private static int QueryBusType(string devicePath)
+    {
+        SafeFileHandle handle = CreateFileW(
+            devicePath, FileReadAttributes, FileShareRead | FileShareWrite,
+            IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
+
+        if (handle.IsInvalid)
+        {
+            handle.Dispose();
+            return -1;
+        }
+
+        int bufferSize = Marshal.SizeOf(typeof(StorageDeviceDescriptor)) + 512;
+        IntPtr inBuffer = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(StoragePropertyQuery)));
+        IntPtr outBuffer = Marshal.AllocHGlobal(bufferSize);
+        try
+        {
+            var query = new StoragePropertyQuery
+            {
+                PropertyId = StorageDeviceProperty,
+                QueryType = PropertyStandardQuery,
+            };
+            Marshal.StructureToPtr(query, inBuffer, false);
+
+            int returned;
+            bool ok = DeviceIoControlRaw(
+                handle, IoctlStorageQueryProperty,
+                inBuffer, Marshal.SizeOf(typeof(StoragePropertyQuery)),
+                outBuffer, bufferSize,
+                out returned, IntPtr.Zero);
+
+            // 至少要拿到 BusType 那 4 个字节之前的内容，否则偏移不可信
+            if (!ok || returned < BusTypeOffset + 4) return -1;
+            return Marshal.ReadInt32(outBuffer, BusTypeOffset);
+        }
+        catch (Exception)
+        {
+            return -1;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(inBuffer);
+            Marshal.FreeHGlobal(outBuffer);
+            handle.Dispose();
+        }
     }
 
     /// <summary>把介质类型翻译成给用户看的说明。</summary>

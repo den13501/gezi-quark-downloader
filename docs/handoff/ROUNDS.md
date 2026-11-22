@@ -310,3 +310,30 @@ FlushWrite → WriteCore` 抛 IOException —— **终结器里抛异常无法�
 
 **下一步**
 - 用户接回外接盘跑一轮，确认「盘掉线 → 报错重试」而不是整个软件消失。
+
+---
+
+## 2026-11-22 落盘方式：三选改两项，隐式自动 + 点过固定
+
+**用户要求（原话）**：「把自动选项直接删了，我想要自动就是用户只看见共写和顺序写两个，
+而已经自动为它选择其中的一个」「刚开始是自动，但用户手动选择之后就不再自动」。
+
+**改了什么**
+- `Settings`：默认 1 → **2（自动）**；新增 `StorageModeExplicit`（老配置没这个元素 = false = 从没点过）
+  与 `EffectiveStorageMode`（唯一该读的入口）。
+- 设置页删「自动」radio，只留两项；下面一行灰字写「自动：机械盘 → 走顺序写」或「已固定为 X」；
+  点选即固定并立刻 ApplySettings（原来只改内存，要点别的设置才落盘）。
+- `DiskMedia`：新增 `IsUsbAttached`（查 `StorageDeviceProperty` 的 BusType，USB=7；不信 `DriveType`，
+  USB 移动硬盘在 Windows 里普遍报 Fixed）与 `AutoModeForPath`（机械/未知/USB → 顺序写，内置固态 → 共写）。
+- 调度器改调 `AutoModeForPath`；**并发压制仍只看寻道惩罚**，USB 不砍到 128（否则 h2 只剩 5~7 MB/s）。
+- 改下载目录后弹「磁盘检测」（盘型 + 自动选了哪个 + 已固定且不一致时问要不要改）。
+- 诊断包 `info.txt` 加「下载目录磁盘介质」「落盘方式」；边下边看文案改用 `job.ResolvedStorageMode`。
+
+**验证到哪一步**：Rebuild 0 错误（仅既有 MSB3836）；`SELFTEST_OK` 687 项全过（新增 4 条 storage 断言，
+旧的 `storage.diskmedia_shared` 依赖宿主盘型已换掉）；部署 md5 `5860b22` 一致；
+包 `artifacts/test/GeZi-v2.4.4-win-x64.zip` SHA-256 `66d2d7f3…`，包内 exe 与 bin 一致。
+
+**什么没验证**：设置页长什么样、提示行对不对（**没打开界面看过**）；`IsUsbAttached` 的物理盘分支
+没在真机跑到过（E: 不在，与 11-21 那条未验证点同源）；磁盘检测弹窗没真机点过。
+
+**下一步**：接回外接盘 → 看设置页两项与提示行 → 改一次下载目录验弹窗。

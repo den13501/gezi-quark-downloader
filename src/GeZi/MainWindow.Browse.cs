@@ -38,6 +38,7 @@ using GeZi.Core.Api;
 using GeZi.DownloadEngine;
 using GeZi.Core.Models;
 using GeZi.Core.Support;
+using GeZi.DownloadEngine.Storage;
 using GeZi.Services;
 using System.Text.RegularExpressions;
 using Button = System.Windows.Controls.Button;
@@ -1798,7 +1799,10 @@ namespace GeZi
                 //    但**顺序写模式根本不预分配**（文件从 0 连续增长），
                 //    照抄共写的文案会让用户以为文件长度是假的、进度显示不可信。
                 //    按设置里的落盘方式分别说明。
-                bool sequentialMode = _settings != null && _settings.StorageMode == 0;
+                // 🚨 2026-11-22：落盘方式改成「默认自动、点过才固定」之后，
+                //    不能再拿 `StorageMode == 0` 当判据 —— 自动模式下它是 2，
+                //    会把实际走顺序写的任务误判成共写，文案就说反了。
+                bool sequentialMode = IsSequentialStorageFor(item);
                 string sizeNote = sequentialMode
                     ? "文件按顺序写入，长度会随下载逐步增长。"
                     : "文件已预分配成完整大小（长度不等于已下进度）。";
@@ -2040,6 +2044,35 @@ namespace GeZi
             }
         }
 
+
+        /// <summary>
+        /// 这个任务实际会走「顺序写」还是「共写」。
+        /// <para>
+        /// 优先读调度器开跑时写进 job 的真实值（<c>ResolvedStorageMode</c>：0 顺序 / 1 共写 / -1 没跑过），
+        /// 没跑过就按当前设置现算：用户点过 → 固定值；没点过 → 按介质自动选。
+        /// 这样「提示文案」和「引擎实际行为」永远说的是同一件事。
+        /// </para>
+        /// </summary>
+        private bool IsSequentialStorageFor(TaskItem item)
+        {
+            try
+            {
+                int resolved = item?.Job != null ? item.Job.ResolvedStorageMode : -1;
+                if (resolved == 0) return true;
+                if (resolved == 1) return false;
+
+                int effective = _settings != null ? _settings.EffectiveStorageMode : 2;
+                int mode = effective == 2
+                    ? (int)DiskMedia.AutoModeForPath(_settings?.OutDir)
+                    : effective;
+                return mode == 0;
+            }
+            catch
+            {
+                // 拿不准就按共写：那套文案提示「稍等再试」不会误导用户去等一个永远播不了的文件。
+                return false;
+            }
+        }
 
         /// <summary>在文件资源管理器中打开当前下载目录；目录不存在时先创建。</summary>
         private void OnOpenOutDir(object sender, RoutedEventArgs e)

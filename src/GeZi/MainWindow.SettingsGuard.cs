@@ -170,6 +170,8 @@ namespace GeZi
             if (_applyingSettings) return;
             if (BlockSettingsWhenBusy(sender)) return;
             ApplySettings();
+            // 目录真变了 → 告诉用户这块盘是什么、落盘方式选了哪个
+            HintDiskMediaIfOutDirChanged();
             e.Handled = true;
         }
 
@@ -200,11 +202,20 @@ namespace GeZi
         }
 
 
+        /// <summary>下载目录输入框失焦：先按普通设置项应用，再补一次磁盘检测提示。</summary>
+        private void OnGuardedOutDirLostFocus(object sender, RoutedEventArgs e)
+        {
+            OnGuardedSettingChanged(sender, e);
+            HintDiskMediaIfOutDirChanged();
+        }
+
         /// <summary>「浏览…」按钮 —— 选完目录才会 ApplySettings，但开了对话框才发现不让改很气人。</summary>
         private void OnGuardedBrowseOutDir(object sender, RoutedEventArgs e)
         {
             if (BlockSettingsWhenBusy(sender)) return;
             OnBrowseOutDir(sender, e);
+            // 选完目录、ApplySettings 已经跑过 → 再告诉用户这块盘是什么
+            HintDiskMediaIfOutDirChanged();
         }
     }
 }

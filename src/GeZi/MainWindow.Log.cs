@@ -38,6 +38,7 @@ using GeZi.Core.Api;
 using GeZi.DownloadEngine;
 using GeZi.Core.Models;
 using GeZi.Core.Support;
+using GeZi.DownloadEngine.Storage;
 using GeZi.Services;
 using System.Text.RegularExpressions;
 using Button = System.Windows.Controls.Button;
@@ -727,6 +728,11 @@ namespace GeZi
                             ThreadsFor(PanKind.Aliyun), ThreadsFor(PanKind.Xunlei))),
                     new KeyValuePair<string, string>("同时下载任务数", _settings.ConcurrentTasks.ToString()),
                     new KeyValuePair<string, string>("下载目录", _settings.OutDir ?? ""),
+                    // 2026-11-22：介质判定与生效的落盘方式写进诊断包。
+                    // 上次掉盘事故里日志一条 [落盘] 都没有，事后完全看不出这块盘被判成了什么 ——
+                    // 现在无论日志有没有打出来，info.txt 里都有结论。
+                    new KeyValuePair<string, string>("下载目录磁盘介质", DescribeOutDirMedia()),
+                    new KeyValuePair<string, string>("落盘方式", DescribeStorageModeChoice()),
                     // 2026-11-01（方案 B）：设置页的分片根目录输入框已删除，
                     // 诊断包里改成如实描述「历史残留目录」，避免用户以为它还影响下载。
                     new KeyValuePair<string, string>("历史分片残留目录",
@@ -776,6 +782,56 @@ namespace GeZi
             }
         }
 
+
+        /// <summary>
+        /// 诊断包用：下载目录的磁盘介质一句话（含 USB 总线判定）。
+        /// <para>
+        /// 2026-11-22 加：上次掉盘事故里，日志里一条 <c>[落盘]</c> 都没有，
+        /// 事后完全看不出那块盘被判成了什么（是机械、固态，还是走的 USB）。
+        /// 现在不管日志有没有打出来，info.txt 里都有结论。
+        /// </para>
+        /// </summary>
+        private string DescribeOutDirMedia()
+        {
+            try
+            {
+                string dir = _settings?.OutDir;
+                if (string.IsNullOrEmpty(dir)) return "(下载目录未设置)";
+
+                var kind = DiskMedia.DetectForPath(dir);
+                bool usb = DiskMedia.IsUsbAttached(dir);
+                return DiskMedia.Describe(kind) + (usb ? "，走 USB 总线" : "");
+            }
+            catch (Exception ex)
+            {
+                return "(探测失败: " + ex.Message + ")";
+            }
+        }
+
+        /// <summary>
+        /// 诊断包用：落盘方式当前是「自动」还是「用户固定」、以及最终会走哪个。
+        /// </summary>
+        private string DescribeStorageModeChoice()
+        {
+            try
+            {
+                int auto = (int)DiskMedia.AutoModeForPath(_settings?.OutDir);
+                string autoText = auto == 0 ? "顺序写" : "共写";
+
+                if (!_settings.StorageModeExplicit)
+                    return "自动（按介质 → " + autoText + "）";
+
+                string fixedText = _settings.StorageMode == 0 ? "顺序写" : "共写";
+                return "固定 " + fixedText
+                    + (auto == _settings.StorageMode
+                        ? "（与介质推荐一致）"
+                        : "（介质推荐 " + autoText + "）");
+            }
+            catch (Exception ex)
+            {
+                return "(读取失败: " + ex.Message + ")";
+            }
+        }
 
         /// <summary>
         /// 把「会等网络 / 扫磁盘」的按钮统一置灰，避免请求期间被重复触发。

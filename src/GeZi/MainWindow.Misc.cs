@@ -587,10 +587,14 @@ namespace GeZi
             //   （老 GeZi.config.xml 存过 0/Sequential，删了会让反序列化炸掉、登录态全丢）。
             // 2026-11-19：这一行原来是硬编码 Shared —— 它比「归一化」更狠，
             // 不管设置里写什么，调度器永远被告知走共写，于是顺序写根本不可能生效。
-            // 现在按设置的三态走：
-            //   · 2（自动，推荐）：不设置 → 引擎按介质选，机械盘顺序写、固态共写；
-            //   · 0 / 1：用户显式指定，照办。
-            int storageSetting = _settings.StorageMode;
+            //
+            // 2026-11-22：界面只剩「顺序写 / 共写」两项，「自动」变成隐式默认值：
+            //   · 用户没点过（StorageModeExplicit = false）→ EffectiveStorageMode = 2，
+            //     FusionStorageMode 置空，交给 DownloadScheduler 按介质现算；
+            //   · 用户点过 → 0 / 1，照办，换盘也不变。
+            // ⚠️ 一定要读 EffectiveStorageMode，不能读 StorageMode：老配置里存的是 1
+            //    （那时默认共写），直接读会把「从没点过」误当成「用户指定共写」。
+            int storageSetting = _settings.EffectiveStorageMode;
             if (storageSetting == 2)
             {
                 _scheduler.FusionStorageMode = null;   // null = 由 DownloadScheduler 按介质自动判定

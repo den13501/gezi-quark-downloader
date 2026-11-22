@@ -38,6 +38,7 @@ using GeZi.Core.Api;
 using GeZi.DownloadEngine;
 using GeZi.Core.Models;
 using GeZi.Core.Support;
+using GeZi.DownloadEngine.Storage;
 using GeZi.Services;
 using System.Text.RegularExpressions;
 using Button = System.Windows.Controls.Button;
@@ -333,6 +334,8 @@ namespace GeZi
                 if (concLoad > 6) concLoad = 6;
                 ConcurrentBox.SelectedIndex = concLoad - 1;
                 OutDirBox.Text = _settings.OutDir;
+                // 启动回填不算「改目录」：先记下来，之后发现变化才弹磁盘检测
+                _lastDiskHintDir = _settings.OutDir;
                 AutoCleanCheck.IsChecked = _settings.AutoClean;
                 // 严格校验（默认关 = 快速校验）
                 StrictVerifyCheck.IsChecked = _settings.StrictVerify;
@@ -707,18 +710,31 @@ namespace GeZi
             ApplySpeedTierVisual(false);
         }
 
-        /// <summary>落盘方式三选变更（0=顺序、1=共写、2=自动）。</summary>
+        /// <summary>
+        /// 落盘方式点选（顺序写 / 共写）。**点一下就从「自动」变成「固定」**，
+        /// 之后换盘换目录都不再自动改（用户 2026-11-22 明确要的行为）。
+        /// 忙的时候照项目规矩拦下来，并把 radio 回滚成配置里的值，别让界面说谎。
+        /// </summary>
         private void OnStorageModeChanged(object sender, RoutedEventArgs e)
         {
             if (_applyingSettings) return;
 
-            int mode;
-            if (ReferenceEquals(sender, StorageSequentialRadio)) mode = 0;
-            else if (ReferenceEquals(sender, StorageSharedRadio)) mode = 1;
-            else if (ReferenceEquals(sender, StorageAutoRadio)) mode = 2;
-            else mode = _settings.StorageMode;   // 不认识的来源 → 保持原值
+            if (BlockSettingsWhenBusy(sender))
+            {
+                SyncStorageModeRadios();
+                return;
+            }
 
-            _settings.StorageMode = mode;
+            if (ReferenceEquals(sender, StorageSequentialRadio)) _settings.StorageMode = 0;
+            else if (ReferenceEquals(sender, StorageSharedRadio)) _settings.StorageMode = 1;
+            else return;   // 不认识的来源 → 什么都不做
+
+            _settings.StorageModeExplicit = true;
+
+            // 立即生效并落盘：原来只改内存值、要等下一次别的设置操作才保存，
+            // 用户点完关掉设置页会以为没生效（重启又变回去）。
+            ApplySettings();
+            SyncStorageModeRadios();
         }
 
         /// <summary>全场总速上限变更（0 = 不限，其余是 KB/s 档位）。</summary>
@@ -754,20 +770,162 @@ namespace GeZi
         }
 
         /// <summary>把配置里的落盘方式回填到三个单选上（不触发 OnStorageModeChanged）。</summary>
+        /// <summary>
+        /// 上一次提示过介质判定的下载目录；null = 还没有记录（启动回填阶段不弹窗）。
+        /// </summary>
+        private string _lastDiskHintDir;
+
+        /// <summary>
+        /// 下载目录变了就告诉用户「这块盘是什么、落盘方式选了哪个」（用户 2026-11-22 要求）。
+        ///
+        /// <para>
+        /// 只在**目录真的变了**的时候弹：设置页里改并发、粘凭证都不触发；
+        /// 启动回填时 <c>_lastDiskHintDir</c> 还没值，只记下不弹，免得每次开机糊一脸。
+        /// </para>
+        /// <para>
+        /// 调用点：下载目录输入框回车、点「浏览…」选完目录之后（也就是用户真的换目录的两个入口）。
+        /// </para>
+        /// </summary>
+        private void HintDiskMediaIfOutDirChanged()
+        {
+            string dir = _settings?.OutDir;
+            if (string.Equals(_lastDiskHintDir, dir, StringComparison.OrdinalIgnoreCase)) return;
+
+            bool firstTime = _lastDiskHintDir == null;
+            _lastDiskHintDir = dir;
+            if (firstTime || string.IsNullOrEmpty(dir)) return;
+
+            try
+            {
+                var kind = DiskMedia.DetectForPath(dir);
+                bool usb = DiskMedia.IsUsbAttached(dir);
+                int auto = (int)DiskMedia.AutoModeForPath(dir);
+                string media = DiskMedia.Describe(kind) + (usb ? "，走 USB 总线" : "");
+                string autoText = auto == 0 ? "顺序写" : "共写";
+
+                string head = "下载目录已改为：" + dir + Environment.NewLine
+                    + "检测到：" + media + Environment.NewLine;
+
+                if (!_settings.StorageModeExplicit)
+                {
+                    AppDialog.Show(this,
+                        head + "落盘方式：" + autoText + "（按介质自动选择）",
+                        "磁盘检测", MessageBoxButton.OK);
+                    return;
+                }
+
+                string fixedText = _settings.StorageMode == 0 ? "顺序写" : "共写";
+                if (auto == _settings.StorageMode)
+                {
+                    AppDialog.Show(this,
+                        head + "落盘方式：" + fixedText + "（你之前固定选的就是它）",
+                        "磁盘检测", MessageBoxButton.OK);
+                    return;
+                }
+
+                var res = AppDialog.Show(this,
+                    head + "落盘方式：你之前固定为「" + fixedText + "」，按介质更适合「" + autoText + "」。"
+                        + Environment.NewLine + "点「确定」改成" + autoText + "，点「取消」保持" + fixedText + "。",
+                    "磁盘检测", MessageBoxButton.OKCancel);
+                if (res == MessageBoxResult.OK)
+                {
+                    _settings.StorageMode = auto;
+                    _settings.StorageModeExplicit = true;
+                    ApplySettings();
+                    SyncStorageModeRadios();
+                    LogDetail("按磁盘检测结果把落盘方式改成：" + autoText);
+                }
+            }
+            catch (Exception ex)
+            {
+                // 提示失败绝不能影响改目录本身
+                LogDetail("磁盘检测提示失败：" + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// 把落盘方式回填到两个 radio，并刷新下面那行小字。
+        ///
+        /// <para>
+        /// 语义（2026-11-22 用户拍板）：界面只有「顺序写 / 共写」两项，**默认自动**——
+        /// 没点过就按下载目录的介质挑一个，亮着的那个就是当前生效值；
+        /// 只要用户亲手点过任何一项，就钉成固定值（<c>StorageModeExplicit</c>），
+        /// 之后换盘、换目录都不再自动变。
+        /// </para>
+        /// </summary>
         private void SyncStorageModeRadios()
         {
             bool prev = _applyingSettings;
             _applyingSettings = true;
             try
             {
-                int mode = _settings.StorageMode;
-                StorageAutoRadio.IsChecked = mode == 2;
-                StorageSequentialRadio.IsChecked = mode == 0;
-                StorageSharedRadio.IsChecked = mode == 1;
+                int effective = EffectiveStorageChoice();
+                StorageSequentialRadio.IsChecked = effective == 0;
+                StorageSharedRadio.IsChecked = effective == 1;
             }
             finally
             {
                 _applyingSettings = prev;
+            }
+
+            UpdateStorageModeHint();
+        }
+
+        /// <summary>
+        /// 当前该亮哪个：用户点过就用存下来的 0/1，没点过就按介质现算。
+        /// 判定规则与调度器共用 <see cref="DiskMedia.AutoModeForPath"/>，不另写一套。
+        /// </summary>
+        private int EffectiveStorageChoice()
+        {
+            if (_settings.StorageModeExplicit)
+                return _settings.StorageMode == 0 ? 0 : 1;
+
+            return (int)DiskMedia.AutoModeForPath(_settings?.OutDir);
+        }
+
+        /// <summary>
+        /// 落盘方式下面那行小字：自动时说明「这块盘是什么、选了哪个」，
+        /// 固定时说明「已手动固定，按介质其实更适合哪个」。
+        /// 用户问过「改了下载目录能不能告诉我是什么盘」，这行就是那个答案的常驻版。
+        /// </summary>
+        private void UpdateStorageModeHint()
+        {
+            if (StorageModeHint == null) return;
+
+            try
+            {
+                string dir = _settings?.OutDir;
+                if (string.IsNullOrEmpty(dir))
+                {
+                    StorageModeHint.Text = "下载目录未设置，暂时判断不了磁盘介质。";
+                    return;
+                }
+
+                // 目录不存在也照样按盘符探测（只看盘符），所以这里不做存在性判断。
+                var kind = DiskMedia.DetectForPath(dir);
+                bool usb = DiskMedia.IsUsbAttached(dir);
+                int auto = (int)DiskMedia.AutoModeForPath(dir);
+                string media = DiskMedia.Describe(kind) + (usb ? "，走 USB 总线" : "");
+                string autoText = auto == 0 ? "顺序写" : "共写";
+
+                if (_settings.StorageModeExplicit)
+                {
+                    string fixedText = _settings.StorageMode == 0 ? "顺序写" : "共写";
+                    StorageModeHint.Text = "已固定为「" + fixedText + "」。下载目录：" + media
+                        + (auto == _settings.StorageMode
+                            ? "。"
+                            : "，按介质其实更适合「" + autoText + "」。");
+                }
+                else
+                {
+                    StorageModeHint.Text = "自动：" + media + " → 走「" + autoText
+                        + "」。点上面的选项就固定下来，不再自动。";
+                }
+            }
+            catch (Exception)
+            {
+                // 提示行永远不能成为设置页的故障点
+                StorageModeHint.Text = "";
             }
         }
 
@@ -872,9 +1030,11 @@ namespace GeZi
                 _settings.StrictVerify = StrictVerifyCheck.IsChecked == true;
                 // 2026-11-01（方案 B）：输入框已删除，这里不再取值、不再改写 PartsRoot，
                 // 也不再调 RegisterPartsDirHistory（没有入口能再改它，记历史已无意义）。
-                // 2026-11-21：落盘方式从三选控件取值（0=顺序、1=共写、2=自动）。
-                _settings.StorageMode = StorageAutoRadio.IsChecked == true ? 2
-                    : StorageSequentialRadio.IsChecked == true ? 0 : 1;
+                // 2026-11-22：落盘方式**不在这里从控件反推**。
+                // 界面上只有「顺序写 / 共写」两项，而自动模式下其中一项也会亮着（那是当前生效值）——
+                // 从控件反推会把「自动」误固化成具体值，用户从此再也回不到自动。
+                // 真正的写入只发生在 OnStorageModeChanged：点选 → 0/1 + StorageModeExplicit=true；
+                // 没点过 → 一直是默认的 2（自动），这里一行都不碰。
                 // 机械盘连接上限：用户自己选档位（32~256）。固态盘任务不受影响。
                 int hddIdx = HddThreadsBox.SelectedIndex;
                 if (hddIdx < 0 || hddIdx >= HddThreadPresets.Length) hddIdx = 3;   // 默认 128

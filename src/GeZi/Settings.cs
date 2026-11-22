@@ -235,7 +235,41 @@ namespace GeZi
         /// </para>
         /// </summary>
         [XmlIgnore]
-        public int StorageMode { get; set; } = 1;
+        public int StorageMode { get; set; } = 2;
+
+        /// <summary>
+        /// 用户有没有**亲手点过**落盘方式。
+        ///
+        /// <para>
+        /// 界面只有「顺序写」「共写」两项，但真实语义是三态：
+        /// <list type="bullet">
+        /// <item>没点过（本字段 = false）→ **自动**：按下载目录的介质挑其中一个，
+        ///       radio 上亮着的那个就是「当前生效值」；</item>
+        /// <item>点过（本字段 = true）→ **固定**：一直用 <see cref="StorageMode"/> 里的 0/1，
+        ///       换盘、换目录都不再自动改。</item>
+        /// </list>
+        /// </para>
+        ///
+        /// <para>
+        /// 🚨 为什么要这个字段，而不是直接看 <see cref="StorageMode"/> 是不是 2：
+        /// 老配置里这一项存的是 1（那时默认就是共写），根本无法区分
+        /// 「用户主动选了共写」和「从没动过、只是旧默认值」。加了本字段之后，
+        /// 老配置（没有这个元素 → false）一律按「从没点过」处理，升级后自动生效；
+        /// 只有用户在新版里真的点了 radio，才会被钉成固定值。
+        /// </para>
+        /// </summary>
+        public bool StorageModeExplicit { get; set; }
+
+        /// <summary>
+        /// 真正拿来干活的值：0 = 顺序写，1 = 共写，2 = 自动。
+        /// 用户没亲手点过就是 2（自动），点过才用 <see cref="StorageMode"/>。
+        /// 所有调用方都该读这个，不要直接读 <see cref="StorageMode"/>。
+        /// </summary>
+        [XmlIgnore]
+        public int EffectiveStorageMode
+        {
+            get { return StorageModeExplicit ? StorageMode : 2; }
+        }
 
         /// <summary>
         /// <see cref="StorageMode"/> 的序列化载体（映射到 XML 元素 <c>StorageMode</c>）。
