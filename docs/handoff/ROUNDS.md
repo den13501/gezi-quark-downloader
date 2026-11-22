@@ -273,3 +273,40 @@
 - 各档位实际开几条连接 —— 要跑不同档位看日志 `[h2] 连接数=`。
 - 128 路时只建 3 条会不会反而更慢（摊薄 vs 窗口总量），没实测。
 - 用户明确不做 2048/3000/4096 的适配（后期会删）。
+
+---
+
+## 2026-11-22 终结器崩溃：写盘句柄释放 + 盘符脱敏误伤
+
+**事故（用户 08:13 诊断包，E: 移动硬盘掉线）**
+00:00:31/00:00:35 两次重试各报「卷被外部更改」「未能找到路径…的一部分」，
+00:00:40 `AppDomain.UnhandledException`，栈是 `FileStream.Finalize → Dispose →
+FlushWrite → WriteCore` 抛 IOException —— **终结器里抛异常无法捕获，进程直接死**。
+
+**根因（两条叠加）**
+1. `AbstractDownloadService.Clear()` 明写「不清 package」，`Service.Dispose()` 因此
+   **不释放 Storage**；`FusionDownloader` 每轮重试新建 `DownloadPackage` 却从不释放 →
+   三次重试留下三个没人管的写句柄，GC 终结时去刷那 1 MB 缓冲，盘已不在 → 抛出在终结器线程上。
+2. `ConcurrentStream.Dispose()` 里 `_stream.Dispose()` 是**裸的**（只有 Flush 加了 try）：
+   盘掉线时它抛，且抛之前没走到 `SuppressFinalize` → 终结器仍然挂着 → 下一次 GC 再抛一次。
+
+**改了什么**
+- 新增 `Framework/SafeFileStream`：开句柄后立刻 `GC.SuppressFinalize`（漏 Dispose 只丢缓冲，
+  句柄由 SafeFileHandle 关掉，不再抛）；`DisposeQuietly` 吞掉释放异常。目标文件的
+  6 处 `new FileStream` 全部改走它（共写 3 处、顺序写 3 处）。
+- `ConcurrentStream.Dispose` / `Path` setter 改为 `DisposeQuietly`（换路径时旧句柄也放掉）。
+- `FusionDownloader`：`pendingPackage` 在每轮开始前与循环结束后释放（`DisposePackageQuietly`）。
+- `LogRedactor`：把裸 `e` 从参数名表移除，单字母 `e=` 改用 `(?<=[?&])e=` 只认查询串语境
+  —— 原来 `E:\CUSTOM\…` 被打成 `E=\CUS***`，日志里每个盘符路径都丢一段（本轮就是被它误导的）。
+- 「刷盘 30 秒强放」告警节流：第 1 次 + 每 50 次，消息带累计数（实测一轮 215 条）。
+
+**验证到哪一步**
+- `pwsh` Rebuild：0 错误（只剩仓库既有的 MSB3836 绑定重定向 warning）。
+- `SELFTEST_OK`，684 项全过，含新增 `redact.drive_path_intact` / `redact.expiry_e_masked`。
+
+**什么没验证**
+- 真的拔掉一块盘再复现 —— 没有可掉的卷，终结器不再杀进程这点是**代码级保证**，不是实测。
+- 修复后跑完整下载（E: 当前不存在，需要用户接回硬盘）。
+
+**下一步**
+- 用户接回外接盘跑一轮，确认「盘掉线 → 报错重试」而不是整个软件消失。

@@ -2956,6 +2956,22 @@ namespace GeZi.SelfTest
                 LogRedactor.Redact(normal) == normal,
                 "含 sign/signature/签 的正常中文文本必须原样保留");
 
+            // ④-b 盘符路径不能被当成「参数 e=」打码
+            // 2026-11-22 实测：`E:\CUSTOM\…part1.rar` 被脱敏成 `E=\CUS*** 重制版.part1.rar`，
+            // 日志里每一个盘符路径都丢一段，排查时完全看不出真实路径。
+            string drivePath = @"E:\CUSTOM\重力异想世界 重制版.part1.rar";
+            Check("redact.drive_path_intact",
+                LogRedactor.Redact(drivePath) == drivePath,
+                "Windows 盘符路径必须原样保留，不能被当成 e= 参数");
+
+            // ④-c 但查询串里的 e= 过期参数照样要打码（别把功能一起修没了）
+            string expiry = "https://dl.quark.cn/f?st=1c2b3a&e=abcd12345678";
+            string rExpiry = LogRedactor.Redact(expiry);
+            Check("redact.expiry_e_masked",
+                rExpiry.IndexOf("abcd12345678", StringComparison.Ordinal) < 0
+                && rExpiry.IndexOf("e=abcd***", StringComparison.Ordinal) > 0,
+                "查询串里的 e= 过期参数必须打码并保留前 4 位");
+
             // ⑤ 幂等：连续两次结果一致
             Check("redact.idempotent",
                 LogRedactor.Redact(r1) == r1,

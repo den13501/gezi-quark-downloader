@@ -21,6 +21,12 @@ public class ConcurrentStream : TaskStateManagement, IDisposable
     /// </summary>
     private readonly object _streamLock = new object();
 
+    /// <summary>
+    /// 「刷盘等满 30 秒被强制放行」的累计次数。只用于日志节流与汇报（见 <see cref="FlushAsync"/>）：
+    /// 一块濒死的盘能把这条警告刷出上百条，把真正有用的行淹掉。
+    /// </summary>
+    private int _forcedFlushCount;
+
     public string Path
     {
         get => _path;
@@ -28,8 +34,18 @@ public class ConcurrentStream : TaskStateManagement, IDisposable
         {
             if (!string.IsNullOrWhiteSpace(value))
             {
-                _path = value;
-                _stream = new FileStream(_path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+                Stream replaced;
+                lock (_streamLock)
+                {
+                    replaced = _stream;
+                    _path = value;
+                    _stream = SafeFileStream.Open(_path, FileMode.OpenOrCreate, FileAccess.ReadWrite,
+                        FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.None);
+                }
+
+                // 换路径时那个旧句柄后面没人再持有它：漏下去就是「盘没了 →
+                // 终结器刷盘抛异常 → 进程被终结器打死」（见 SafeFileStream 的类型注释）。
+                SafeFileStream.DisposeQuietly(replaced);
             }
         }
     }
@@ -100,7 +116,7 @@ public class ConcurrentStream : TaskStateManagement, IDisposable
         // 写、不要做顺序预读，减少无用 I/O。
         // 🚨 FileShare.Delete 不能省（项目红线）：否则下载中途取消时，
         // 目标文件被这个句柄占着，Delete 必失败 → 只能退化成重启后删除。
-        _stream = new FileStream(filename, FileMode.OpenOrCreate, FileAccess.ReadWrite,
+        _stream = SafeFileStream.Open(filename, FileMode.OpenOrCreate, FileAccess.ReadWrite,
             FileShare.Read | FileShare.Delete, 1024 * 1024, FileOptions.RandomAccess);
 
         if (initSize > 0)
@@ -153,7 +169,7 @@ public class ConcurrentStream : TaskStateManagement, IDisposable
         }
 
         // 文件模式：另开一个只读句柄，与写入句柄彻底隔离
-        return new FileStream(_path, FileMode.Open, FileAccess.Read,
+        return SafeFileStream.Open(_path, FileMode.Open, FileAccess.Read,
             FileShare.ReadWrite | FileShare.Delete, 1024 * 1024, FileOptions.SequentialScan);
     }
 
@@ -533,8 +549,16 @@ public class ConcurrentStream : TaskStateManagement, IDisposable
         Task done = await Task.WhenAny(wait, Task.Delay(FlushTimeoutMs)).ConfigureAwait(false);
         if (done != wait)
         {
-            Logger?.LogWarning("ConcurrentStream: 刷盘等待超过 " + FlushTimeoutMs
-                + " ms，已强制放行（可能有未落盘的包，内容校验会兜住）");
+            // 🚨 2026-11-22 节流：一块濒死/掉线的盘会让每次刷盘都等满 30 秒，
+            // 而续传保存器每 3 秒刷一次 —— 同一条警告实测一轮刷出 215 条，
+            // 把真正有用的日志（换链、分片失败、I/O 错误）全淹了。
+            // 行为不变，只在第 1 次和之后每 50 次告警，并把累计次数写进消息。
+            int forced = Interlocked.Increment(ref _forcedFlushCount);
+            if (forced == 1 || forced % 50 == 0)
+            {
+                Logger?.LogWarning("ConcurrentStream: 刷盘等待超过 " + FlushTimeoutMs
+                    + " ms，已强制放行（可能有未落盘的包，内容校验会兜住；累计 " + forced + " 次）");
+            }
             _inputBuffer.ForceResume();
             try { await wait.ConfigureAwait(false); } catch { }
         }
@@ -587,8 +611,14 @@ public class ConcurrentStream : TaskStateManagement, IDisposable
 
             lock (_streamLock)
             {
-                try { _stream.Flush(); } catch { }
-                _stream.Dispose();
+                // 🚨 2026-11-22 修的真崩溃：这里原来只给 Flush 加了 try，**Dispose 是裸的**。
+                // 盘掉线时 Dispose 内部要刷那 1 MB 缓冲 → 抛 IOException「卷被外部更改」→
+                //   ① 异常从 Storage.Dispose 一路冒到下载流程（那一轮的失败被这条盖掉）；
+                //   ② 更致命的是 FileStream.Dispose 抛之前没走到 SuppressFinalize，
+                //      终结器还挂着，下一次 GC 在终结器线程上再抛一次；
+                //      终结器里抛异常无法 catch → AppDomain 终止进程。
+                // 实测就是 00:00:31 / 00:00:35 两次重试各留一个这样的流，00:00:40 崩溃。
+                SafeFileStream.DisposeQuietly(_stream);
             }
 
             _inputBuffer.Dispose();

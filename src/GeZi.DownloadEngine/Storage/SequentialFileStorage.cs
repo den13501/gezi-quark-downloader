@@ -12,6 +12,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using GeZi.Core.Support;
+using GeZi.DownloadEngine.Framework;
 
 namespace GeZi.DownloadEngine.Storage;
 
@@ -85,7 +86,7 @@ public sealed class SequentialFileStorage : IChunkStorage
             // 老引擎 8 处句柄都带了，融合引擎这两处原来只给 Read ⇒
             // 下载中途点「取消」时 DeleteFile 必然失败（文件被自己占着），
             // 只能退化成延迟删除，残留到重启。
-            _file = new FileStream(filename, FileMode.OpenOrCreate, FileAccess.Write,
+            _file = SafeFileStream.Open(filename, FileMode.OpenOrCreate, FileAccess.Write,
                 FileShare.Read | FileShare.Delete,
                 1024 * 1024, FileOptions.SequentialScan);
             long existing = _file.Length;
@@ -130,7 +131,7 @@ public sealed class SequentialFileStorage : IChunkStorage
         }
         else
         {
-            _file = new FileStream(filename, FileMode.Create, FileAccess.Write,
+            _file = SafeFileStream.Open(filename, FileMode.Create, FileAccess.Write,
                 FileShare.Read | FileShare.Delete,
                 1024 * 1024, FileOptions.SequentialScan);
         }
@@ -416,7 +417,7 @@ public sealed class SequentialFileStorage : IChunkStorage
         if (string.IsNullOrWhiteSpace(_path) || !File.Exists(_path))
             return new MemoryStream(Array.Empty<byte>(), false);
 
-        return new FileStream(_path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
+        return SafeFileStream.Open(_path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
             1024 * 1024, FileOptions.SequentialScan);
     }
 

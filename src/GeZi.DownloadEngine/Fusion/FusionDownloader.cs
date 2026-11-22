@@ -239,8 +239,19 @@ namespace GeZi.DownloadEngine
             // 免得在一份给不动的配额上无限重建连接（那会把进度彻底卡死）。
             int healFutileStreak = 0;
 
+            // 上一轮尝试留下的下载包，必须在下一轮开始前显式释放。
+            // 🚨 2026-11-22 实测崩溃的根因之一：Service.Dispose() 只清服务状态、
+            // **不清 Storage**（见 AbstractDownloadService.Clear 的注释），而 Storage 里
+            // 攥着目标文件的 FileStream。E: 盘掉线后三次重试各留下一个没人释放的写句柄，
+            // GC 终结它们时 FileStream.Finalize → FlushWrite 再抛「卷被外部更改」，
+            // 终结器里抛异常无法 catch → 进程直接终止（00:00:40 那条 [异常]）。
+            DownloadPackage pendingPackage = null;
+
             while (true)
             {
+                DisposePackageQuietly(pendingPackage);
+                pendingPackage = null;
+
                 Exception failure = null;
                 bool cancelled = false;
 
@@ -496,6 +507,7 @@ namespace GeZi.DownloadEngine
             Task pauseWatch = WatchPauseAsync(service, pause, pauseWatchCts.Token);
 
                 var package = new DownloadPackage { FileName = job.Dest };
+                pendingPackage = package;
                 try
                 {
                     await service.DownloadFileTaskAsync(package, currentUrl, cancel).ConfigureAwait(false);
@@ -771,6 +783,11 @@ namespace GeZi.DownloadEngine
                 finalFailure = failure;
                 break;
             }
+
+            // 循环退出后把最后一轮的包也放掉（成功路径下 Storage 已被 OnDownloadFileCompleted 释放，
+            // 这里是幂等的兜底；失败/取消路径下就靠这一句收尾）。
+            DisposePackageQuietly(pendingPackage);
+            pendingPackage = null;
 
             sw.Stop();
 
@@ -1347,6 +1364,31 @@ namespace GeZi.DownloadEngine
             catch
             {
                 return -1;
+            }
+        }
+
+        /// <summary>
+        /// 释放一次尝试留下的下载包，异常一律吞掉。
+        /// <para>
+        /// 走到这里时这一轮已经要放弃了（失败 / 取消 / 换链重来），释放再往上报
+        /// 只会把「盘没了」升级成「进程崩了」。而漏掉释放更糟：Storage 里的 FileStream
+        /// 会在 GC 终结时去刷盘，盘不在就抛在终结器线程上 —— 那是无法捕获的进程终止。
+        /// </para>
+        /// </summary>
+        private static void DisposePackageQuietly(DownloadPackage package)
+        {
+            if (package == null)
+            {
+                return;
+            }
+
+            try
+            {
+                package.Dispose();
+            }
+            catch
+            {
+                // 释放失败不影响已经决定的结局
             }
         }
 
