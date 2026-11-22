@@ -624,13 +624,30 @@ public class DownloadService : AbstractDownloadService
     /// <returns>打上重连标记的分片数。</returns>
     public int RequestReconnectUnfinished()
     {
-        Chunk[] chunks = Package != null ? Package.Chunks : null;
-        if (chunks == null) return 0;
         int n = 0;
-        foreach (Chunk c in chunks)
+        Chunk[] chunks = Package != null ? Package.Chunks : null;
+        if (chunks != null)
         {
-            if (c == null || c.IsDownloadCompleted()) continue;
-            c.RequestExternalReconnect();
+            foreach (Chunk c in chunks)
+            {
+                if (c == null || c.IsDownloadCompleted()) continue;
+                // 🚨 2026-11-22：必须重置慢连接换连接的额度，否则「全断」断不干净 ——
+                //   ReadStream 消费标记时要过 MaxSpeedReconnects 那一关，额度用完的分片
+                //   会把标记丢掉、连接继续挂着旧链（日志里「第 2/3 次」一百多条）。
+                c.ResetSpeedReconnects();
+                c.RequestExternalReconnect();
+                n++;
+            }
+        }
+
+        // 🚨 抢占切出来的后半段登记在 _splitChunks 里，不在 Package.Chunks 里。
+        //   漏掉它们 = 这些片继续用旧链接着下，用户看到的就是「换了链还有一部分没换」。
+        foreach (var kv in _splitChunks)
+        {
+            Chunk extra = kv.Value;
+            if (extra == null || extra.IsDownloadCompleted()) continue;
+            extra.ResetSpeedReconnects();
+            extra.RequestExternalReconnect();
             n++;
         }
         return n;

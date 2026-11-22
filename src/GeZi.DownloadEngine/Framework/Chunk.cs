@@ -177,6 +177,21 @@ public class Chunk
     /// </summary>
     public int NoProgressRounds;
 
+    /// <summary>
+    /// 重置「慢连接换连接」的额度（2026-11-22）。
+    /// <para>
+    /// 换链全断时必须调它：原来 <c>RequestExternalReconnect</c> 打上去的标记，
+    /// 在 <c>ReadStream</c> 里要过 <c>MaxSpeedReconnects</c> 这一关 —— 额度用完的分片
+    /// 会把标记丢掉、连接继续挂着旧链，于是「一次性全断」其实断不干净
+    /// （日志里「第 2/3 次」「第 3/3 次」一百多条就是证据）。
+    /// 换链是主动换整条直链，跟「这条连接自己慢不慢」不是一回事，该重新给额度。
+    /// </para>
+    /// </summary>
+    public void ResetSpeedReconnects()
+    {
+        SpeedReconnectCount = 0;
+    }
+
     /// <summary>记一次「有进展」：把熔断计数清零。</summary>
     public void TouchProgress()
     {

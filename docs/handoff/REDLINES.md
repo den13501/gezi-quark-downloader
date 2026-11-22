@@ -272,3 +272,18 @@ UC 单 IP 总带宽 7~8 MB/s、阿里单 IP 2.5 MB/s 硬限，换链换不掉 IP
 判据门槛用**全局峰值** `globalPeakBps`（跨轮不清零）—— 用本轮峰值会在换链后自锁，
 用全局峰值才能既判得出「该不该换」、又让 `healFutileStreak` 节流正常工作。
 位置：`FusionDownloader` 热切换分支、`TaskItem.DisplaySpeed` / `ActiveConnections`。
+
+**51. 直链池是「带冷却的轮换」，不是「一路往前消费」。**
+夸克给每条直链的配额是阶段性的：新签名一进来就快（实测新任务 11 秒 28 MB/s、换链后 11 秒 16 MB/s），
+抽干后压到 9 KB/s，过一阵又能恢复。所以池必须记住「这条链上次用是什么时候、冷却够不够」，
+选「已过冷却且最久没用」的那条；三条都在冷却才打取链接口取新的（池容量 6）。
+结算用**平均**速度不用峰值 —— 全断重连后的初始冲高会让峰值永远判「有效」，节流失效就成了连环换链。
+采样必须跳过换链后前 5 秒。
+位置：`GeZi.Core.Support.LinkRotationPool`、`FusionDownloader.ResolveNextLinkAsync`。
+
+**52. 「一次性全断」必须真的断干净：重置重连额度 + 覆盖抢占切片。**
+`RequestExternalReconnect` 打上的标记，在 `ReadStream` 里要过 `MaxSpeedReconnects` 这关 ——
+额度用完的分片会把标记丢掉、连接继续挂旧链（日志里「第 2/3 次」一百多条）。
+所以全断前先 `Chunk.ResetSpeedReconnects()`。
+另外抢占切出来的后半段登记在 `_splitChunks`，不在 `Package.Chunks` 里，遍历时必须一起算上。
+位置：`DownloadService.RequestReconnectUnfinished`。

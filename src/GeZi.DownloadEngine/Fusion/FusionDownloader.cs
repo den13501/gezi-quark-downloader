@@ -204,27 +204,86 @@ namespace GeZi.DownloadEngine
             // 代价：同一时间只用一条链，不再并行分流。并行分流本来就没有收益
             // （同 IP 共用配额，日志里三链峰值 16.7 低于单链 20.95），
             // 还要多付几个连接池的握手成本，所以这里直接退回单链。
-            var linkPool = new System.Collections.Generic.List<string>();
-            int linkPoolCursor = 0;
-            // 2026-11-22：热切换换链要在线程池里取链（池轮换 / 重取多链），
-            // 而外层重建路径也在动这两个字段 —— 用一把锁把纯粹的 list 操作互斥开。
-            // 不在 await 期间持锁，避免把线程池线程堵死。
-            var linkPoolGate = new object();
+            // 🚨 2026-11-22：池从「单向消费」改成「带冷却的轮换」（用户实测假设）——
+            //   夸克给每条直链的配额看起来是阶段性的：新签名一进来就快（新任务 11 秒到 28 MB/s、
+            //   第 6 次全断后 11 秒冲到 16 MB/s），抽干后被压到 9 KB/s 附近，过一阵又能恢复。
+            //   原来的池只会一路往前消费，用过的链永不回头，等于把三条可轮换的资源当三次消耗品。
+            //   现在：优先挑「已过冷却、最久没用」的那条；三条都在冷却才取新链。
+            var linkPool = new GeZi.Core.Support.LinkRotationPool();
             if (job.AlternateUrls != null)
             {
                 foreach (string u in job.AlternateUrls)
                 {
-                    if (!string.IsNullOrEmpty(u)) linkPool.Add(u);
+                    if (!string.IsNullOrEmpty(u)) linkPool.Add(u, Environment.TickCount);
                 }
             }
             if (linkPool.Count > 0)
             {
-                // 池子第一条当主链，其余留给换链时轮换。
-                currentUrl = linkPool[0];
-                linkPoolCursor = 1;
+                GeZi.Core.Support.LinkRotationPool.Entry firstEntry =
+                    linkPool.SelectNext(null, Environment.TickCount);
+                if (firstEntry != null)
+                {
+                    currentUrl = firstEntry.Url;
+                    linkPool.MarkUsed(currentUrl, Environment.TickCount);
+                }
                 // 清掉多链配置：轮换模式下同一时间只跑一条链，
                 // 否则引擎会把分片按取模摊到 N 条链上，等于并行消耗同一批突发窗口。
                 job.AlternateUrls = null;
+            }
+
+            // ---- 换链后的采样窗口（结算「这条链到底行不行」用）----
+            // 🚨 跳过前 5 秒：全断重连后新连接的初始速率必然冲高，把冲高算进平均
+            //   就会永远判「换链有效」（15:13 那轮连环换链就是这么来的）。
+            string sampleUrl = currentUrl;
+            long sampleStartTicks = Environment.TickCount;
+            double sampleSumBps = 0;
+            int sampleCount = 0;
+            const long SampleSkipMs = 5000;
+
+            // ---- 取下一条链：池轮换优先，池里都在冷却才打取链接口 ----
+            async System.Threading.Tasks.Task<(string Url, bool FromPool)> ResolveNextLinkAsync()
+            {
+                GeZi.Core.Support.LinkRotationPool.Entry pick =
+                    linkPool.SelectNext(currentUrl, Environment.TickCount);
+                if (pick != null) return (pick.Url, true);
+
+                if (job.AlternateUrlsRefresher != null)
+                {
+                    try
+                    {
+                        System.Collections.Generic.IList<string> fresh =
+                            await job.AlternateUrlsRefresher(cancel).ConfigureAwait(false);
+                        if (fresh != null && fresh.Count > 0)
+                        {
+                            foreach (string u in fresh)
+                            {
+                                if (!string.IsNullOrEmpty(u)) linkPool.Add(u, Environment.TickCount);
+                            }
+                            GeZi.Core.Support.LinkRotationPool.Entry again =
+                                linkPool.SelectNext(currentUrl, Environment.TickCount);
+                            if (again != null) return (again.Url, true);
+                        }
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception ex) { log?.Invoke("降速自愈重取多链失败：" + ex.Message); }
+                }
+
+                if (job.LinkRefresher != null)
+                {
+                    try
+                    {
+                        string one = await job.LinkRefresher(cancel).ConfigureAwait(false);
+                        if (!string.IsNullOrEmpty(one))
+                        {
+                            linkPool.Add(one, Environment.TickCount);
+                            return (one, false);
+                        }
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception ex) { log?.Invoke("降速自愈重新取链失败：" + ex.Message); }
+                }
+
+                return (null, false);
             }
 
             // 分链速度：计数器跨轮存活（自愈重连不该把「哪条链下了多少」清零），
@@ -371,6 +430,14 @@ namespace GeZi.DownloadEngine
                                 }
                             }
 
+                            // 采样：跳过前 5 秒的冲高期，之后的平滑速度累加，换链时结算平均。
+                            if (!string.IsNullOrEmpty(sampleUrl)
+                                && nowTicks - sampleStartTicks > SampleSkipMs)
+                            {
+                                sampleSumBps += smoothNow;
+                                sampleCount++;
+                            }
+
                             // 判据一：平滑速度跌破 5 MB/s。
                             //
                             // 🚨🚨 2026-11-21 从 9 降到 5。当晚实测（20:10-20:25 那轮）：
@@ -472,70 +539,30 @@ namespace GeZi.DownloadEngine
                                 {
                                     try
                                     {
-                                        string healed = null;
-                                        bool fromPool = false;
-
-                                        lock (linkPoolGate)
-                                        {
-                                            while (linkPoolCursor < linkPool.Count)
-                                            {
-                                                string pooled = linkPool[linkPoolCursor];
-                                                linkPoolCursor++;
-                                                if (!string.IsNullOrEmpty(pooled)
-                                                    && !string.Equals(pooled, currentUrl, StringComparison.Ordinal))
-                                                {
-                                                    healed = pooled;
-                                                    fromPool = true;
-                                                    break;
-                                                }
-                                            }
-                                        }
-
-                                        if (string.IsNullOrEmpty(healed) && job.AlternateUrlsRefresher != null)
-                                        {
-                                            try
-                                            {
-                                                System.Collections.Generic.IList<string> fresh =
-                                                    await job.AlternateUrlsRefresher(cancel).ConfigureAwait(false);
-                                                if (fresh != null && fresh.Count > 0)
-                                                {
-                                                    lock (linkPoolGate)
-                                                    {
-                                                        linkPool.Clear();
-                                                        foreach (string u in fresh)
-                                                            if (!string.IsNullOrEmpty(u)) linkPool.Add(u);
-                                                        linkPoolCursor = 0;
-                                                        while (linkPoolCursor < linkPool.Count)
-                                                        {
-                                                            string pooled = linkPool[linkPoolCursor];
-                                                            linkPoolCursor++;
-                                                            if (!string.IsNullOrEmpty(pooled)
-                                                                && !string.Equals(pooled, currentUrl, StringComparison.Ordinal))
-                                                            {
-                                                                healed = pooled;
-                                                                fromPool = true;
-                                                                break;
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            catch (OperationCanceledException) { throw; }
-                                            catch (Exception ex) { log?.Invoke("热切换重取多链失败：" + ex.Message); }
-                                        }
-
-                                        if (string.IsNullOrEmpty(healed) && job.LinkRefresher != null)
-                                        {
-                                            try { healed = await job.LinkRefresher(cancel).ConfigureAwait(false); }
-                                            catch (OperationCanceledException) { throw; }
-                                            catch (Exception ex) { log?.Invoke("热切换重新取链失败：" + ex.Message); }
-                                        }
+                                        var picked = await ResolveNextLinkAsync().ConfigureAwait(false);
+                                        string healed = picked.Url;
+                                        bool fromPool = picked.FromPool;
 
                                         if (!string.IsNullOrEmpty(healed) && healService.HotSwitchLink(healed))
                                         {
-                                            // 换链前这一轮的峰值用来判「换链到底有没有用」，必须**先读后清**。
-                                            double peakBeforeReset = peakSmoothBps;
+                                            // 🚨 2026-11-22 第四轮：结算「上一条链到底行不行」用**平均**速度，
+                                            //   不用峰值。全断重连后新连接的初始速率必然冲高（日志里 12.18、16.11
+                                            //   都是这么来的），拿峰值判会永远得到「有效」，节流清零，
+                                            //   于是 6 秒一次连环换链（15:13 那轮连换 7 次就是这么来的）。
+                                            //   采样也刻意跳过换链后的前 5 秒冲高期。
+                                            double linkAvgBps = sampleCount > 0 ? sampleSumBps / sampleCount : 0;
+                                            if (sampleCount > 0 && !string.IsNullOrEmpty(sampleUrl))
+                                            {
+                                                linkPool.ReportResult(sampleUrl, linkAvgBps,
+                                                    GeZi.Core.Support.PanHealPolicy.FloorBpsFor(job.PanKind));
+                                            }
+
                                             currentUrl = healed;
+                                            linkPool.MarkUsed(healed, Environment.TickCount);
+                                            sampleUrl = healed;
+                                            sampleStartTicks = Environment.TickCount;
+                                            sampleSumBps = 0;
+                                            sampleCount = 0;
                                             Interlocked.Increment(ref selfHealCount);
 
                                             // 🚨 2026-11-22 修「热切换后永远卡在低速」（用户实测 14:38 那轮）：
@@ -564,18 +591,17 @@ namespace GeZi.DownloadEngine
                                             peakSmoothBps = 0;
                                             lowStreak = 0;
                                             lastEvalTicks = 0;
-                                            if (peakBeforeReset >= AbsoluteFloorBps) healFutileStreak = 0;
+                                            if (linkAvgBps >= AbsoluteFloorBps) healFutileStreak = 0;
                                             else healFutileStreak++;
                                             healFailStreak = 0;
                                             Interlocked.Exchange(ref selfHealNeeded, 0);
 
-                                            int poolLeft;
-                                            lock (linkPoolGate)
-                                                poolLeft = Math.Max(0, linkPool.Count - linkPoolCursor);
                                             log?.Invoke(string.Format(
-                                                "降速自愈：{0}，{1} 个分片同时断流、用新链重连（第 {2} 次，不限次数；池内剩余 {3} 条）",
+                                                "降速自愈：{0}，{1} 个分片同时断流、用新链重连"
+                                                + "（第 {2} 次；上一条均速 {3:0.0} MB/s；池内 {4} 条）",
                                                 fromPool ? "已切池内下一条直链" : "已换新直链",
-                                                reconnect, healAttempt, poolLeft));
+                                                reconnect, healAttempt, linkAvgBps / 1048576.0,
+                                                linkPool.Count));
                                         }
                                         else
                                         {
@@ -733,74 +759,10 @@ namespace GeZi.DownloadEngine
                 {
                     selfHealCount++;
 
-                    string healed = null;
-                    bool fromPool = false;
-
-                    // 先轮换池子：池里的直链是同一批取出来的，换链不需要再打取链接口。
-                    // 这是把「取链频率」和「换链频率」解耦的关键 —— 换链照旧勤，
-                    // 但取链次数降到 1/N，避开 23018「取链频率过快」的风控。
-                    while (linkPoolCursor < linkPool.Count)
-                    {
-                        string pooled = linkPool[linkPoolCursor];
-                        linkPoolCursor++;
-                        if (!string.IsNullOrEmpty(pooled)
-                            && !string.Equals(pooled, currentUrl, StringComparison.Ordinal))
-                        {
-                            healed = pooled;
-                            fromPool = true;
-                            break;
-                        }
-                    }
-
-                    // 池子用完才重新取链，一次取 N 条重新填满池子。
-                    if (string.IsNullOrEmpty(healed) && job.AlternateUrlsRefresher != null)
-                    {
-                        try
-                        {
-                            System.Collections.Generic.IList<string> fresh = await job.AlternateUrlsRefresher(cancel).ConfigureAwait(false);
-                            if (fresh != null && fresh.Count > 0)
-                            {
-                                linkPool.Clear();
-                                foreach (string u in fresh)
-                                {
-                                    if (!string.IsNullOrEmpty(u)) linkPool.Add(u);
-                                }
-                                linkPoolCursor = 0;
-                                if (linkPool.Count > 0)
-                                {
-                                    healed = linkPool[0];
-                                    linkPoolCursor = 1;
-                                }
-                            }
-                        }
-                        catch (OperationCanceledException)
-                        {
-                            wasCancelled = true;
-                            break;
-                        }
-                        catch (Exception ex)
-                        {
-                            log?.Invoke("降速自愈重取多链失败：" + ex.Message);
-                        }
-                    }
-
-                    // 兜底：没有多链取链器时走单链取链。
-                    if (string.IsNullOrEmpty(healed) && job.LinkRefresher != null)
-                    {
-                        try
-                        {
-                            healed = await job.LinkRefresher(cancel).ConfigureAwait(false);
-                        }
-                        catch (OperationCanceledException)
-                        {
-                            wasCancelled = true;
-                            break;
-                        }
-                        catch (Exception ex)
-                        {
-                            log?.Invoke("降速自愈重新取链失败：" + ex.Message);
-                        }
-                    }
+                    // 2026-11-22：与热切换路径共用同一套取链逻辑（池轮换优先、池里都在冷却才打接口）。
+                    var pickedOuter = await ResolveNextLinkAsync().ConfigureAwait(false);
+                    string healed = pickedOuter.Url;
+                    bool fromPool = pickedOuter.FromPool;
 
                     if (!string.IsNullOrEmpty(healed))
                     {
@@ -818,10 +780,10 @@ namespace GeZi.DownloadEngine
                         if (peakSmoothBps >= 5.0 * 1024 * 1024) healFutileStreak = 0;
                         else healFutileStreak++;
                         log?.Invoke(string.Format(
-                            "降速自愈：{0}，继续续传（第 {1} 次，不限次数；池内剩余 {2} 条）",
+                            "降速自愈：{0}，继续续传（第 {1} 次，不限次数；池内 {2} 条）",
                             fromPool ? "已切池内下一条直链" : "已换新直链",
                             selfHealCount,
-                            Math.Max(0, linkPool.Count - linkPoolCursor)));
+                            linkPool.Count));
                         continue;
                     }
 
@@ -937,8 +899,9 @@ namespace GeZi.DownloadEngine
                         currentUrl = fresh;
                         // 签名错误说明这一批直链真的过期了，池子里剩下的同批链也不可信，
                         // 清空池子免得下一轮自愈切到一条同样失效的链上。
-                        linkPool.Clear();
-                        linkPoolCursor = 0;
+                        // 2026-11-22：池换成轮换结构后不再「整体清空」—— 直接换一个新池，
+                        // 旧链的冷却记录一并丢掉（它们确实不可信了）。
+                        linkPool = new GeZi.Core.Support.LinkRotationPool();
                         // 不清空 package：进度在 .geziresume 里，下一次尝试会自动接续。
                         continue;
                     }
