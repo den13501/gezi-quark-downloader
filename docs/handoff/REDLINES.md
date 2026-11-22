@@ -112,8 +112,20 @@ bash（MSYS）下恒定 `MSB3883: 意外的异常` + `拒绝访问`，根因是 
 位置：`MainWindow.Tasks.cs` 的 `OnTaskDeleteLocal` / `FinishDelete` / `ScheduleDeleteWatchdog`。
 配套：`RunOneAsync` 排队等并发槽时也要响应该任务的取消（`sem.WaitAsync` 与 `job.Cancel` 赛跑），
 否则排在第 N 位的任务被删掉后，「正在删除…」要等前面全部跑完才消失。
+
 **31. 换链 / 续传 / 下载请求只许用「任务自己的上下文」，不许用「当前浏览那一家」的凭证。**
-用户切了网盘、或同网盘另一个账号之后，旧任务必须凭 item 上记的 `PanKind`/`PwdId`/`Stoken`/`AccountKey` 判断「还是不是当初那个账号」。
-指纹不一致要**明确拒绝换链并说明原因**，绝不拿新账号的 Cookie 去撞旧分享链接（轻则 404，重则下到别人的同名文件）。
-拿不到指纹（老任务、字段为空）一律**不校验** —— 不能因此把历史任务判死（与第 14 条同一件事）。
-位置：`MainWindow.Download.cs` 的 `RefreshLinkAsync` / `CheckItemAccountMismatch`，`MainWindow.Tasks.cs` 的 `LiveCookieFor`。
+用户切了网盘之后，旧任务必须凭 item 上记的 `PanKind`/`PwdId`/`Stoken` 知道「这条任务是哪家网盘的」，
+否则会拿「正在浏览那一家」的 Cookie 去撞旧分享链接（轻则 404，重则下到别人的同名文件）。
+但**账号指纹只许用来解释，绝不许用来判死**（见第 32 条）。
+位置：`MainWindow.Download.cs` 的 `RefreshLinkAsync`，`MainWindow.Tasks.cs` 的 `LiveCookieFor`。
+
+**32. 账号指纹不是账号身份：阿里/迅雷不参与校验，拿指纹拦续传算 bug。**
+现场事故（2026-11-22 用户诊断包）：同一个迅雷账号，令牌登录写的是 `XunleiDeviceId`、网页登录写的是 `XunleiWebDeviceId` ——
+设备号是**登录方式级**的，同一账号每重登一次指纹就变一次。当时 `CheckAccountMismatch` 判成「另一个账号」→ 续传被永久拒绝
+（日志反复「跳过续传：用另一个迅雷云盘账号下载的」），而界面弹的是「这 1 个任务需要登录对应网盘才能续传」，
+用户重登无数次都无效 —— 越登越续不上。
+规矩：① `ComputeAccountTag` 对阿里/迅雷一律返回空串（=不校验；直链按 fid 取，换账号取链自然失败，不会下到别人的文件）；
+② 指纹不一致只记一行日志当线索，**不许 `continue`、不许 `return null`**；
+③ 失败提示必须说真实原因（缺登录态 / 取链失败 / 账号可能不同），**不许像原来那样一律写成「需要登录」**
+（`SkippedResume.NeedLogin` 决定走哪句）。
+位置：`MainWindow.Pending.cs` 的 `ComputeAccountTag` / `CheckAccountMismatch` / `SkippedResume` / `ResumePendingBatchAsync` 的汇总分支。

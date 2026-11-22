@@ -1415,7 +1415,7 @@ namespace GeZi
             //   更要命的是旧版 SyncPending 会把"不在 _tasks 里的"记录整体清空，
             //   这几条被跳过 = 记录被删 = 未完成任务永久消失（分片还留在盘上变孤儿）。
             //   现在：跳过一律记账，最后统一汇总告知；记录本身保留（见 SyncPending 的合并逻辑）。
-            var skipped = new List<string>();
+            var skipped = new List<SkippedResume>();
             // 🚨🚨 2026-11-02 修「阿里云盘续传 2 个任务永远失败」：
             //   这些记录创建于 2026-11-02 之前的版本，当时解析阿里/迅雷分享
             //   **没有把 share_id 写进待续传记录**（只存在内存里），
@@ -1443,6 +1443,9 @@ namespace GeZi
                 {
                     int myAlloc = allocIdx < alloc.Length ? alloc[allocIdx] : ThreadsFor((PanKind)p.PanKindValue);
                     allocIdx++;
+                    // 这条任务这次取链失败时的**真实**原因（别再把一切都写成"需要登录"）。
+                    string failWhy = null;
+                    bool failLogin = false;
                     try
                     {
                         // 🚨🚨 2026-11-14 先校验账号：换账号续传会拿错凭证取链
@@ -1450,9 +1453,13 @@ namespace GeZi
                         string accMismatch = CheckAccountMismatch(p);
                         if (!string.IsNullOrEmpty(accMismatch))
                         {
-                            Log("[" + (p.Name ?? "?") + "] 跳过续传：" + accMismatch);
-                            skipped.Add(p.Name ?? "?");
-                            continue;
+                            // 2026-11-22：这里原来直接 continue —— 指纹对不上就不续传了。
+                            //   可指纹（阿里/迅雷用的是设备号）不是账号身份：同一个账号换
+                            //   个登录方式设备号就变一次，于是「明明登着」却永远续不上，
+                            //   用户只看到一句"用另一个账号下的"。现在只记不拦：照常取链，
+                            //   真换了账号时取链必然失败，那时再拿这句话归因才准确。
+                            Log("[" + (p.Name ?? "?") + "] 提示：" + accMismatch);
+                            failWhy = accMismatch;
                         }
                         // 🚨 2026-10-26：取链**必须有超时**。
                         //   原来这里传的是 default(CancellationToken)，而 QuarkSession 的 HttpClient
@@ -1533,6 +1540,11 @@ namespace GeZi
                                 p.PwdId, p.Passcode, p.StartFid, p.Fid, p.Token, linkCts.Token)
                                 .ConfigureAwait(false);
                             url = shr == null ? null : shr.Url;
+                            if (string.IsNullOrEmpty(url) && shr != null)
+                            {
+                                failWhy = shr.Error;
+                                failLogin = shr.NeedLogin;
+                            }
                             // 同 RefreshedLink 注释：把真实大小带回来，否则这条永远只有 4 路。
                             if (shr != null && shr.Size > 0)
                             {
@@ -1563,6 +1575,11 @@ namespace GeZi
                                 (PanKind)p.PanKindValue, p.Fid, p.Token, linkCts.Token)
                                 .ConfigureAwait(false);
                             url = own == null ? null : own.Url;
+                            if (string.IsNullOrEmpty(url) && own != null)
+                            {
+                                failWhy = own.Error;
+                                failLogin = own.NeedLogin;
+                            }
                             if (own != null && own.Size > 0)
                             {
                                 if (p.Size <= 0) p.Size = own.Size;
@@ -1581,7 +1598,12 @@ namespace GeZi
                             {
                                 Log("[" + p.Name + "] 这条是夸克分享，需要夸克登录态才能续传，已跳过。");
                                 NoticeNeedLogin("这条是夸克分享，需要夸克登录态才能续传", false);
-                                skipped.Add(p.Name ?? "?");
+                                skipped.Add(new SkippedResume
+                                {
+                                    Name = p.Name ?? "?",
+                                    Reason = "需要夸克登录态",
+                                    NeedLogin = true,
+                                });
                                 continue;
                             }
                             // 分享模式：先用记录里的 pwd_id/stoken/token 重取（GetShareDownloadAsync
@@ -1637,7 +1659,12 @@ namespace GeZi
                                 Log("[" + p.Name + "] 需要 " + PanUrlParser.DisplayNameOf(kind)
                                     + " 登录态才能续传，已跳过。");
                                 NoticeNeedLogin("需要 " + PanUrlParser.DisplayNameOf(kind) + " 登录态才能续传", false);
-                                skipped.Add(p.Name ?? "?");
+                                skipped.Add(new SkippedResume
+                                {
+                                    Name = p.Name ?? "?",
+                                    Reason = "需要 " + PanUrlParser.DisplayNameOf(kind) + " 登录态",
+                                    NeedLogin = true,
+                                });
                                 continue;
                             }
                             var links = await client.GetDownloadAsync(new List<string> { p.Fid });
@@ -1669,7 +1696,12 @@ namespace GeZi
                         if (string.IsNullOrEmpty(url))
                         {
                             Log("[" + p.Name + "] 续传取链失败（可能分享已失效或需要重新解析）。");
-                            skipped.Add(p.Name ?? "?");
+                            skipped.Add(new SkippedResume
+                            {
+                                Name = p.Name ?? "?",
+                                Reason = failWhy ?? "没重新取到直链（分享可能已失效或链接过期）",
+                                NeedLogin = failLogin,
+                            });
                             continue;
                         }
 
@@ -1739,12 +1771,20 @@ namespace GeZi
                     {
                         Log("[" + (p.Name ?? "?") + "] 续传取链超时（45 秒无响应），已跳过这条。"
                             + "可稍后重试，进度记录都在，不会重下。");
-                        skipped.Add(p.Name ?? "?");
+                        skipped.Add(new SkippedResume
+                        {
+                            Name = p.Name ?? "?",
+                            Reason = "取链超时（45 秒无响应）",
+                        });
                     }
                     catch (Exception ex)
                     {
                         Log("[" + (p.Name ?? "?") + "] 续传失败: " + ex.Message);
-                        skipped.Add(p.Name ?? "?");
+                        skipped.Add(new SkippedResume
+                        {
+                            Name = p.Name ?? "?",
+                            Reason = ex.Message,
+                        });
                     }
                 }
 
@@ -1752,7 +1792,7 @@ namespace GeZi
                 if (skipped.Count > 0)
                 {
                     Log(string.Format("有 {0} 个任务这次没能开始续传：{1}",
-                        skipped.Count, string.Join("、", skipped.ToArray())));
+                        skipped.Count, string.Join("、", skipped.Select(s => s.Name).ToArray())));
                 }
                 // 🚨 2026-11-02：阿里/迅雷「缺分享信息」这一类**不是网络问题**，
                 //   是记录本身缺数据（旧版本建的），用户能自己解决 ——
@@ -1777,8 +1817,31 @@ namespace GeZi
                     if (skipped.Count > 0)
                     {
                         int n = skipped.Count;
-                        NoticeNeedLogin(string.Format(
-                            "这 {0} 个任务需要登录对应网盘才能续传，记录和进度都在，登录后可再试一次", n));
+                        // 2026-11-22：这句原来**无条件**说"需要登录对应网盘"，
+                        //   于是取链超时、分享失效、账号判错全被说成"没登录" ——
+                        //   用户明明登着，被告知去登录，重登一遍当然还是失败。
+                        //   现在只有条目里明确是缺登录态时才这么提示。
+                        bool anyLogin = skipped.Any(s => s.NeedLogin);
+                        string why = string.Join("；", skipped
+                            .Select(s => s.Reason)
+                            .Where(x => !string.IsNullOrEmpty(x))
+                            .Distinct()
+                            .Take(3)
+                            .ToArray());
+                        if (anyLogin)
+                        {
+                            NoticeNeedLogin(string.Format(
+                                "这 {0} 个任务需要登录对应网盘才能续传，记录和进度都在，登录后可再试一次", n));
+                        }
+                        else
+                        {
+                            Log("重新取直链失败的原因：" + why);
+                            RunOnUi(() => NotifyToast.Show("这次没能续传",
+                                string.Format("这 {0} 个任务这次没重新取到直链：{1}。"
+                                    + "进度和记录都在，稍后再点「继续下载」就行；一直不行就回「下载」页"
+                                    + "重新解析这个分享，已下载的部分不会重下", n, why),
+                                null));
+                        }
                     }
                     return;
                 }
@@ -2107,6 +2170,27 @@ namespace GeZi
         {
             public string Url;
             public long Size;
+            /// <summary>失败时的**真实**原因（人话，直接能显示给用户）；成功时为空。</summary>
+            public string Error;
+            /// <summary>失败是不是因为「这家网盘没登录」。汇总提示要靠它区分，别把取链失败说成没登录。</summary>
+            public bool NeedLogin;
+        }
+
+
+        /// <summary>
+        /// 这次没能开始续传的一条，连同「为什么」与「是不是真的缺登录态」。
+        /// <para>
+        /// 2026-11-22：原来 `skipped` 只是个名字列表，汇总时一律弹
+        /// 「这 N 个任务需要登录对应网盘才能续传」—— 取链超时、分享失效、
+        /// 账号不一致全被说成没登录。用户明明登着，却被告知去登录，
+        /// 重登一遍当然还是失败。现在按真实原因分开说。
+        /// </para>
+        /// </summary>
+        private sealed class SkippedResume
+        {
+            public string Name;
+            public string Reason;
+            public bool NeedLogin;
         }
 
 
@@ -2130,7 +2214,11 @@ namespace GeZi
                 {
                     LogDetail(PanUrlParser.DisplayNameOf(kind)
                         + " 未配置凭证，无法为续传任务重新取链。请到设置里补上。");
-                    return null;
+                    return new RefreshedLink
+                    {
+                        NeedLogin = true,
+                        Error = PanUrlParser.DisplayNameOf(kind) + " 没有登录态",
+                    };
                 }
 
                 var shareRef = new PanShareRef
@@ -2152,14 +2240,22 @@ namespace GeZi
                 var hit = links == null
                     ? null
                     : links.FirstOrDefault(l => !string.IsNullOrEmpty(l.DownloadUrl));
-                if (hit == null) return null;
+                if (hit == null)
+                {
+                    return new RefreshedLink
+                    {
+                        Error = string.IsNullOrEmpty(provider.LastError)
+                            ? "服务端没返回直链"
+                            : provider.LastError,
+                    };
+                }
                 // 🚨 把 Size 一起带回去 —— 见 RefreshedLink 的注释。
                 return new RefreshedLink { Url = hit.DownloadUrl, Size = hit.Size };
             }
             catch (Exception ex)
             {
                 LogDetail("续传取链失败（" + PanUrlParser.DisplayNameOf(kind) + "）: " + ex.Message);
-                return null;
+                return new RefreshedLink { Error = ex.Message };
             }
             finally
             {
@@ -2224,29 +2320,16 @@ namespace GeZi
             {
                 var kind = (PanKind)panKind;
 
-                // 🚨🚨 2026-11-14 修「同账号续传被误判成换账号」：
-                //   阿里/迅雷的 access_token / refresh_token 每次续期都会轮换（迅雷
-                //   refresh_token 单次有效、access_token 约 2 小时过期；阿里 access_token
-                //   同样短期）。绝不能拿 token 串当账号指纹 —— 否则同账号每续期一次就换
-                //   一张 token，这里算出的指纹就变一次，CheckAccountMismatch 会把
-                //   「续期后的自己」误判成「换了账号」而拒绝续传，还弹误导文案。
-                //   这两家的稳定标识是**设备号**（账号级固定不变）：
-                //     迅雷 → XunleiWebDeviceId 优先（网页登录时写入，最稳定），
-                //            XunleiDeviceId 兜底（账号登录套）；
-                //     阿里 → AliyunDeviceId（设备签名用，固定）。
-                //   "dev:" 前缀与 StableCookieFingerprint 的 ExtractDeviceId 返回格式一致。
-                if (kind == PanKind.Xunlei)
-                {
-                    string dev = !string.IsNullOrEmpty(_settings.XunleiWebDeviceId)
-                        ? _settings.XunleiWebDeviceId
-                        : (_settings.XunleiDeviceId ?? "");
-                    return string.IsNullOrEmpty(dev) ? "" : "dev:" + dev;
-                }
-                if (kind == PanKind.Aliyun)
-                {
-                    string dev = _settings.AliyunDeviceId ?? "";
-                    return string.IsNullOrEmpty(dev) ? "" : "dev:" + dev;
-                }
+                // 🚨🚨 2026-11-22：阿里/迅雷**不参与**账号指纹校验，一律返回空串（=不校验）。
+                //   11-14 那次以为「设备号是账号级固定不变」，现场证明不成立：
+                //   同一个迅雷账号，令牌登录写的是 XunleiDeviceId、改成网页登录写的是
+                //   XunleiWebDeviceId —— 设备号是**登录方式级**的，用户每重登一次就换一个，
+                //   于是同一个账号被判成「另一个账号」，续传永远打不开
+                //   （现场日志：10:50 与 11:06 同一条任务反复「用另一个迅雷云盘账号下载的」）。
+                //   这两家也不需要这道校验：直链按 fid 取，换了账号 fid 在新账号里不存在，
+                //   取链自然失败，不会取到别人的同名文件 —— 拿它当门槛只会误伤。
+                if (kind == PanKind.Xunlei || kind == PanKind.Aliyun)
+                    return "";
 
                 // 夸克/UC：__pus 是长期登录态（不轮换），StableCookieFingerprint 能提取稳定指纹。
                 //
@@ -2323,7 +2406,11 @@ namespace GeZi
                 {
                     LogDetail(PanUrlParser.DisplayNameOf(kind)
                         + " 未配置凭证，无法为续传任务重新取链。请到设置里补上。");
-                    return null;
+                    return new RefreshedLink
+                    {
+                        NeedLogin = true,
+                        Error = PanUrlParser.DisplayNameOf(kind) + " 没有登录态",
+                    };
                 }
 
                 var one = new List<PanFileEntry>
@@ -2335,13 +2422,21 @@ namespace GeZi
                 var hit = links == null
                     ? null
                     : links.FirstOrDefault(l => !string.IsNullOrEmpty(l.DownloadUrl));
-                if (hit == null) return null;
+                if (hit == null)
+                {
+                    return new RefreshedLink
+                    {
+                        Error = string.IsNullOrEmpty(provider.LastError)
+                            ? "服务端没返回直链"
+                            : provider.LastError,
+                    };
+                }
                 return new RefreshedLink { Url = hit.DownloadUrl, Size = hit.Size };
             }
             catch (Exception ex)
             {
                 LogDetail("续传取链失败（" + PanUrlParser.DisplayNameOf(kind) + "）: " + ex.Message);
-                return null;
+                return new RefreshedLink { Error = ex.Message };
             }
             finally
             {
