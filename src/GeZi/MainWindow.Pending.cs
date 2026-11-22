@@ -248,6 +248,10 @@ namespace GeZi
                             //   设计好了（见 PendingTask.ResumeHint 的注释），却一直没人写。
                             //   t.Error 是 ErrorText.DescribeDownloadError 翻好的人话，直接用。
                             ResumeHint = t.State == JobState.Failed ? (t.Error ?? "") : "",
+                            // 直链 + 请求头（加密）：断网/取链失败时的兜底，见 LinkSnapshot 的注释。
+                            LinkSnapshot = GeZi.Core.Support.LinkSnapshot.Pack(
+                                t.Job.Url, t.Job.Cookie, t.Job.Referer,
+                                t.Job.UserAgent, t.Job.Origin),
                             // ---- 续传所需（重启后重取链）----
                             PwdId = pi?.PwdId,
                             Stoken = pi?.Stoken,
@@ -1705,6 +1709,31 @@ namespace GeZi
                             }
                         }
 
+                        // 🚨 2026-11-22：取链失败不等于下不了。
+                        //   上次下载时的直链与请求头是加密存着的（见 LinkSnapshot），
+                        //   断网、网盘维护、分享失效、账号被切这些情况下，
+                        //   用存量链把剩下的下完，比直接放弃多一次机会（红线 14）。
+                        //   链真过期了引擎会如实报 403/401，用户照样能看到原因。
+                        string cachedUrl = null, cachedCookie = null, cachedRef = null,
+                            cachedUa = null, cachedOrigin = null;
+                        if (string.IsNullOrEmpty(url))
+                        {
+                            string cu, cc, cr, cua, co;
+                            if (GeZi.Core.Support.LinkSnapshot.TryUnpack(p.LinkSnapshot,
+                                    out cu, out cc, out cr, out cua, out co)
+                                && !string.IsNullOrEmpty(cu))
+                            {
+                                cachedUrl = cu;
+                                cachedCookie = cc;
+                                cachedRef = cr;
+                                cachedUa = cua;
+                                cachedOrigin = co;
+                                url = cu;
+                                Log("[" + (p.Name ?? "?") + "] 取链失败，改用上次保存的直链继续"
+                                    + "（可能已过期，不行会如实报错）。");
+                            }
+                        }
+
                         if (string.IsNullOrEmpty(url))
                         {
                             Log("[" + p.Name + "] 续传取链失败（可能分享已失效或需要重新解析）。");
@@ -1731,14 +1760,14 @@ namespace GeZi
                             //    阿里 OSS 400（签名绑 Referer）、迅雷 403、UC 403（Referer/UA 都要 UC 的）
                             //    + UC 还必须走 OpenSSL 桥（否则 TLS 指纹被拒）。
                             //    症状和「新建任务下不了」一模一样，用户重启后续传才发现。
-                            Cookie = PendingDownloadCookie(kind, client),
+                            Cookie = cachedCookie ?? PendingDownloadCookie(kind, client),
                             // 🚨 2026-11-22：续传任务同样要能跟着会话续期换 Cookie，
                             //   否则长任务续传上去之后一样会卡在 401。
                             //   账号指纹对不上时回调返回 null，引擎退回上面那份快照。
                             CookieProvider = () => LiveCookieFor(kind, p.AccountTag),
-                            Referer = DownloadRefererFor(kind),
-                            UserAgent = DownloadUserAgentFor(kind),
-                            Origin = DownloadOriginFor(kind),
+                            Referer = cachedRef ?? DownloadRefererFor(kind),
+                            UserAgent = cachedUa ?? DownloadUserAgentFor(kind),
+                            Origin = cachedOrigin ?? DownloadOriginFor(kind),
                             UseOpenSsl = DownloadUseOpenSslFor(kind),
                             UseH2 = GeZi.DownloadEngine.Models.H2Switch.Enabled,
                             MaxParallelCount = ThreadsFor((PanKind)p.PanKindValue),

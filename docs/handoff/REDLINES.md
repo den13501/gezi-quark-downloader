@@ -159,3 +159,9 @@ ETag 探测不到、文件总长当时还没测出来，都是**常态**（CDN �
 **比较前必须先判可比性**（`AccountIdentity.Comparable`）：只允许 `aid:`/`pus:`/`uid:`/`ctk:` 之间比较。
 `dev:` 与 `raw:` 一律不可比 —— 前者随登录方式变，后者含轮换 token。
 没有这道判据，新旧指纹格式一换，所有历史任务都会被标成「可能换过账号」（2026-11-22 差点这么干）。
+
+**37. 凭证可以落盘，但必须加密；直链快照是兜底，不是替代取链。**
+续传一律先取新链；取不到时才用 `PendingTask.LinkSnapshot`（`LinkSnapshot.Pack`，DPAPI 密文）里的存量直链与请求头接着下 ——
+断网、维护、分享失效、账号被切这些情况原来一律 skip，等于把「已下 90%」判死（红线 14）。
+**绝不允许**明文落盘 Cookie / 令牌：`SecretProtector.Protect` 失败就放弃快照，不许回退明文。
+位置：`src/GeZi.Core/Support/LinkSnapshot.cs`、`MainWindow.Pending.cs` 的 `SyncPending` / `ResumePendingBatchAsync`。

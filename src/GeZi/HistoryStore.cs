@@ -809,6 +809,21 @@ namespace GeZi
         /// </summary>
         [DataMember(Order = 26)] public string AccountTag { get; set; }
 
+        /// <summary>
+        /// 上次下载用的直链 + 请求头的**加密快照**（见 <c>LinkSnapshot</c>）。
+        /// <para>
+        /// 续传时一律重新取链，可取链要网盘接口可用 —— 断网、维护、分享失效、账号被切，
+        /// 任何一条都会让已下 90% 的任务彻底动不了，而直链和头当时就在手上。
+        /// 存下来之后这些情况能先用存量链把剩下的下完；链过期会如实 403，不判死。
+        /// </para>
+        /// <para>
+        /// 存的是凭证（Cookie），所以**必须**是 <see cref="GeZi.Core.Support.SecretProtector"/>
+        /// 的密文；解不开（换机器/换用户）就当没有，不影响正常取链。
+        /// 旧记录缺这个字段 → 空串，行为与以前一致。
+        /// </para>
+        /// </summary>
+        [DataMember(Order = 27)] public string LinkSnapshot { get; set; }
+
         /// <summary>按本地日期返回分组标签。判据只在 Core 的 PendingDateGroup 里有一份。</summary>
         public string DateGroupLabel()
         {

@@ -119,6 +119,7 @@ namespace GeZi.SelfTest
         Run("resume_source_key", TestResumeSourceKey);
         Run("resume_source_key_rule", TestSourceKeyRule);
         Run("account_identity", TestAccountIdentity);
+        Run("link_snapshot", TestLinkSnapshot);
         Run("chunk_external_reconnect", TestChunkExternalReconnect);
         Run("adaptive_slow_threshold", TestAdaptiveSlowThreshold);
     Run("overall_slow_gate", TestOverallSlowGate);
@@ -3817,6 +3818,43 @@ namespace GeZi.SelfTest
             cfg2.OverallSlowActive = true;    // 重复设同一个值，不应再通知
             Check("overall.active_notify_once", changed == 1,
                 "OverallSlowActive 只在真正变化时通知，实际通知 " + changed + " 次");
+        }
+
+
+        private static void TestLinkSnapshot()
+        {
+            // 2026-11-22：直链 + 请求头的加密快照（续传取链失败时的兜底）。
+            string snap = GeZi.Core.Support.LinkSnapshot.Pack(
+                "https://cdn.example.com/a.pkg?sig=1",
+                "__pus=abc; __puus=def", "https://pan.xunlei.com/", "GeZi/1.0", "https://pan.xunlei.com");
+
+            Check("link_snapshot.packed", !string.IsNullOrEmpty(snap), "打包结果为空");
+            // 必须真的是密文：明文里绝不能看到 Cookie 或 URL 片段
+            Check("link_snapshot.encrypted",
+                snap.IndexOf("__pus", StringComparison.Ordinal) < 0
+                && snap.IndexOf("cdn.example.com", StringComparison.Ordinal) < 0,
+                "快照里出现了明文");
+
+            string u, c, r2, ua, o;
+            Check("link_snapshot.roundtrip",
+                GeZi.Core.Support.LinkSnapshot.TryUnpack(snap, out u, out c, out r2, out ua, out o)
+                && u == "https://cdn.example.com/a.pkg?sig=1"
+                && c == "__pus=abc; __puus=def"
+                && r2 == "https://pan.xunlei.com/"
+                && ua == "GeZi/1.0"
+                && o == "https://pan.xunlei.com",
+                "往返不一致: " + u + " | " + c + " | " + r2 + " | " + ua + " | " + o);
+
+            // 空/坏数据一律当"没有快照"，绝不抛
+            Check("link_snapshot.empty",
+                !GeZi.Core.Support.LinkSnapshot.TryUnpack("", out u, out c, out r2, out ua, out o),
+                "空串应返回 false");
+            Check("link_snapshot.garbage",
+                !GeZi.Core.Support.LinkSnapshot.TryUnpack("not-a-snapshot", out u, out c, out r2, out ua, out o),
+                "乱码应返回 false");
+            Check("link_snapshot.no_url",
+                GeZi.Core.Support.LinkSnapshot.Pack("", "c", "r", "u", "o") == "",
+                "没有直链就不该有快照");
         }
 
 

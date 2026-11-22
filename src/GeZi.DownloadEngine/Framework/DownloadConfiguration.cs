@@ -162,7 +162,12 @@ public class DownloadConfiguration : ICloneable, INotifyPropertyChanged
     private IContentValidator _validator;
     /// <summary>2026-11-04：源文件指纹，见 <see cref="SourceKey"/>。</summary>
     private string _sourceKey;
-    private int _resumeSaveIntervalMs = 3000;
+    /// <summary>
+    /// 续传快照落盘间隔。2026-11-22 从 3000 降到 1000：
+    /// 512 路并发跑满时 3 秒就是几 MB 的空白，强杀或断电那几 MB 要重下；
+    /// 而快照本身只有几十 KB，多写两次的代价远小于用户白等。
+    /// </summary>
+    private int _resumeSaveIntervalMs = 1000;
     private string _expectedSha256;
     private string _expectedSha1;
     private string _expectedMd5;
