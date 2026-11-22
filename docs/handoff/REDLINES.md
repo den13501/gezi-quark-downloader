@@ -288,3 +288,11 @@ UC 单 IP 总带宽 7~8 MB/s、阿里单 IP 2.5 MB/s 硬限，换链换不掉 IP
 所以全断前先 `Chunk.ResetSpeedReconnects()`。
 另外抢占切出来的后半段登记在 `_splitChunks`，不在 `Package.Chunks` 里，遍历时必须一起算上。
 位置：`DownloadService.RequestReconnectUnfinished`。
+
+**53. 下载前必须检查目标盘空间，不足要弹窗；算不出来就放行。**
+原来整条链路没有任何一处看磁盘 —— 引擎有个 `ThrowIfNotEnoughSpace` 但从没被调用，
+于是磁盘满了只能等下到一半写盘失败。现在入口在 `RunJobsCoreAsync` 开头调
+`EnsureDiskSpaceForJobs(jobs)`：总大小（`job.Pending.Size`）对比 `DriveInfo.AvailableFreeSpace`，
+不够就 `AppDialog.Show` 让用户选「仍然开始 / 取消」，取消要把刚加的任务行一并移除。
+**兜底原则**：大小未知、盘查不到（UNC / 未就绪）、任何异常 —— 一律放行，检查本身绝不能挡住下载。
+位置：`src/GeZi/MainWindow.Tasks.cs` 的 `EnsureDiskSpaceForJobs` / `FreeSpaceOn`。

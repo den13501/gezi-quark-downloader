@@ -215,6 +215,108 @@ namespace GeZi
         }
 
 
+        /// <summary>
+        /// 取某个目录所在盘的可用空间（字节）。查不到（UNC / 盘未就绪 / 路径异常）一律返回 0，
+        /// 调用方把 0 当「不知道」处理而不是「没空间」—— 绝不能因为查不到就把下载挡下来。
+        /// </summary>
+        private static long FreeSpaceOn(string dir)
+        {
+            try
+            {
+                string root = System.IO.Path.GetPathRoot(dir);
+                if (string.IsNullOrEmpty(root)) return 0;
+                var drive = new System.IO.DriveInfo(root);
+                return drive.IsReady ? drive.AvailableFreeSpace : 0;
+            }
+            catch
+            {
+                return 0;
+            }
+        }
+
+
+        /// <summary>
+        /// 下载前检查目标磁盘剩余空间（2026-11-22）。
+        /// <para>
+        /// 不足时弹窗让用户决定：仍然开始 / 取消本次。取消会把刚加进任务列表的行一并移除，
+        /// 不留「排队中但永远不动」的僵尸行。
+        /// </para>
+        /// <para>
+        /// 三条兜底原则：算不出总大小（Size=0）、查不到磁盘（UNC 路径 / 盘未就绪）、
+        /// 任何异常 —— 一律放行。宁可漏拦，也不能因为检查本身把下载挡住。
+        /// </para>
+        /// </summary>
+        private bool EnsureDiskSpaceForJobs(List<DownloadJob> jobs)
+        {
+            try
+            {
+                if (jobs == null || jobs.Count == 0) return true;
+
+                // 大小来自 PendingInfo（DownloadJob 自己没有 Size 字段）：
+                // 入队时把分享/网盘那边拿到的 Size 记进 Pending，这里直接读。
+                long needed = 0;
+                foreach (DownloadJob j in jobs)
+                {
+                    if (j == null || j.Pending == null) continue;
+                    if (j.Pending.Size > 0) needed += j.Pending.Size;
+                }
+                if (needed <= 0) return true;   // 大小未知 → 不拦
+
+                string dir = null;
+                foreach (DownloadJob j in jobs)
+                {
+                    if (j == null || string.IsNullOrEmpty(j.Dest)) continue;
+                    dir = System.IO.Path.GetDirectoryName(j.Dest);
+                    if (!string.IsNullOrEmpty(dir)) break;
+                }
+                if (string.IsNullOrEmpty(dir)) return true;
+
+                long free = FreeSpaceOn(dir);
+                if (free <= 0) return true;     // 查不到（UNC / 未就绪）→ 不拦
+                if (free >= needed) return true;
+
+                string drive = System.IO.Path.GetPathRoot(dir) ?? dir;
+                string text =
+                    "目标磁盘空间不足，按现在的空间很可能下到一半就失败。" + Environment.NewLine
+                    + Environment.NewLine
+                    + "这批文件需要：" + Util.FormatSize(needed) + Environment.NewLine
+                    + "磁盘 " + drive + " 剩余：" + Util.FormatSize(free) + Environment.NewLine
+                    + "还差：" + Util.FormatSize(needed - free) + Environment.NewLine
+                    + Environment.NewLine
+                    + "建议先清理磁盘，或把下载目录换到空间更大的盘。" + Environment.NewLine
+                    + "仍然开始下载吗？";
+
+                System.Windows.MessageBoxResult r = AppDialog.Show(
+                    this, text, "磁盘空间不足",
+                    System.Windows.MessageBoxButton.YesNo,
+                    System.Windows.MessageBoxImage.Warning,
+                    System.Windows.MessageBoxResult.No);
+
+                if (r == System.Windows.MessageBoxResult.Yes)
+                {
+                    Log("磁盘空间不足（需要 " + Util.FormatSize(needed)
+                        + "，剩余 " + Util.FormatSize(free) + "），用户选择仍然下载。");
+                    return true;
+                }
+
+                // 取消：把刚加进列表的行清掉，别留下「排队中」的僵尸。
+                foreach (DownloadJob j in jobs)
+                {
+                    if (j == null) continue;
+                    TaskItem item = _tasks.FirstOrDefault(t => t != null && t.Job == j);
+                    if (item != null) RemoveTaskRow(item);
+                }
+                Log("已取消下载：目标磁盘空间不足（需要 " + Util.FormatSize(needed)
+                    + "，剩余 " + Util.FormatSize(free) + "）。");
+                return false;
+            }
+            catch
+            {
+                return true;   // 检查本身出问题绝不能挡住下载
+            }
+        }
+
+
         private async void RunJobs(List<DownloadJob> jobs)
         {
             await RunJobsCoreAsync(jobs, null).ConfigureAwait(true);
@@ -228,6 +330,14 @@ namespace GeZi
         /// </summary>
         private async Task RunJobsCoreAsync(List<DownloadJob> jobs, ChainRun chain)
         {
+            // 🚨 2026-11-22 用户诉求：「下载文件的时候磁盘内存不够你怎么没给弹窗提示」。
+            //   原来整个程序**没有任何一处**在下载前看目标盘剩多少 —— 引擎里那个
+            //   FileHelper.ThrowIfNotEnoughSpace 从头到尾没被调用过，于是磁盘满了
+            //   只能等下到一半写盘抛 IOException，任务失败，用户事后才知道。
+            //   现在在开跑前算一次：这批文件总大小 vs 目标盘剩余，不够就弹窗让用户决定。
+            if (!EnsureDiskSpaceForJobs(jobs))
+                return;
+
             var progress = new Progress<JobUpdate>(OnJobUpdate);
             // 把 scheduler 抓到局部变量再 await。
             // 直接写 await _scheduler.RunAllAsync(...) 的话，await 期间若 _scheduler
