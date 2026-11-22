@@ -1632,6 +1632,37 @@ namespace GeZi
         }
 
 
+        /// <summary>
+        /// 停滞指示灯：给「正在下载但有一阵没进展」的行补一次速度刷新。
+        /// </summary>
+        /// <remarks>
+        /// 引擎没有字节就不再抛进度帧，绑定收不到通知就不会重读 <see cref="TaskItem.SpeedText"/>，
+        /// 屏幕上那个速度会一直冻在最后一帧。这里每秒戳一次，让它有机会求值。
+        /// 阈值取 3 秒而不是 5 秒：这里只决定「要不要去问一次」，真正判定停滞的仍是
+        /// <see cref="TaskItem.SpeedText"/>（5 秒）。早一点问，界面就能在整 5 秒那一刻
+        /// 准时变成 0 B/s，而不是多等一个节拍。
+        /// </remarks>
+        private void RefreshStallIndicators()
+        {
+            try
+            {
+                if (_tasks.Count == 0)
+                    return;
+
+                var now = DateTime.UtcNow;
+                foreach (var t in _tasks)
+                {
+                    if (t.State != JobState.Downloading)
+                        continue;
+                    // 合并/写盘/校验阶段本来就没有网络字节，不要在那儿闪 0 B/s。
+                    if (string.IsNullOrEmpty(t.Phase) && (now - t.LastProgressUtc).TotalSeconds >= 3)
+                        t.RefreshSpeedText();
+                }
+            }
+            catch { /* 指示灯坏了也不能影响下载本身 */ }
+        }
+
+
         /// <summary>取路径占用的字节数（目录递归求和）；拿不到就返回 0（只用于日志）。</summary>
         private static long PathSizeSafe(string path)
         {

@@ -101,6 +101,21 @@ public class DownloadService : AbstractDownloadService
     private CancellationTokenSource _resumeSaveCts;
     private Task _resumeSaveTask;
 
+    // ---- 停滞看门狗（2026-11-22）----
+    // 实测形态（issue #33）：直链失效后最后几个分片的请求被 CDN 反复拒绝，
+    // 全程没有 4xx 可判，重试又没有终点 —— 任务停在 99.x%，不报成功也不报失败。
+    // 用户看到的是速度冻在最后一帧、八分钟不动，只能杀进程。
+    //
+    // 判据用**产物级**（已收字节数），不是请求级：worker 卡在 ReadAsync 里
+    // 根本没有请求级事件，只有「字节总数有没有涨」这件事还能观察到。
+    //
+    // 为什么挂在续传快照心跳上：那是唯一与下载数据流无关、每秒都会醒的循环，
+    // 读循环死了它照样跑。
+    private const int StallAbortSeconds = 360;
+    private long _stallLastBytes = -1;
+    private DateTime _stallLastAdvanceUtc = DateTime.UtcNow;
+    private bool _stallAbortRequested;
+
     // ---- 慢连接抢占切出来的分片 ----
     // 抢占会「先改原分片 End，再把后半段作为新 Chunk 入队」，但 Package.Chunks 是规划阶段
     // 定下的原始数组，新片不会进数组。若保存续传时只看 Package.Chunks，原片 End 已被改小、
@@ -294,6 +309,11 @@ public class DownloadService : AbstractDownloadService
             // 否则上一轮残留的尾巴字节会让进度条一开始就超过 0%。
             Package.ExtraReceivedBytes = 0;
             Package.Phase = null;
+            // 看门狗计数每轮必须复位：同一个实例会被反复复用，上一轮的「已停滞」
+            // 留着的话，下一次用户手动取消会被误报成停滞中止。
+            _stallLastBytes = -1;
+            _stallLastAdvanceUtc = DateTime.UtcNow;
+            _stallAbortRequested = false;
             // 准备阶段全程给可见状态：这几步都是网络往返，没有进度事件，
             // 界面会停在上一帧 —— 用户以为卡死了。400ms 后显示，快的话不闪。
             SchedulePhase("正在获取文件信息…");
@@ -544,6 +564,24 @@ public class DownloadService : AbstractDownloadService
                 // 只停保存器而不落盘 = 取消后完全没有续传信息（实测 24MB / 0.3 秒的下载就命中）。
                 await SaveResumeSnapshotAsync(CancellationToken.None).ConfigureAwait(false);
             }
+            // 🚨 2026-11-22：这次「取消」不是用户点的，是停滞看门狗发起的。
+            //   报「已取消」界面会显示成「已暂停」，用户看不出发生了什么；改成报失败
+            //   并带上专门的异常类型，上层 FusionDownloader 认得它 —— 先换一张链试一次，
+            //   再不行就把这条明确的原因交给用户（进度已保留，点重试接着下）。
+            //   续传快照上面已经写过了，这里不需要重复保存。
+            if (_stallAbortRequested)
+            {
+                var stalled = new LinkStalledException(
+                    "连续 " + (StallAbortSeconds / 60) + " 分钟没有任何字节落盘：最后几个分片的请求被服务端反复拒绝，"
+                    + "直链多半已经失效。进度已保留，重新取链或点「重试下载」可以接着下。");
+                _logger?.LogError(stalled, "本次下载因长期无进展被中止，交由上层重新取链。");
+                // 走引擎自己的终态通道（而不是直接抛）：这条路径会刷盘、释放 Storage、
+                // 把 Error 送进 DownloadFileCompleted，上层才拿得到原因。
+                // 直接抛会跳过 Storage 释放，正是 671509b 修的那个终结器刷盘崩溃。
+                await SendDownloadCompletionSignal(DownloadStatus.Failed, stalled).ConfigureAwait(false);
+                return null;
+            }
+
             await SendDownloadCompletionSignal(DownloadStatus.Stopped, exp).ConfigureAwait(false);
         }
         catch (Exception exp)
@@ -1549,8 +1587,81 @@ public class DownloadService : AbstractDownloadService
                     }
 
                     await SaveResumeSnapshotAsync(token).ConfigureAwait(false);
+
+                    // 借这趟心跳看一眼「是不是一个字节都不进了」。
+                    // 放在快照之后：此时 Package 一定已建好存储，读字节数才有意义。
+                    CheckStall();
                 }
             });
+    }
+
+    /// <summary>
+    /// 停滞看门狗（2026-11-22）：已收字节数连续 <see cref="StallAbortSeconds"/> 秒不增长，
+    /// 就判定本次下载推不动了，主动取消并留下明确原因。
+    /// </summary>
+    /// <remarks>
+    /// 三个豁免，缺一个就会误杀：
+    /// <list type="bullet">
+    /// <item><description>暂停：暂停本来就不产字节，照判会变成「暂停十分钟被自动取消」。</description></item>
+    /// <item><description>阶段非空（合并/写盘/校验）：那几步没有网络字节，而 27G 在机械盘上
+    /// 写盘加校验接近十分钟，判进来等于把**已经下完**的文件掐掉。</description></item>
+    /// <item><description>总长未知：还没有可比较的基准。</description></item>
+    /// </list>
+    /// 用 <see cref="DownloadPackage.ReceivedBytesSize"/> 而不是文件长度：
+    /// 共写模式会预分配满尺寸文件，长度从第一秒就等于总长，拿它判永远是「满」。
+    /// </remarks>
+    private void CheckStall()
+    {
+        try
+        {
+            if (IsPaused)
+            {
+                _stallLastBytes = -1;
+                return;
+            }
+
+            DownloadPackage package = Package;
+            if (package == null || package.Chunks == null || package.Chunks.Length == 0)
+            {
+                return;
+            }
+            if (!string.IsNullOrEmpty(package.Phase))
+            {
+                // 合并/写盘/校验：任务在正常干活，只是没有网络字节。
+                _stallLastBytes = -1;
+                return;
+            }
+            if (package.TotalFileSize <= 0)
+            {
+                return;
+            }
+
+            long done = package.ReceivedBytesSize;
+            if (_stallLastBytes < 0 || done > _stallLastBytes)
+            {
+                _stallLastBytes = done;
+                _stallLastAdvanceUtc = DateTime.UtcNow;
+                return;
+            }
+
+            if ((DateTime.UtcNow - _stallLastAdvanceUtc).TotalSeconds < StallAbortSeconds)
+            {
+                return;
+            }
+
+            _stallAbortRequested = true;
+            _logger?.LogError("停滞中止：" + StallAbortSeconds + " 秒没有任何字节落盘（已完成 "
+                + done + "/" + package.TotalFileSize + " 字节）。剩下的分片多半已经取不回来 —— "
+                + "直链过期，或 CDN 持续拒绝这几个区间。进度全部保留，接下来会重新取一张链再试。");
+
+            // 用取消把在途连接收干净：worker 看到取消就放手，
+            // 不会留下一堆占着连接却不再产数据的 socket。
+            try { _globalCancellationTokenSource.Cancel(); } catch { }
+        }
+        catch
+        {
+            // 看门狗自己出事绝不能影响下载主流程
+        }
     }
 
     /// <summary>

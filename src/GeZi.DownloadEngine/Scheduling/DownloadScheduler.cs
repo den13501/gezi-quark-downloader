@@ -730,8 +730,23 @@ namespace GeZi.DownloadEngine
 
         private sealed class JobProgressAdapter : IProgress<DownloadProgress>
         {
+            /// <summary>进度帧的合并窗口（毫秒）。10 帧/秒对界面已经完全够用。</summary>
+            /// <remarks>
+            /// 🚨 2026-11-22：引擎每读一个 64KB 就抛一次进度，25 MB/s 下是每秒 400 帧、
+            /// 多任务叠加轻松破千。原来这里原样转给 <see cref="IProgress{T}"/>，
+            /// 而这个 <c>Progress&lt;JobUpdate&gt;</c> 会逐帧 Dispatcher 投递到 UI 线程，
+            /// 每一帧还要走 <c>FindTaskRow</c> + 十几次属性变更 —— 用户实测
+            /// 「下载时整个窗口点不动、CPU 80%」（issue #31/#32）就是这个原因。
+            /// 同文件里 diagnostics 那条路反而有 2 秒节流，UI 这条当初漏了。
+            /// </remarks>
+            private const int ReportIntervalMs = 100;
+
             private readonly DownloadJob _job;
             private readonly IProgress<JobUpdate> _outer;
+
+            private long _lastReportTicks;
+            private string _lastPhase;
+            private long _lastTotal;
 
             public JobProgressAdapter(DownloadJob job, IProgress<JobUpdate> outer)
             {
@@ -741,6 +756,32 @@ namespace GeZi.DownloadEngine
 
             public void Report(DownloadProgress value)
             {
+                if (value == null)
+                {
+                    return;
+                }
+
+                // 这两类帧无论多密都必须原样透传，合并掉会直接毁掉既有修复：
+                //   ① 阶段变了 —— 「正在合并分片」是保活唯一的兜底信号
+                //      （MainWindow.Browse.cs 的 RefreshSleepGuard 读 item.Phase），吞掉就会在
+                //      合并期间提前释放保活，电脑睡过去。
+                //   ② 总长从 0 变正 —— MainWindow.OnJobUpdate 靠这一刻把 Size 落盘，
+                //      吞掉就是 11-02 修过的「重启后大小未知」。
+                // 已下字节的变化不需要单独透传：合并窗口本身就有 10 帧/秒，
+                // Done 一定会在窗口到点时被带出去，LastProgressUtc 不会被饿着。
+                bool mustPass = !string.Equals(value.Phase ?? "", _lastPhase ?? "", StringComparison.Ordinal)
+                    || (_lastTotal <= 0 && value.Total > 0);
+
+                long now = Environment.TickCount;
+                if (!mustPass && now - _lastReportTicks < ReportIntervalMs)
+                {
+                    return;
+                }
+
+                _lastPhase = value.Phase;
+                _lastTotal = value.Total;
+                _lastReportTicks = now;
+
                 _outer?.Report(new JobUpdate { Job = _job, State = JobState.Downloading, Progress = value });
             }
         }

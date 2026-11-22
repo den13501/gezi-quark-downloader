@@ -824,6 +824,17 @@ namespace GeZi
                 (s, e) => RefreshSleepGuard(),
                 Dispatcher);
             _sleepGuardTimer.Start();
+
+            // ---- 停滞指示：卡住时界面必须自己说出来 ----
+            // 引擎没有字节就不再抛进度帧，绑定没有通知可收，屏幕上那个速度会一直冻着
+            // （issue #33：320.68 KB/s 挂了八分钟）。这里每秒戳一次，
+            // 让 TaskItem.SpeedText 的「多久没进展」判据有机会求值。
+            _stallTickTimer = new System.Windows.Threading.DispatcherTimer(
+                TimeSpan.FromSeconds(StallTickSec),
+                System.Windows.Threading.DispatcherPriority.Background,
+                (s, e) => RefreshStallIndicators(),
+                Dispatcher);
+            _stallTickTimer.Start();
             // 把保活的状态变化写进日志 —— 用户能看到"为什么电脑没睡"（不做开关，但保留知情权）。
             SleepGuard.Log = Log;
 
@@ -1260,6 +1271,19 @@ namespace GeZi
 
         /// <summary>保活复查定时器：有任务活跃下载时阻止系统空闲睡眠。见 <see cref="RefreshSleepGuard"/>。</summary>
         private System.Windows.Threading.DispatcherTimer _sleepGuardTimer;
+
+        /// <summary>停滞指示灯定时器：任务卡住时引擎不再抛帧，靠它给速度那行补一个刷新节拍。</summary>
+        private System.Windows.Threading.DispatcherTimer _stallTickTimer;
+
+
+        /// <summary>
+        /// 停滞指示灯的节拍（秒）。
+        /// </summary>
+        /// <remarks>
+        /// 只做一件事：对「正在下载但久无进展」的行触发一次 SpeedText 重算。
+        /// 正常下载时这些行根本不进这次判断 —— 帧本身就够密，不需要额外节拍。
+        /// </remarks>
+        private const int StallTickSec = 1;
 
 
         /// <summary>保活复查间隔（秒）。30 秒足够——系统空闲睡眠的阈值通常是分钟级。</summary>

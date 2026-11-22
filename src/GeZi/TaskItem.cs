@@ -328,6 +328,18 @@ namespace GeZi
         private long _speedGhostTicks;
 
         /// <summary>
+        /// 「一个字节都没进来」多久之后，界面就承认速度是 0（秒）。
+        /// </summary>
+        /// <remarks>
+        /// 🚨 2026-11-22：卡在 99.x% 之后引擎不再抛进度帧，界面就冻在最后一帧上 ——
+        /// 用户 issue #33 看到的是「13:39:56 和 13:47:56 都显示 320.68 KB/s」，
+        /// 一个假速度挂了八分钟。判据复用 <see cref="LastProgressUtc"/>
+        /// （<see cref="Done"/> 只在真正变化时才刷它），不要另造时间戳。
+        /// 取 5 秒：明显大于换链空窗的 1~2 秒，保住幽灵速度那套平滑，不会闪归零。
+        /// </remarks>
+        private const int SpeedStallSeconds = 5;
+
+        /// <summary>
         /// 界面展示速度（5 秒平滑值）。
         /// <para>
         /// 🚨🚨 2026-11-22：换链时引擎会把所有连接断开重连，那一两秒真实速度趋近 0，
@@ -572,6 +584,13 @@ namespace GeZi
                     return "0 B/s";
                 if (State != JobState.Downloading)
                     return "";       // 完成/失败/取消：不留残余速度
+                // 🚨 2026-11-22：停滞必须由界面自己承认。引擎没字节就不再抛帧，
+                //    只靠 OnChanged 驱动的绑定不会重新求值，于是最后一帧的速度永远挂在屏幕上。
+                //    这里判「多久没有真实进展」，由 MainWindow 的 1 秒节拍反复来求值。
+                //    阶段非空（合并/写盘/校验）时不算停滞：那时本来就没有网络字节。
+                if (string.IsNullOrEmpty(Phase)
+                    && (DateTime.UtcNow - LastProgressUtc).TotalSeconds >= SpeedStallSeconds)
+                    return "0 B/s";
                 // 阈值用 < 1 而不是 <= 0：_speed 是 double，
                 // 真实速度掉到 0.5 B/s 时 (long)_speed == 0，会显示成"0 B/s" ——
                 // 用户看到的就是"速度归零"的假象。真实速度 < 1 B/s 与"还没测出来"
@@ -583,6 +602,17 @@ namespace GeZi
                 return Util.FormatSize((long)shown) + "/s";
             }
         }
+
+        /// <summary>
+        /// 让 <see cref="SpeedText"/> 重新求值一次。
+        /// </summary>
+        /// <remarks>
+        /// 绑定只在属性变更通知到达时才重读；任务卡住时引擎不再抛进度帧，
+        /// 也就没有任何通知 —— 屏幕上的速度会一直停在最后一帧。
+        /// MainWindow 用 1 秒节拍对「正在下载但久无进展」的行调这里，
+        /// 停滞判据才有机会生效。正常下载时不需要它（帧本身就够密）。
+        /// </remarks>
+        public void RefreshSpeedText() => OnChanged(nameof(SpeedText));
 
         public string DoneText => _total > 0
             ? Util.FormatSize(_done) + " / " + Util.FormatSize(_total)

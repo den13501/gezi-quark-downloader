@@ -159,6 +159,9 @@ namespace GeZi.DownloadEngine
             bool maxRefreshesSized = false;
             int refreshes = 0;
             int quickFailStreak = 0;
+            // 停滞换链单独一张配额：停滞一次要等 6 分钟，绝不能和 4xx 共用那 400 次上限，
+            // 否则一条给不动数据、换链也救不回来的线路会让用户干等几个小时。
+            bool stallRefreshUsed = false;
             string currentUrl = job.Url;
             long expectedTotal = 0;
             Exception finalFailure = null;
@@ -887,12 +890,24 @@ namespace GeZi.DownloadEngine
                 }
 
                 LinkRefreshReason reason = ClassifyLinkError(failure);
+
+                // 停滞只给一次换链机会：等一次就是 6 分钟，换链也救不回来的线路上
+                // 反复重试等于让用户干等好几小时。第二次直接走失败出口，
+                // 文案里写清「进度已保留，点重试接着下」，决定权交回用户。
+                bool stallFailure = failure is LinkStalledException;
+                bool stallExhausted = stallFailure && stallRefreshUsed;
+
                 if (reason != LinkRefreshReason.None
                     && job.LinkRefresher != null
                     && quickFailStreak < MaxQuickFailStreak
-                    && refreshes < maxRefreshes)
+                    && refreshes < maxRefreshes
+                    && !stallExhausted)
                 {
                     refreshes++;
+                    if (stallFailure)
+                    {
+                        stallRefreshUsed = true;
+                    }
                     if (log != null)
                     {
                         log(string.Format(
@@ -1384,6 +1399,8 @@ namespace GeZi.DownloadEngine
             PreconditionFailed,
             /// <summary>HTTP 200 但内容不对：服务端返回了错误页，表现为长度与源大小不符。</summary>
             LengthMismatch,
+            /// <summary>产物级停滞：一个字节都不进来了，全程没有任何状态码可判。</summary>
+            Stalled,
         }
 
         /// <summary>
@@ -1419,6 +1436,13 @@ namespace GeZi.DownloadEngine
             if (ex is LinkLengthMismatchException)
             {
                 return LinkRefreshReason.LengthMismatch;
+            }
+
+            // 停滞看门狗：同样没有状态码，但现象等价于「这条链已经取不动数据了」。
+            // 换一张链是唯一可能自救的动作，所以归进可重新取链这一类。
+            if (ex is LinkStalledException)
+            {
+                return LinkRefreshReason.Stalled;
             }
 
             int code = 0;
@@ -1461,6 +1485,7 @@ namespace GeZi.DownloadEngine
                 case LinkRefreshReason.Gone: return "HTTP 410 直链已失效";
                 case LinkRefreshReason.PreconditionFailed: return "HTTP 412 前置条件失败";
                 case LinkRefreshReason.LengthMismatch: return "返回内容不是文件（疑似错误页）";
+                case LinkRefreshReason.Stalled: return "长时间没有任何数据（直链疑似已失效）";
                 default: return "非签名类错误";
             }
         }
