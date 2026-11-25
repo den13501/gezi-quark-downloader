@@ -1,18 +1,18 @@
-// GeZi —— 夸克网盘下载器 (Quark netdisk downloader)
+// GeZi —— 多网盘下载器 (Multi-cloud downloader)
 // Copyright (C) 2026  Yi Yuan
 //
 // This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU General Public License as published by
+// it under the terms of the GNU Affero General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
 //
 // This program is distributed in the hope that it will be useful,
 // but WITHOUT ANY WARRANTY; without even the implied warranty of
 // MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU General Public License for more details.
+// GNU Affero General Public License for more details.
 //
-// You should have received a copy of the GNU General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/agpl-3.0>.
 
 using System;
 using System.Diagnostics;
@@ -20,10 +20,18 @@ using System.Text;
 using System.Threading;
 using System.Windows;
 using GeZi.Core.Support;
-
+using GeZi.Providers;
+using GeZi.Providers.Quark;
+using GeZi.Providers.Uc;
+using GeZi.Providers.Aliyun;
+using GeZi.Providers.Xunlei;
+using GeZi.Providers.Shared;
+using GeZi.Providers.Qr;
+using GeZi.DownloadEngine;
+using GeZi.Services;
 namespace GeZi
 {
-    public partial class App : Application
+    public partial class App : System.Windows.Application
     {
         /// <summary>
         /// 单实例互斥体。命名带 Global\ 前缀会跨用户会话（服务场景），
@@ -38,14 +46,57 @@ namespace GeZi
         internal static readonly int WmActivateMain =
             NativeMethods.RegisterWindowMessageW("GeZi_Activate_MainWindow_v1");
 
-        /// <summary>標記主視窗 HWND 的固定屬性名稱；不得依賴本地化標題判定。</summary>
-        internal const string MainWindowPropertyName = "GeZi_MainWindow_v1";
-
         /// <summary>主窗口是否已显示过（供第二实例激活逻辑判断）。</summary>
         internal static bool MainShown;
 
         /// <summary>主窗口实例（托盘/激活消息要用）。</summary>
         internal static MainWindow MainWin;
+
+        /// <summary>
+        /// 界面日志接收器（MainWindow 构造时挂上）：<c>(文本, 是否专业级)</c>。
+        ///
+        /// <para>
+        /// 🚨 为什么需要它（2026-11-01 用户反馈「日志里显示的东西不够全面」）：
+        /// 全局异常原来只写 <c>startup-error.log</c> —— 那个文件在 exe 目录里，
+        /// 界面上看不到、诊断包里也没有、<c>GeZi.log</c> 里也没有。
+        /// 于是用户遇到「程序遇到一个内部错误：当前状态不允许这个操作」时，
+        /// 切到「详细」档位也**一个字都看不到**，只能看到弹窗，完全没法自查。
+        /// 现在全局异常同时进界面日志 + <c>GeZi.log</c>，用户能直接看到发生了什么。
+        /// </para>
+        /// <para>启动早期（主窗口还没建）时为 null，此时只落盘。</para>
+        /// </summary>
+        internal static Action<string, bool> LogSink;
+
+        /// <summary>
+        /// startup-error.log 的体积上限（256 KB）。
+        /// 超过就只保留最后一半 —— 一个反复崩溃的进程能把这个文件写到几十 MB，
+        /// 而诊断包导出只读最后 400 行，前面那些早就没用了。
+        /// </summary>
+        private const long FatalLogMaxBytes = 256L * 1024;
+
+        /// <summary>
+        /// 追加写并做体积滚动。
+        /// <para>
+        /// 🚨 保留最后一半而不是清空：清空会把「第一次崩溃」的现场一起抹掉，
+        /// 而循环崩溃时第一次往往才是有线索的那次。
+        /// </para>
+        /// <para>任何 I/O 异常都往外抛，由调用方的 try/catch 兜住 —— 写崩溃日志本身绝不能引发新崩溃。</para>
+        /// </summary>
+        private static void AppendRolling(string path, string text, long maxBytes)
+        {
+            var fi = new System.IO.FileInfo(path);
+            if (fi.Exists && fi.Length > maxBytes)
+            {
+                // 只留后一半（按字节截断可能切断多字节字符，这里按行保留）
+                string all = System.IO.File.ReadAllText(path);
+                int keep = all.Length / 2;
+                int cut = all.IndexOf('\n', keep);
+                if (cut > 0 && cut + 1 < all.Length)
+                    all = all.Substring(cut + 1);
+                System.IO.File.WriteAllText(path, all);
+            }
+            System.IO.File.AppendAllText(path, text);
+        }
 
         /// <summary>
         /// 启动期崩溃日志。写在 exe 同目录的 startup-error.log。
@@ -59,9 +110,31 @@ namespace GeZi
             {
                 string path = System.IO.Path.Combine(
                     AppDomain.CurrentDomain.BaseDirectory, "startup-error.log");
-                System.IO.File.AppendAllText(path,
+                AppendRolling(path,
                     DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  [" + where + "]\r\n"
-                    + ex + "\r\n\r\n");
+                    + ex + "\r\n\r\n",
+                    FatalLogMaxBytes);
+            }
+            catch { }
+
+            // 🚨 同时进「界面日志 + GeZi.log」（2026-11-01 修）：
+            // 用户反馈「日志里显示的东西不够全面」—— 根因就是这里只写了 startup-error.log，
+            // 界面与诊断包里都看不到异常。异常属于日常级（不是过程细节），
+            // 所以在「简要」档位也要显示，否则用户还是看不到。
+            try
+            {
+                string brief = UiText.Get("String.Code.App.xaml.e86ae1f13b") + ErrorText.Describe(ex) + "（" + where + "）";
+                var sink = LogSink;
+                if (sink != null)
+                {
+                    // MainWindow 已在：走它的日志管线（会同时落 GeZi.log）
+                    sink(brief, false);
+                }
+                else
+                {
+                    // 主窗口还没建（启动期崩溃）：至少落一份到 GeZi.log，重启后能看到
+                    LogStore.Append(brief);
+                }
             }
             catch { }
         }
@@ -79,14 +152,18 @@ namespace GeZi
                 // owner 传当前活动窗口（可能为 null → 自动居中屏幕）。
                 try
                 {
+                    // 不给用户看 ex.Message 原文（多半是英文 .NET 消息，用户看不懂也做不了什么）；
+                    // 只说发生了什么 + 下一步。原始异常已由 LogFatal 落盘。
                     AppDialog.Show(Current != null ? Current.MainWindow : null,
-                        UiText.Get("String.Code.App.xaml.fca10eb2f6") + args.Exception.Message,
+                        UiText.Get("String.Code.App.xaml.572237a1cc") + ErrorText.Describe(args.Exception)
+                        + UiText.Get("String.Code.App.xaml.e52f4b412a"),
                         UiText.Get("String.Code.App.xaml.f7ce1a0d11"), MessageBoxButton.OK, MessageBoxImage.Error);
                 }
                 catch
                 {
                     // 对话框自身失败时退回系统弹窗，保证用户至少能看到错误
-                    MessageBox.Show(UiText.Get("String.Code.App.xaml.fca10eb2f6") + args.Exception.Message,
+                    MessageBox.Show(UiText.Get("String.Code.App.xaml.572237a1cc") + ErrorText.Describe(args.Exception)
+                        + UiText.Get("String.Code.App.xaml.a1536d9579"),
                         UiText.Get("String.Code.App.xaml.f7ce1a0d11"), MessageBoxButton.OK, MessageBoxImage.Error);
                 }
                 args.Handled = true;
@@ -156,7 +233,11 @@ namespace GeZi
             MainWin.Show();
 
             MainShown = true;
-            NetworkConfig.Apply();
+            // ⚠️ 不能写无参调用：Apply 的默认参数是 64，会在主窗口构造
+            //    （里面已经按 ThreadAllocator.DefaultBudget 建过调度器）之后
+            //    把 ServicePointManager.DefaultConnectionLimit 又压回 64，
+            //    等于把高并发档位悄悄废掉。这里必须显式传同一个预算。
+            NetworkConfig.Apply(ThreadAllocator.DefaultBudget);
         }
 
         /// <summary>
@@ -190,7 +271,7 @@ namespace GeZi
         /// 首选路径是 <see cref="NotifyExistingInstance"/> 里的广播消息（由旧进程自己激活，
         /// 能绕过前台锁定）；这里只在消息可能丢失（旧实例还没装钩子）时补一刀。
         ///
-        /// 只認「進程名是 GeZi 且帶固定主視窗屬性」的視窗，避免誤激活氣泡或對話框。
+        /// 只认「进程名是 GeZi 且窗口标题含主标题」的窗口，避免误激活气泡或对话框。
         /// 找不到就静默。
         ///
         /// ⚠️ **必须同时匹配「隐藏」的窗口**：
@@ -199,7 +280,7 @@ namespace GeZi
         /// 早期实现只枚举可见窗口 → 隐藏的主窗被跳过 → 新启动的进程判定
         /// "找不到已有实例" → 什么都不显示就退出。
         /// 用户看到的现象就是：「托盘图标在，但主窗口不弹出，得手动点托盘」。
-        /// 所以這裡**不看可見性或本地化標題**，只看固定屬性 + 屬於 GeZi 進程。
+        /// 所以这里**不看可见性**，只看窗口标题 + 属于 GeZi 进程。
         /// </summary>
         private static void ActivateExistingInstance()
         {
@@ -208,10 +289,14 @@ namespace GeZi
                 IntPtr found = IntPtr.Zero;
                 NativeMethods.EnumWindows((hWnd, _) =>
                 {
-                    if (NativeMethods.GetProp(hWnd, MainWindowPropertyName) == IntPtr.Zero)
-                        return true;
+                    // 只考虑顶层窗口（EnumWindows 已是顶层，这里再排掉没有标题的）
+                    var sb = new StringBuilder(256);
+                    NativeMethods.GetWindowTextW(hWnd, sb, sb.Capacity);
+                    string title = sb.ToString();
+                    if (title.IndexOf(UiText.Get("String.Code.App.xaml.f7ce1a0d11"), StringComparison.Ordinal) < 0)
+                        return true;   // 继续枚举
 
-                    // 確認屬於同名進程，避免其他程式意外使用相同 HWND 屬性。
+                    // 确认属于同名进程（防止匹配到别的程序里含"鸽子下载"字样的窗口）
                     uint pid;
                     NativeMethods.GetWindowThreadProcessId(hWnd, out pid);
                     try

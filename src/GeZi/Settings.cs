@@ -1,29 +1,37 @@
-﻿// GeZi —— 夸克网盘下载器 (Quark netdisk downloader)
+// GeZi —— 多网盘下载器 (Multi-cloud downloader)
 // Copyright (C) 2026  Yi Yuan
 // This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU General Public License as published by
+// it under the terms of the GNU Affero General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
 // This program is distributed in the hope that it will be useful,
 // but WITHOUT ANY WARRANTY; without even the implied warranty of
 // MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU General Public License for more details.
-// You should have received a copy of the GNU General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// GNU Affero General Public License for more details.
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/agpl-3.0>.
 
 using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Xml.Serialization;
 using GeZi.Core.Support;
+using GeZi.Providers;
+using GeZi.Providers.Quark;
+using GeZi.Providers.Uc;
+using GeZi.Providers.Aliyun;
+using GeZi.Providers.Xunlei;
+using GeZi.Providers.Shared;
+using GeZi.Providers.Qr;
 
+using GeZi.Services;
 namespace GeZi
 {
     public class AppSettings
     {
         /// <summary>
         /// 单任务下载线程数（= 单文件最大并发连接）。默认 64，与 Python Flet 版一致
-        /// （core 的 DOWNLOAD_THREADS 也是 64）。上限见 SegmentedDownloader.MaxRealConcurrency。
+        /// （core 的 DOWNLOAD_THREADS 也是 64）。上限见 ChunkSplitter.MaxRealConcurrency。
         /// </summary>
         /// <summary>
         /// 单文件并发连接数。
@@ -38,12 +46,107 @@ namespace GeZi
         /// 夸克 CDN **按连接限速**（单连接 ~64KB/s），所以加连接线性有效；
         /// 但 256 以上开始出现争抢（TCP 慢启动叠加 + 服务端反制），**不是越高越好**。
         /// ⚠️ 默认值只影响新用户；老配置里已有的值不会被覆盖。
+        /// <para>
+        /// 🚨 2026-11-07 语义降级：设置页的**全局并发下拉已删除**，本字段不再是
+        /// "当前生效并发数"，而是「四家网盘都没有单独配置时的**回落基准**」。
+        /// 唯一读取点是 <c>MainWindow.DefaultThreadsFor(PanKind)</c>，
+        /// 各网盘真正生效的值走 <c>MainWindow.ThreadsFor(PanKind)</c>
+        /// （per-pan 覆盖值 → 回落本字段 → 再与各家服务端上限取 min）。
+        /// </para>
+        /// <para>
+        /// ⚠️ **字段必须保留，不能删**：老 <c>GeZi.config.xml</c> 已存过该值，
+        /// 物理删除会让 <c>XmlSerializer</c> 反序列化抛异常 → 用户设置与登录态全丢。
+        /// 同理 <c>MainWindow.ApplySettings</c> 里**不许再回写本字段**
+        /// （回写会把"当前生效值"固化成基准，导致 per-pan 调高永远被压回）。
+        /// </para>
         /// </summary>
         public int Threads { get; set; } = 256;
+
+        /// <summary>
+        /// 速度档位（设置页「网络与下载」卡片标题右侧的三档滑块）。
+        /// <para>
+        /// 0 = 标准（滑块白色，单文件最多 512 条连接）<br/>
+        /// 1 = 输出（滑块金色，单文件最多 2048 条连接）<br/>
+        /// 2 = 超载（滑块红色，单文件最多 4096 条连接）
+        /// </para>
+        /// <para>
+        /// 🚨 语义是「**天花板**」不是「预设值」：改档位只决定用户最多能选到多少，
+        /// 不会自动改四家网盘已经配好的值；但切到更低档时，已配的超额值会被夹下来
+        /// （否则就成了「界面能选、代码却夹不到」的假承诺）。
+        /// </para>
+        /// <para>
+        /// ⚠️ 默认 0 = 标准，与升级前「最高 512」的行为**完全一致**，老配置反序列化缺该字段也得 0。
+        /// </para>
+        /// </summary>
+        public int SpeedTier { get; set; } = 0;
+
+        // ---- 2026-11-05：四网盘各自的并发连接数 ----
+        // 0 = 未单独配置 → 回落 Threads（上面的回落基准）。这样老配置里没有这四个字段时
+        // 反序列化得 0，行为与升级前**完全一致**，不会一升级就变慢。
+        // 非 0 时由 MainWindow.ThreadsFor(kind) 取用，并且仍会与服务端硬上限取 min
+        // （迅雷 16 / 阿里 64 / UC 256 是实测阈值，不让用户配到自毁）。
+        public int ThreadsQuark { get; set; } = 0;
+        public int ThreadsUc { get; set; } = 0;
+        public int ThreadsAliyun { get; set; } = 0;
+        public int ThreadsXunlei { get; set; } = 0;
+
+        /// <summary>
+        /// 目标在<b>机械盘</b>时的连接数上限（= 同时进行的 Range 请求数）。
+        /// <para>
+        /// 为什么机械盘要单独限：随机写的代价是磁头寻道（约 10 ms/次），
+        /// 512 条连接各写各的偏移 = 每秒上千次寻道，磁盘根本跟不上。
+        /// 所以机械盘上「并发越低越快」，与固态盘完全相反。
+        /// </para>
+        /// <para>
+        /// <b>默认 128</b>（2026-10-25 从 32 上调）：原来 32 是按「64 包 / 16 MB 批次」
+        /// 推算的保守值，后来机械盘的写合并批次放大到 512 包 / 64 MB，
+        /// 32 路会把网络饿死（夸克单连接约 51 KB/s，32 路只有 1.6 MB/s）。
+        /// 重算后 128 路 + 64 MB 批次约能到 12~25 MB/s，寻道压力仍可控。
+        /// </para>
+        /// <para>用户可以自己调：设置页「机械盘连接上限」。调低更护盘，调高更快。</para>
+        /// </summary>
+        public int HddMaxConcurrency { get; set; } = 128;
 
         public int ConcurrentTasks { get; set; } = 3;
         public string OutDir { get; set; } = "";
         public bool AutoClean { get; set; } = true;
+
+        /// <summary>
+        /// 严格校验（下载完成后全量哈希比对）。默认 <c>false</c> = 快速校验：
+        /// 四家网盘统一只做「分片覆盖 + 长度校验」（毫秒级），不跑全量哈希、不跑网络抽样。
+        /// <para>
+        /// 置 <c>true</c> 恢复旧行为：UC/阿里/迅雷跑全量 SHA-256，夸克跑「分片覆盖 + 4 段抽样」。
+        /// 保留这个开关是因为「长度对内容错」的极端场景只有全量哈希/抽样能抓（用户已知情其代价）。
+        /// </para>
+        /// </summary>
+        public bool StrictVerify { get; set; } = false;
+
+        /// <summary>
+        /// 【已废弃，仅保留字段兼容旧配置】「未完成」入口静音标志（2026-11-03 引入，2026-11-04 废弃）。
+        /// <para>
+        /// 🚨🚨 2026-11-04 用户第二次报同一个问题：
+        /// 「当我在续传界面点击稍后再说，我在任务界面的右边没有显示未完成」。
+        /// 根因就是这两个字段 —— 我 11-03 为了修「点了稍后再说图标还挂着」，
+        /// 加了「静音」把入口整个藏起来；11-04 又加了指纹比对想让它「有新任务才恢复」，
+        /// 结果变成 **只要记录没变，入口永远不显示**，用户再也回不到续传界面。
+        /// </para>
+        /// <para>
+        /// ⇒ 正确语义（用户明确要求）：**「稍后再说」= 这次先不续，但入口必须留着**，
+        ///   随时能点回去续。所以静音机制整体废弃，<c>RefreshPendingEntry</c>
+        ///   恢复成「有条数就显示」。
+        /// </para>
+        /// <para>
+        /// ⚠️ **字段不能物理删除**：旧 <c>GeZi.config.xml</c> 里可能已经存了
+        /// <c>true</c>，<c>XmlSerializer</c> 遇到不认识的成员会直接忽略（不会抛异常），
+        /// 但留着字段更保险 —— 万一以后有人想「恢复静音」，知道它为什么被废弃。
+        /// </para>
+        /// </summary>
+        [System.Obsolete("2026-11-04 废弃：静音会让「未完成」入口永久消失，改用「有条数就显示」。", false)]
+        public bool PendingReminderMuted { get; set; }
+
+        /// <summary>【已废弃，仅保留字段兼容旧配置】见 <see cref="PendingReminderMuted"/>。</summary>
+        [System.Obsolete("2026-11-04 废弃，同 PendingReminderMuted。", false)]
+        public string PendingMutedSignature { get; set; }
 
         /// <summary>
         /// 是否跟随 Windows 系统代理（2026-10-11 新增）。默认 **false = 直连**。
@@ -66,10 +169,58 @@ namespace GeZi
         public string PartsRoot { get; set; } = "";
 
         /// <summary>
-        /// 是否把分片目录设为「隐藏」。移植自 Python Flet 版的 hide_parts。
-        /// 只影响新建的分片目录在资源管理器里是否显示（不影响功能）。
+        /// 落盘方式：<b>-1 = 自动（默认）</b>，0 = 强制顺序写，1 = 强制随机写。
+        /// 存 int 而不是枚举，理由同 ActivePanKind：将来枚举增删值不会让整份配置反序列化失败。
+        /// <para><b>2026-10-24 起固定为 1（共写 + 16 MB 写合并）</b>，不再由用户选择。
+        /// 预分配 + 多连接各写最终偏移 + 批量排序刷盘 = 没有合并阶段，
+        /// 固态盘与机械盘走同一套（机械盘的寻道代价由写合并窗口压到每 16 MB 2~4 段）。</para>
+        /// <para>字段保留只为兼容老配置文件：读到 -1（旧的「自动」）或 0（旧的「顺序写」）
+        /// 都不再改变行为，调度器恒走共写。<see cref="GeZi.DownloadEngine.Storage.SequentialFileStorage"/>
+        /// 实现保留作兜底，但不再自动选用。</para>
+        /// <para>
+        /// 🚨 2026-10-28 兼容性修复：这个字段原来是枚举 <c>WriteMode</c>，
+        /// 老配置里存的是枚举**名字**（如 <c>&lt;StorageMode&gt;SharedFile&lt;/StorageMode&gt;</c>）。
+        /// 后来枚举被物理删除、字段改成 <c>int</c> —— 于是老用户升级后
+        /// <c>XmlSerializer</c> 在解析这一行时直接抛 <c>InvalidOperationException</c>，
+        /// 而 <c>LoadCore</c> 的 catch 会把它吞掉并返回一份**全默认**的设置：
+        /// 用户所有设置归零、9 个网盘凭证全变空串，随后任意一次保存又把默认值写回磁盘
+        /// （配置文件没有 .bak，救不回来）。
+        /// </para>
+        /// <para>
+        /// 现在序列化面上暴露的是字符串 <see cref="StorageModeText"/>，
+        /// 数字与老的枚举名都能读进来，未知值一律当作当前的固定值 1。
+        /// 对外的 <see cref="StorageMode"/> 仍然是 int，调用方无需改动。
+        /// </para>
         /// </summary>
-        public bool HideParts { get; set; } = true;
+        [XmlIgnore]
+        public int StorageMode { get; set; } = 1;
+
+        /// <summary>
+        /// <see cref="StorageMode"/> 的序列化载体（映射到 XML 元素 <c>StorageMode</c>）。
+        /// 只为了让老配置里的枚举名字（<c>SharedFile</c> / <c>Sequential</c> / …）
+        /// 不再炸掉整份配置。写出去永远是数字。
+        /// </summary>
+        [XmlElement("StorageMode")]
+        public string StorageModeText
+        {
+            get { return StorageMode.ToString(System.Globalization.CultureInfo.InvariantCulture); }
+            set { StorageMode = ParseStorageMode(value); }
+        }
+
+        /// <summary>
+        /// 把配置里的落盘方式文本解析成 int。
+        /// <para>
+        /// 数字直接认；老枚举名按语义归类；认不出的一律回落到 1（当前的固定行为），
+        /// <b>绝不抛异常</b> —— 这个函数存在的意义就是让一份老配置不要毁掉其他所有字段。
+        /// </para>
+        /// </summary>
+        private static int ParseStorageMode(string raw)
+        {
+            // 🚨 2026-11-07：用户明确「不要顺序写了」。
+            //    归一逻辑抽到 Core 的纯函数（可自检）：所有旧值（0 / -1 / Sequential / Auto / 未知）
+            //    一律落到共写(1)，绝不抛异常 —— 这个函数就是为了防止一份老配置毁掉其他字段。
+            return GeZi.Core.Support.DownloadSizing.NormalizeStorageMode(raw);
+        }
 
         /// <summary>
         /// 曾经用过的分片根目录清单（最多 <see cref="PartsDirsMax"/> 个，最近使用的在末尾）。
@@ -89,7 +240,143 @@ namespace GeZi
         /// </summary>
         public string Cookie { get; set; } = "";
 
+        // ---------------- 多网盘凭证 ----------------
+        // 这三个与夸克 Cookie 一样：内存明文，落盘时由 Save/Load 统一 DPAPI 加密。
+        // 放在 AppSettings 而不是账号表里，是因为它们还没有扫码登录流程，
+        // 只能由用户手动粘贴 —— 单账号足够，多账号等有了登录方式再说。
+
+        /// <summary>UC 网盘登录 Cookie（需含 __puus）。</summary>
+        public string UcCookie { get; set; } = "";
+
+        /// <summary>
+        /// 当前启用的是哪个网盘的账号（<c>PanKind</c> 的整数值：0 夸克、1 UC）。
+        /// <para>
+        /// 存成 int 而不是枚举，是为了让配置文件在"将来枚举增删"时不会因为
+        /// 反序列化失败而整份作废 —— 旧版本读到不认识的值会落到默认值。
+        /// </para>
+        /// <para>
+        /// 只有夸克和 UC 会用到这里：两者同属 ucpro 后端，账号可以互相切换；
+        /// 阿里/迅雷的凭证是另一种形态（refresh_token / pan_token），不走这条。
+        /// </para>
+        /// </summary>
+        public int ActivePanKind { get; set; } = 0;
+
+        /// <summary>
+        /// **上次浏览的是哪家网盘**（只影响启动时先打开哪一家）。
+        /// <para>
+        /// 🚨🚨 与 <see cref="ActivePanKind"/> 是两件事，别合并：
+        /// <list type="bullet">
+        /// <item><see cref="ActivePanKind"/> = 「我是以谁的身份登录的」，只由**登录动作**写入；</item>
+        /// <item><see cref="LastBrowsePanKind"/> = 「我最后在看哪一家」，由**浏览/切换页签**写入。</item>
+        /// </list>
+        /// 合并回去就会重演 2026-10-25 用户骂过的问题
+        /// （「每次在我的网盘里选择不同的网盘为什么会影响我的账号登录」）。
+        /// </para>
+        /// <para>
+        /// 为什么必须单独加这个字段：原来启动只读 <see cref="ActivePanKind"/>，
+        /// 而用户在「我的网盘」里点页签走的是**浏览快路径**，压根不写配置，
+        /// 于是「选回夸克 → 重启又跳迅雷」反复出现 —— 记忆从来没被更新过。
+        /// </para>
+        /// <para>
+        /// 默认 -1 = 还没记过（首次升级的用户），此时退回按
+        /// <see cref="ActivePanKind"/> 的旧逻辑走，保证升级行为不变。
+        /// </para>
+        /// </summary>
+        public int LastBrowsePanKind { get; set; } = -1;
+
+        /// <summary>阿里云盘 refresh_token。</summary>
+        public string AliyunRefreshToken { get; set; } = "";
+
+        /// <summary>
+        /// 阿里云盘短期 access_token（网页登录只给这个时使用）。
+        /// <para>
+        /// 与 <see cref="AliyunRefreshToken"/> 互斥：有 refresh_token 时它为空。
+        /// 单独存一份是因为阿里新版网页的 sessionStorage 里只有 access_token，
+        /// 没有它就只能让用户每次重启都重新登录。
+        /// </para>
+        /// </summary>
+        public string AliyunAccessToken { get; set; } = "";
+
+        /// <summary>迅雷云盘 pan_token（Authorization: Bearer 后面的那段）。</summary>
+        public string XunleiPanToken { get; set; } = "";
+
+        /// <summary>
+        /// 阿里云盘设备 ID（32 hex）。
+        /// <para>
+        /// 阿里新版要求「设备会话签名」才能列目录/查容量，而设备身份必须稳定 ——
+        /// 每次重启都换新设备会被官网「登录设备」列表堆满，也可能触发风控。
+        /// 与 <see cref="AliyunDevicePrivateKey"/> 成对保存，走 DPAPI 加密。
+        /// </para>
+        /// </summary>
+        public string AliyunDeviceId { get; set; } = "";
+
+        /// <summary>阿里云盘设备私钥（64 hex secp256k1），与 <see cref="AliyunDeviceId"/> 成对。</summary>
+        public string AliyunDevicePrivateKey { get; set; } = "";
+
+        /// <summary>迅雷云盘的极验验证码 token（x-captcha-token），会过期，属于临时值。</summary>
+        public string XunleiCaptchaToken { get; set; } = "";
+
+        /// <summary>
+        /// 迅雷云盘 refresh_token（账号登录才有）。
+        /// <para>
+        /// 账号登录（手机号 + 短信）走安卓客户端协议，同时返回 refresh_token，
+        /// 可以长期换新的 access_token。走 DPAPI 加密保存。
+        /// </para>
+        /// </summary>
+        public string XunleiRefreshToken { get; set; } = "";
+
+        /// <summary>
+        /// 迅雷云盘 refresh_token（**网页登录**那套，扫码 / 网页里登录得到的）。
+        /// <para>
+        /// 与 <see cref="XunleiRefreshToken"/> 分开存：两者属于不同的 OAuth 客户端，
+        /// 网页 token 只能用网页 client_id 刷新，且刷新请求的形态也不同
+        /// （JSON body + 桌面 UA + Origin/Referer，不带 client_secret）。
+        /// 混用会被服务端直接拒绝。走 DPAPI 加密保存。
+        /// </para>
+        /// </summary>
+        public string XunleiWebRefreshToken { get; set; } = "";
+
+        /// <summary>
+        /// 网页登录的子账号标识（localStorage 的 <c>current_sub</c>）。
+        /// <para>
+        /// 多账号时网页把登录态写在 <c>credentials_&lt;clientId&gt;@&lt;sub&gt;</c> 下，
+        /// 记住它能保证下次读到的还是同一个账号。不是秘密，明文保存。
+        /// </para>
+        /// </summary>
+        public string XunleiWebSub { get; set; } = "";
+
+        /// <summary>
+        /// 网页登录的设备标识（来自 Cookie 里的 <c>deviceid</c>）。
+        /// <para>
+        /// 刷新网页令牌时要作为 <c>X-Device-Id</c> 原样带上；
+        /// 与 <see cref="XunleiDeviceId"/>（账号登录那套）不是同一个值。明文保存。
+        /// </para>
+        /// </summary>
+        public string XunleiWebDeviceId { get; set; } = "";
+
+        /// <summary>
+        /// 迅雷账号登录用的设备标识（32 hex）。
+        /// <para>
+        /// 必须稳定复用 —— 它参与 <c>devicesign</c> 与 <c>captcha_sign</c> 的计算，
+        /// 每次登录都换新设备会被服务端判定为异常设备。
+        /// </para>
+        /// </summary>
+        public string XunleiDeviceId { get; set; } = "";
+
         public string Who { get; set; } = "";
+
+        /// <summary>
+        /// <see cref="Who"/> / <see cref="AvatarUrl"/> 这两项缓存**属于哪个账号**（账号稳定 uid）。
+        /// <para>
+        /// 为什么不用 Cookie 判断：Cookie 里的 <c>__puus</c> 约 3 小时刷新一次，
+        /// 每次刷新整串都变。早先的缓存判据是 <c>_settings.Cookie == cookie</c>，
+        /// 于是「切到另一个账号再切回来」几乎必然对不上 → 每次都要起 Python 桥
+        /// 重新抓昵称头像（进程启动 + TLS 握手 5~6 秒）—— 这正是用户反馈
+        /// 「一切换到夸克就特别慢」的主要来源。
+        /// 换成稳定的 uid 之后，同一账号反复切换直接命中缓存，不再起进程。
+        /// </para>
+        /// </summary>
+        public string WhoAccountKey { get; set; } = "";
 
         /// <summary>
         /// 账号头像 URL（登录时从 account/info 探测到的）。
@@ -134,7 +421,7 @@ namespace GeZi
         public bool MiniPosSet { get; set; }
 
         /// <summary>
-        /// 复制到剪贴板的夸克分享链接是否**自动解析**（2026-10-08 新增）。默认开启。
+        /// 复制到剪贴板的网盘分享链接是否**自动解析**（夸克/UC/阿里/迅雷）。默认开启。
         /// 关掉后程序根本不注册剪贴板监听（见 <see cref="MainWindow"/> 的 ApplyClipboardListener），
         /// 不是"监听但忽略"—— 关闭状态下零开销，也不存在"读用户剪贴板"这件事。
         /// </summary>
@@ -171,7 +458,7 @@ namespace GeZi
         public long UpdateLastCheckTicks { get; set; }
 
         /// <summary>
-        /// 上次查到的最新版本号（"2.5.0"）。空/null = 目前没有待提示的更新。
+        /// 上次查到的最新版本号（"2.4.4"）。空/null = 目前没有待提示的更新。
         /// ⚠️ 存它是为了**红点能跨会话保持**：检查只在启动时做，而「关于」窗口是后来才打开的，
         ///    打开时不能再去查一次（会卡一下 UI），只能读这里。
         /// </summary>
@@ -179,6 +466,23 @@ namespace GeZi
 
         /// <summary>用户点过「忽略此版本」的版本号。与 <see cref="UpdateLatestVersion"/> 相同则不再提示。</summary>
         public string UpdateIgnoredVersion { get; set; }
+
+        /// <summary>
+        /// 🚨 2026-11-07：上次「阿里自动续期失败」的时刻（UTC Ticks），0 = 从未失败。
+        /// 阿里凭证长期失效时，原来每次启动都会白开一次 WebView2 内嵌登录（50 秒超时），
+        /// 与启动期的登录验证/目录加载抢 UI 线程 → 启动与切换卡顿。
+        /// 失败后把冷却期持久化，重启后仍在冷却期内就直接跳过；续期成功清零。
+        /// </summary>
+        public long AliyunRenewFailedTicks { get; set; }
+
+        /// <summary>
+        /// 🚨 2026-11-14：上次「迅雷自动续期失败」的时刻（UTC Ticks），0 = 从未失败。
+        /// 与 <see cref="AliyunRenewFailedTicks"/> 同构：迅雷的 refresh_token 是**单次有效、
+        /// 用一次就轮换**的（无论成败服务端都可能作废旧值），失败后必须冷却，否则每次
+        /// 四卡实测失败都白耗一次 refresh_token，把"还能救"的账号硬耗成"必须重新登录"。
+        /// 失败后把冷却期持久化，重启后仍在冷却期内就直接跳过；续期成功清零。
+        /// </summary>
+        public long XunleiRenewFailedTicks { get; set; }
     }
 
     /// <summary>主窗口「关闭」按钮的行为。</summary>
@@ -263,6 +567,14 @@ namespace GeZi
             lock (IoLock) { return LoadCore(); }
         }
 
+        private static AppSettings TryReadSettings(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+                return null;
+            using (var fs = File.OpenRead(path))
+                return Ser.Deserialize(fs) as AppSettings;
+        }
+
         private static AppSettings LoadCore()
         {
             LastError = null;
@@ -271,36 +583,98 @@ namespace GeZi
             {
                 if (File.Exists(FilePath))
                 {
-                    s = LoadFileWithBackup(FilePath) ?? s;
+                    var loaded = TryReadSettings(FilePath);
+                    if (loaded != null)
+                        s = loaded;
                 }
                 else
                 {
                     // 便携路径没文件时，兜底再看一眼 %LOCALAPPDATA%，实现两种位置互认
                     string alt = Path.Combine(Util.GetLocalAppDataDir(), "GeZi.config.xml");
-                    if (File.Exists(alt))
-                    {
-                        s = LoadFileWithBackup(alt) ?? s;
-                    }
+                    var loaded = TryReadSettings(alt);
+                    if (loaded != null)
+                        s = loaded;
                 }
             }
             catch (Exception ex)
             {
                 LastError = ex.Message;
+                // 主檔損毀時先將壞檔留檔，再嘗試從 .bak 復原，最後才降級為預設值。
+                TryQuarantineBrokenConfig();
+                try
+                {
+                    var backup = TryReadSettings(AtomicFile.BackupPath(FilePath));
+                    if (backup != null)
+                        s = backup;
+                }
+                catch
+                {
+                }
             }
 
             // 兼容旧版明文 Cookie：解出来是明文就原样用，下次 Save 时会被自动加密
             s.Cookie = SecretProtector.Unprotect(s.Cookie);
+            // 多网盘凭证同样处理：这些是「能登我账号」的东西，绝不能明文落盘。
+            s.UcCookie = SecretProtector.Unprotect(s.UcCookie);
+            s.AliyunRefreshToken = SecretProtector.Unprotect(s.AliyunRefreshToken);
+            s.AliyunAccessToken = SecretProtector.Unprotect(s.AliyunAccessToken);
+            s.XunleiPanToken = SecretProtector.Unprotect(s.XunleiPanToken);
+            s.XunleiCaptchaToken = SecretProtector.Unprotect(s.XunleiCaptchaToken);
+            s.XunleiRefreshToken = SecretProtector.Unprotect(s.XunleiRefreshToken);
+            // 网页登录那套 refresh_token 同样是长期凭证，一样加密。
+            s.XunleiWebRefreshToken = SecretProtector.Unprotect(s.XunleiWebRefreshToken);
+            // 阿里设备私钥等同于「这台机器的设备身份」，能签出有效设备会话，同样加密保存。
+            s.AliyunDevicePrivateKey = SecretProtector.Unprotect(s.AliyunDevicePrivateKey);
             // 并发上限与核心层的 MaxRealConcurrency 保持一致。
-            // 旧配置里可能存着 512/8192 这类超出范围的值，读进来时夹到有效范围，
-            // 免得 UI 上落不到任何一个合法档位。上限取自核心层常量，避免两处失配。
+            // 旧配置里可能存着 512/8192 这类超出范围的值，读进来时夹到有效范围。
+            // 🚨 2026-11-07：本字段已降级为「per-pan 都没配置时的回落基准」，
+            //    不再直接等于"当前生效并发数"（设置页的全局下拉已删）。
+            //    夹取范围仍保留，因为 ThreadsFor → DefaultThreadsFor 会读它。
             if (s.Threads <= 0) s.Threads = 256;   // 与上面 Threads 的默认值保持一致
-            if (s.Threads > GeZi.Core.Download.SegmentedDownloader.MaxRealConcurrency)
-                s.Threads = GeZi.Core.Download.SegmentedDownloader.MaxRealConcurrency;
+            if (s.Threads > GeZi.DownloadEngine.Planning.ChunkSplitter.MaxRealConcurrency)
+                s.Threads = GeZi.DownloadEngine.Planning.ChunkSplitter.MaxRealConcurrency;
+            // 机械盘上限：老配置文件里没有这个字段，反序列化后是 0 —— 必须补默认值，
+            // 否则会变成「机械盘 0 条连接」直接下不动。
+            if (s.HddMaxConcurrency <= 0) s.HddMaxConcurrency = 128;
+            if (s.HddMaxConcurrency > GeZi.DownloadEngine.Planning.ChunkSplitter.MaxRealConcurrency)
+                s.HddMaxConcurrency = GeZi.DownloadEngine.Planning.ChunkSplitter.MaxRealConcurrency;
             if (s.ConcurrentTasks <= 0) s.ConcurrentTasks = 3;
             // 老配置（没有 ClipboardAutoParseSet 节点）→ 按默认值「开」，
             // 而不是让 default(bool) 的 false 把功能悄悄关掉。见该属性的注释。
             if (!s.ClipboardAutoParseSet) s.ClipboardAutoParse = true;
             return s;
+        }
+
+        /// <summary>
+        /// 把读不动的配置文件改名留档（<c>GeZi.config.xml.broken-yyyyMMddHHmmss</c>）。
+        /// <para>
+        /// 目的只有一个：<b>别让下一次保存把用户的原始配置覆盖掉</b>。
+        /// 读失败意味着内存里是一份全默认值，这时候任何 Save 都是破坏性的；
+        /// 把原件挪走，至少 Cookie / 刷新令牌还能从里面手工救回来。
+        /// </para>
+        /// <para>改名本身失败也不能影响启动 —— 全程吞异常。</para>
+        /// </summary>
+        private static void TryQuarantineBrokenConfig()
+        {
+            try
+            {
+                if (!File.Exists(FilePath))
+                    return;
+                string dest = FilePath + ".broken-" + DateTime.Now.ToString("yyyyMMddHHmmss");
+                // 极端情况下同一秒内重复失败：加序号，绝不覆盖已有的留档
+                int n = 1;
+                while (File.Exists(dest))
+                {
+                    dest = FilePath + ".broken-" + DateTime.Now.ToString("yyyyMMddHHmmss") + "-" + n;
+                    n++;
+                }
+                File.Move(FilePath, dest);
+                LastError = (LastError ?? "") + "；原配置已留档为 " + Path.GetFileName(dest);
+            }
+            catch
+            {
+                // 挪不动就算了，至少 LastError 里还有原始异常信息
+            }
         }
 
         /// <summary>写配置。加锁 —— 见 <see cref="IoLock"/> 的说明（并发写会丢设置）。</summary>
@@ -316,42 +690,63 @@ namespace GeZi
                 return;
 
             string rawCookie = s.Cookie;   // 内存中始终明文，落盘前临时加密
+            // 多网盘凭证：同样「内存明文、落盘加密」，Save 后必须原样还原，
+            // 否则调用方手里的对象会被污染（下次再 Save 就会二次加密，解不回来）。
+            string rawUcCookie = s.UcCookie;
+            string rawAliToken = s.AliyunRefreshToken;
+            string rawAliAccess = s.AliyunAccessToken;
+            string rawXlToken = s.XunleiPanToken;
+            string rawXlCaptcha = s.XunleiCaptchaToken;
+            string rawXlRefresh = s.XunleiRefreshToken;
+            string rawXlWebRefresh = s.XunleiWebRefreshToken;
+            string rawAliDeviceKey = s.AliyunDevicePrivateKey;
+            string tmpPath = FilePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
                 s.Cookie = SecretProtector.Protect(rawCookie);
+                s.UcCookie = SecretProtector.Protect(rawUcCookie);
+                s.AliyunRefreshToken = SecretProtector.Protect(rawAliToken);
+                s.AliyunAccessToken = SecretProtector.Protect(rawAliAccess);
+                s.XunleiPanToken = SecretProtector.Protect(rawXlToken);
+                s.XunleiCaptchaToken = SecretProtector.Protect(rawXlCaptcha);
+                s.XunleiRefreshToken = SecretProtector.Protect(rawXlRefresh);
+                s.XunleiWebRefreshToken = SecretProtector.Protect(rawXlWebRefresh);
+                s.AliyunDevicePrivateKey = SecretProtector.Protect(rawAliDeviceKey);
                 // 落过盘就置位：下次 Load 才能区分"用户主动关掉了"与"老配置里没这个节点"
                 // （见 ClipboardAutoParseSet 的注释）。放在这里而不是各个调用点，
                 // 是为了覆盖所有写盘路径，避免漏一处就退回"默认关"。
                 s.ClipboardAutoParseSet = true;
 
-                // 同目录暂存 + Flush + File.Replace 原子替换，并保留 .bak 备份：
-                // 避免写一半断电/异常留下半截 XML，下次启动 Load 抛异常、用户设置全丢。
-                AtomicFile.Write(FilePath, fs => Ser.Serialize(fs, s));
+                // 先写临时文件再原子替换：避免写一半断电/异常留下半截 XML，
+                // 下次启动 Load 直接抛异常、用户设置全丢。
+                using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    Ser.Serialize(fs, s);
+                    fs.Flush(true);
+                }
+
+                // 一次 Replace，並保留 .bak 備份。
+                if (File.Exists(FilePath))
+                    File.Replace(tmpPath, FilePath, AtomicFile.BackupPath(FilePath), true);
+                else
+                    File.Move(tmpPath, FilePath);
             }
             catch (Exception ex)
             {
                 LastError = ex.Message;
+                try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
             }
             finally
             {
                 s.Cookie = rawCookie;   // 还原内存明文，调用方拿到的对象不被污染
-            }
-        }
-
-        /// <summary>读主档；主档损毁时改读 .bak 备份（没有备份才把原例外抛出）。</summary>
-        private static AppSettings LoadFileWithBackup(string path)
-        {
-            try
-            {
-                using (var fs = File.OpenRead(path))
-                    return Ser.Deserialize(fs) as AppSettings;
-            }
-            catch
-            {
-                string backup = path + ".bak";
-                if (!File.Exists(backup)) throw;
-                using (var fs = File.OpenRead(backup))
-                    return Ser.Deserialize(fs) as AppSettings;
+                s.UcCookie = rawUcCookie;
+                s.AliyunRefreshToken = rawAliToken;
+                s.AliyunAccessToken = rawAliAccess;
+                s.XunleiPanToken = rawXlToken;
+                s.XunleiCaptchaToken = rawXlCaptcha;
+                s.XunleiRefreshToken = rawXlRefresh;
+                s.XunleiWebRefreshToken = rawXlWebRefresh;
+                s.AliyunDevicePrivateKey = rawAliDeviceKey;
             }
         }
     }

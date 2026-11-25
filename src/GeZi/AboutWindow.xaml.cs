@@ -1,15 +1,15 @@
-﻿// GeZi —— 夸克网盘下载器 (Quark netdisk downloader)
+// GeZi —— 多网盘下载器 (Multi-cloud downloader)
 // Copyright (C) 2026  Yi Yuan
 // This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU General Public License as published by
+// it under the terms of the GNU Affero General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
 // This program is distributed in the hope that it will be useful,
 // but WITHOUT ANY WARRANTY; without even the implied warranty of
 // MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU General Public License for more details.
-// You should have received a copy of the GNU General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// GNU Affero General Public License for more details.
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/agpl-3.0>.
 
 using System;
 using System.Reflection;
@@ -18,7 +18,15 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using GeZi.Providers;
+using GeZi.Providers.Quark;
+using GeZi.Providers.Uc;
+using GeZi.Providers.Aliyun;
+using GeZi.Providers.Xunlei;
+using GeZi.Providers.Shared;
+using GeZi.Providers.Qr;
 
+using GeZi.Services;
 namespace GeZi
 {
     /// <summary>
@@ -53,8 +61,9 @@ namespace GeZi
         /// </remarks>
         private static readonly string[,] Features =
         {
+            { UiText.Get("String.Code.AboutWindow.xaml.079bf86784"), UiText.Get("String.Code.AboutWindow.xaml.e62061b57b") },
             { UiText.Get("String.Code.AboutWindow.xaml.fbb34193ee"), UiText.Get("String.Code.AboutWindow.xaml.04b94c4be8") },
-            { UiText.Get("String.Code.AboutWindow.xaml.aca8bee886"), UiText.Get("String.Code.AboutWindow.xaml.a37cb4bf3a") },
+            { UiText.Get("String.Code.AboutWindow.xaml.aca8bee886"), UiText.Get("String.Code.AboutWindow.xaml.ef50636722") },
             { UiText.Get("String.Code.AboutWindow.xaml.c59437e36d"), UiText.Get("String.Code.AboutWindow.xaml.dd0658a10e") },
             { UiText.Get("String.Code.AboutWindow.xaml.c3e078ebae"), UiText.Get("String.Code.AboutWindow.xaml.b73355e673") },
             { UiText.Get("String.Code.AboutWindow.xaml.fb014fb110"), UiText.Get("String.Code.AboutWindow.xaml.27b030ca22") },
@@ -71,8 +80,7 @@ namespace GeZi
             try
             {
                 var ver = Assembly.GetExecutingAssembly().GetName().Version;
-                // 第 4 段是繁中版修訂號：有的話顯示成 v2.3.1-zh-Hant.1，與 Release tag 一致
-                VersionPillText.Text = ver == null ? "v2.3.1"
+                VersionPillText.Text = ver == null ? "v2.4.4"
                     : ver.Revision > 0 ? "v" + ver.ToString(3) + "-zh-Hant." + ver.Revision
                     : "v" + ver.ToString(3);
             }
@@ -173,8 +181,8 @@ namespace GeZi
             catch (Exception ex)
             {
                 AppDialog.Show(this,
-                    UiText.Get("String.Code.AboutWindow.xaml.60562a2f24") + ex.Message
-                    + UiText.Get("String.Code.AboutWindow.xaml.cc9e6a5db8") + UpdateService.ReleasesPageUrl,
+                    UiText.Get("String.Code.AboutWindow.xaml.60562a2f24") + ErrorText.Describe(ex)
+                    + UiText.Get("String.Code.AboutWindow.xaml.434702d0a8") + UpdateService.ReleasesPageUrl,
                     UiText.Get("String.Code.AboutWindow.xaml.69a389e735"), MessageBoxButton.OK, MessageBoxImage.Warning);
             }
             finally
@@ -192,7 +200,7 @@ namespace GeZi
         /// 打开「更新详情」窗口。
         /// 抽出来是因为有两个入口：「检查更新」按钮，以及启动气泡跳过来的场景。
         /// </summary>
-        private void OpenUpdatePrompt(GeZi.Core.Update.GitHubRelease m)
+        private void OpenUpdatePrompt(GeZi.Services.GitHubRelease m)
         {
             if (m == null) return;
 
@@ -285,22 +293,32 @@ namespace GeZi
         /// <summary>点赞赏码 → 弹一个放大的窗口（和 Flet 版的「赞赏支持」弹窗同一个意思）。</summary>
         private void OnQrClick(object sender, RoutedEventArgs e)
         {
-            try { ShowReward(); } catch { }
+            try { ShowReward(this); } catch { }
         }
 
-        private void ShowReward()
+        /// <summary>
+        /// 只弹「赞赏码」小窗（**不打开整个关于窗口**）。
+        /// <para>
+        /// 🚨 2026-11-03 用户实测：「点赞赏支持为什么弹出旧版关于界面？」
+        /// 根因是主窗口的 <c>OnAboutReward</c> 直接 <c>new AboutWindow().ShowDialog()</c> ——
+        /// 把整个关于窗口（品牌区 + 功能特性 + 赞赏码）都弹出来了。
+        /// 赞赏入口只该给赞赏码，所以把这段逻辑抽成**静态方法**，主窗口直接调用。
+        /// </para>
+        /// </summary>
+        public static void ShowReward(Window owner)
         {
             var win = new Window
             {
-                Owner = this,
+                Owner = owner,
                 Title = UiText.Get("String.Code.AboutWindow.xaml.c43224900a"),
                 WindowStyle = WindowStyle.None,
                 ResizeMode = ResizeMode.NoResize,
                 SizeToContent = SizeToContent.WidthAndHeight,
                 ShowInTaskbar = false,
                 WindowStartupLocation = WindowStartupLocation.CenterOwner,
-                Background = (Brush)FindResource("SurfaceBrush"),
-                FontFamily = (FontFamily)FindResource("AppFontFamily"),
+                // ⚠️ 静态方法里没有实例 FindResource，统一走 Application.Current。
+                Background = (Brush)Application.Current.FindResource("SurfaceBrush"),
+                FontFamily = (FontFamily)Application.Current.FindResource("AppFontFamily"),
                 SnapsToDevicePixels = true,
                 UseLayoutRounding = true,
             };
@@ -331,7 +349,7 @@ namespace GeZi
                 MinWidth = 96,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 Margin = new Thickness(0, 14, 0, 0),
-                Style = FindResource("PrimaryButton") as Style,
+                Style = Application.Current.FindResource("PrimaryButton") as Style,
             };
             close.Click += (s2, e2) => { try { win.Close(); } catch { } };
 
@@ -342,7 +360,7 @@ namespace GeZi
                 FontSize = 14,
                 FontWeight = FontWeights.SemiBold,
                 HorizontalAlignment = HorizontalAlignment.Center,
-                Foreground = (Brush)FindResource("TextPrimaryBrush"),
+                Foreground = (Brush)Application.Current.FindResource("TextPrimaryBrush"),
             });
             panel.Children.Add(new TextBlock
             {
@@ -350,14 +368,14 @@ namespace GeZi
                 FontSize = 11,
                 Margin = new Thickness(0, 4, 0, 10),
                 HorizontalAlignment = HorizontalAlignment.Center,
-                Foreground = (Brush)FindResource("TextTertiaryBrush"),
+                Foreground = (Brush)Application.Current.FindResource("TextTertiaryBrush"),
             });
             panel.Children.Add(img);
             panel.Children.Add(close);
 
             win.Content = new Border
             {
-                BorderBrush = (Brush)FindResource("BorderBrushSoft"),
+                BorderBrush = (Brush)Application.Current.FindResource("BorderBrushSoft"),
                 BorderThickness = new Thickness(1),
                 Child = panel,
             };

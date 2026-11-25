@@ -1,4 +1,4 @@
-﻿<Window x:Class="GeZi.UpdatePromptWindow"
+<Window x:Class="GeZi.UpdatePromptWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
@@ -89,6 +89,7 @@
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <Button Grid.Column="0" Content="{DynamicResource String.UpdatePromptWindow.Button.Content.aebc24a9}" Click="OnIgnoreClick"
                             AutomationProperties.Name="{DynamicResource String.UpdatePromptWindow.Button.AutomationName.aebc24a9}"
@@ -99,10 +100,17 @@
                             AutomationProperties.Name="{DynamicResource String.UpdatePromptWindow.Button.AutomationName.994c4d38}"
                             Style="{StaticResource GhostButton}"
                             MinWidth="84" Margin="0,0,10,0"/>
-                    <Button Grid.Column="3" Content="{DynamicResource String.UpdatePromptWindow.Button.Content.5916c66d}" Click="OnDownloadClick"
-                            AutomationProperties.Name="{DynamicResource String.UpdatePromptWindow.Button.AutomationName.6a2c706b}"
+                    <Button Grid.Column="3" Content="{DynamicResource String.UpdatePromptWindow.DownloadBtn.Content.031b7e27}" Click="OnDownloadClick"
+                            x:Name="DownloadBtn"
+                            AutomationProperties.Name="{DynamicResource String.UpdatePromptWindow.DownloadBtn.AutomationName.4ff03d70}"
                             Style="{StaticResource GhostButton}"
-                            MinWidth="96" ToolTip="{DynamicResource String.UpdatePromptWindow.Button.ToolTip.505c77fa}"/>
+                            MinWidth="96" Margin="0,0,10,0"
+                            ToolTip="{DynamicResource String.UpdatePromptWindow.DownloadBtn.ToolTip.7ac346c8}"/>
+                    <Button Grid.Column="4" Content="{DynamicResource String.UpdatePromptWindow.OpenPageBtn.Content.5916c66d}" Click="OnOpenPageClick"
+                            x:Name="OpenPageBtn"
+                            AutomationProperties.Name="{DynamicResource String.UpdatePromptWindow.OpenPageBtn.AutomationName.6a2c706b}"
+                            Style="{StaticResource GhostButton}"
+                            MinWidth="96" ToolTip="{DynamicResource String.UpdatePromptWindow.OpenPageBtn.ToolTip.505c77fa}"/>
                 </Grid>
             </StackPanel>
         </StackPanel>

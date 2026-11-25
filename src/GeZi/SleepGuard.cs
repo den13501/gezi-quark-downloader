@@ -1,19 +1,27 @@
-﻿// GeZi —— 夸克网盘下载器 (Quark netdisk downloader)
+// GeZi —— 多网盘下载器 (Multi-cloud downloader)
 // Copyright (C) 2026  Yi Yuan
 // This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU General Public License as published by
+// it under the terms of the GNU Affero General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
 // This program is distributed in the hope that it will be useful,
 // but WITHOUT ANY WARRANTY; without even the implied warranty of
 // MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU General Public License for more details.
-// You should have received a copy of the GNU General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// GNU Affero General Public License for more details.
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/agpl-3.0>.
 
 using System;
 using System.Windows;
+using GeZi.Providers;
+using GeZi.Providers.Quark;
+using GeZi.Providers.Uc;
+using GeZi.Providers.Aliyun;
+using GeZi.Providers.Xunlei;
+using GeZi.Providers.Shared;
+using GeZi.Providers.Qr;
 
+using GeZi.Services;
 namespace GeZi
 {
     /// <summary>
@@ -84,7 +92,7 @@ namespace GeZi
                 {
                     Version = NativeMethods.POWER_REQUEST_CONTEXT_VERSION,
                     Flags = NativeMethods.POWER_REQUEST_CONTEXT_SIMPLE_STRING,
-                    SimpleReasonString = UiText.Get("String.Code.SleepGuard.PowerReason"),
+                    SimpleReasonString = "GeZi: 正在下载，需要保持系统运行",
                 };
                 var h = NativeMethods.PowerCreateRequest(ref ctx);
                 if (h != IntPtr.Zero && h != new IntPtr(-1))
@@ -167,16 +175,16 @@ namespace GeZi
                 // 两条路都不通：记一次就放弃，之后不再尝试。
                 _failed = true;
                 _blocking = false;
-                Say(UiText.Get("String.Code.SleepGuard.Failed"));
+                Say("阻止系统休眠失败（不影响下载）。");
                 return;
             }
 
             _blocking = block;
 
             if (block)
-                Say(UiText.Get("String.Code.SleepGuard.Enabled"));
+                Say("有任务在下载，已阻止系统休眠（任务跑完会自动恢复）。");
             else
-                Say(UiText.Get("String.Code.SleepGuard.Disabled"));
+                Say("任务已全部结束，已恢复系统自动休眠。");
         }
 
         /// <summary>释放保活并关闭句柄（退出时调用；不调也会随进程退出自动释放）。</summary>

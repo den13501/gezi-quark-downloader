@@ -10,7 +10,7 @@
         Background="Transparent"
         ShowInTaskbar="False"
         WindowStartupLocation="CenterOwner"
-        FontFamily="Microsoft JhengHei UI, Microsoft JhengHei, Segoe UI"
+        FontFamily="Microsoft YaHei UI, Microsoft YaHei, Segoe UI"
         SnapsToDevicePixels="True">
 
     <!--

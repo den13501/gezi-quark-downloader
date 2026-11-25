@@ -1,15 +1,15 @@
-﻿// GeZi —— 夸克网盘下载器 (Quark netdisk downloader)
+// GeZi —— 多网盘下载器 (Multi-cloud downloader)
 // Copyright (C) 2026  Yi Yuan
 // This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU General Public License as published by
+// it under the terms of the GNU Affero General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
 // This program is distributed in the hope that it will be useful,
 // but WITHOUT ANY WARRANTY; without even the implied warranty of
 // MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU General Public License for more details.
-// You should have received a copy of the GNU General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// GNU Affero General Public License for more details.
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/agpl-3.0>.
 
 using System;
 using System.Collections.Generic;
@@ -17,7 +17,16 @@ using System.IO;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
 using System.Text;
+using GeZi.Core.Support;
+using GeZi.Providers;
+using GeZi.Providers.Quark;
+using GeZi.Providers.Uc;
+using GeZi.Providers.Aliyun;
+using GeZi.Providers.Xunlei;
+using GeZi.Providers.Shared;
+using GeZi.Providers.Qr;
 
+using GeZi.Services;
 namespace GeZi
 {
     /// <summary>一条下载历史记录。字段与 Python 版 records 对齐。</summary>
@@ -65,6 +74,30 @@ namespace GeZi
         /// 会变成谎话（明明是上周解析的，却写着"今天"）。
         /// </summary>
         [DataMember(Order = 7)] public bool Pinned { get; set; }
+
+        /// <summary>
+        /// 这条分享属于哪家网盘（<c>GeZi.Core.Api.PanKind</c> 的整数值，默认 0 = 夸克）。
+        /// 历史面板要用它决定「失效校验」走哪套接口 —— 拿夸克客户端去探阿里分享
+        /// 会一律抛异常，把好链接标成「已失效」。旧文件没有这个字段时反序列化为 0（夸克），
+        /// 与加入这个字段之前的实际行为一致。
+        /// </summary>
+        [DataMember(Order = 8)] public int PanKind { get; set; }
+
+        /// <summary>
+        /// 上次校验出来的**有效性**结论，落盘保存：<c>0</c> = 还不知道，<c>1</c> = 有效，<c>2</c> = 已失效。
+        /// <para>
+        /// 🚨 2026-10-26 用户反馈「为什么只显示一次哪个链接失效了，后面再打开就不显示了」。
+        /// 根因：原来结论只存在内存里（<c>_historyProbedAt</c> 只记时刻、不记结论），
+        /// 面板一重建就是一批全新的行，标签默认 Collapsed；而 10 分钟缓存又让校验被跳过，
+        /// 于是「第一次探测标红 → 关掉再开 → 什么都不显示」。
+        /// 结论落盘之后，重开面板（甚至重启软件）都能立刻看到上次的判定。
+        /// </para>
+        /// 旧 state.json 没有这两个字段 → 反序列化成 0 / null，等价于「还没探过」，行为不变。
+        /// </summary>
+        [DataMember(Order = 9)] public int Validity { get; set; }
+
+        /// <summary>上面那次结论的时刻（"yyyy-MM-dd HH:mm:ss"），用来做跨会话的缓存有效期。</summary>
+        [DataMember(Order = 10)] public string ValidityAt { get; set; }
     }
 
     /// <summary>
@@ -86,6 +119,38 @@ namespace GeZi
         /// 而且每条都要在面板里画出来。
         /// </summary>
         private const int MaxShareHistory = 50;
+
+        /// <summary>
+        /// 整个 state.json 的读改写互斥锁。
+        /// <para>
+        /// 🚨 2026-10-28 补：这是项目里**唯一**没有锁的持久化点
+        /// （<c>SettingsStore.IoLock</c>、<c>AccountStore.Locker</c>、<c>LogStore.Gate</c> 都有）。
+        /// </para>
+        /// <para>
+        /// 竞态双方是真实存在的：
+        /// ① <c>MainWindow.Pending.SyncPending</c> 在 UI 线程调 <c>SetPending</c>；
+        /// ② <c>MainWindow.History</c> 里分享有效性校验跑在
+        ///   <c>await Task.WhenAll(...).ConfigureAwait(false)</c> 之后的**线程池线程**上，
+        ///   调 <c>SetShareValidity</c>。
+        /// </para>
+        /// <para>
+        /// 每个方法都是「Load 整份 → 改一块 → Save 整份」，两份整表没有锁就会
+        /// 后写者用**陈旧快照**覆盖前者 —— 表现就是「刚保存的未完成任务凭空消失」。
+        /// </para>
+        /// <para>
+        /// 只锁**改**操作，不锁纯读（<c>GetHistory</c>/<c>GetPending</c> 等）：
+        /// 读路径每次 Load 都从磁盘新建一个 State 对象，不存在共享可变对象；
+        /// 而 Save 用 GUID 临时文件 + File.Replace 原子替换，读到的要么是旧版要么是新版。
+        /// </para>
+        /// </summary>
+        private static readonly object Gate = new object();
+
+        /// <summary>
+        /// 可选的日志出口（由 <c>MainWindow</c> 启动时挂上）。
+        /// 历史记录读坏属于「用户该知道」的事，但这个类本身不依赖任何 UI，
+        /// 所以用可空回调，没挂就当哑巴。
+        /// </summary>
+        public static Action<string> LogSink { get; set; }
 
         [DataContract]
         private sealed class State
@@ -112,23 +177,47 @@ namespace GeZi
             }
         }
 
+        private static State TryReadState(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+                return null;
+            using (var fs = File.OpenRead(path))
+            {
+                var ser = new DataContractJsonSerializer(typeof(State));
+                var s = ser.ReadObject(fs) as State;
+                if (s == null) return null;
+                if (s.Records == null) s.Records = new List<HistoryRecord>();
+                if (s.Pending == null) s.Pending = new List<PendingTask>();
+                if (s.Shares == null) s.Shares = new List<ShareHistoryEntry>();
+                // 状态文件里存的 Url/Token/Stoken/Passcode 是 DPAPI 密文；
+                // 内存中恢复成明文，UI 与续传逻辑无需感知加密细节。
+                DecryptSecrets(s);
+                return s;
+            }
+        }
+
         private static State Load()
         {
             try
             {
-                if (File.Exists(StatePath))
+                var s = TryReadState(StatePath);
+                if (s != null)
+                    return s;
+            }
+            catch (Exception ex)
+            {
+                // 主檔讀取失敗時先嘗試從 .bak 復原，並將損毀的主檔留檔，避免覆蓋救回的資料。
+                QuarantineBrokenState(ex);
+                try
                 {
-                    var s = ReadState(StatePath);
-                    if (s != null)
-                    {
-                        if (s.Records == null) s.Records = new List<HistoryRecord>();
-                        if (s.Pending == null) s.Pending = new List<PendingTask>();
-                        if (s.Shares == null) s.Shares = new List<ShareHistoryEntry>();
-                        return s;
-                    }
+                    var backup = TryReadState(AtomicFile.BackupPath(StatePath));
+                    if (backup != null)
+                        return backup;
+                }
+                catch
+                {
                 }
             }
-            catch { }
             return new State
             {
                 Records = new List<HistoryRecord>(),
@@ -137,35 +226,164 @@ namespace GeZi
             };
         }
 
-        private static void Save(State s)
+        /// <summary>
+        /// 把读不动的 <c>GeZi.state.json</c> 改名留档（<c>.broken-yyyyMMddHHmmss</c>）。
+        /// 绝不覆盖已有的留档，失败就静默放弃 —— 这里本身已经在异常路径上，
+        /// 再抛一次只会把问题放大成「连界面都打不开」。
+        /// </summary>
+        private static void QuarantineBrokenState(Exception cause)
         {
             try
             {
-                // 原子写并保留 .bak：避免写一半留下半截 JSON 导致下次读崩。
-                AtomicFile.Write(StatePath, fs =>
-                {
-                    var ser = new DataContractJsonSerializer(typeof(State));
-                    ser.WriteObject(fs, s);
-                });
-            }
-            catch { }
-        }
+                string path = StatePath;
+                if (!File.Exists(path)) return;
 
-        /// <summary>读主档；主档损毁时改读 .bak 备份（没有备份才把原例外抛出）。</summary>
-        private static State ReadState(string path)
-        {
-            try
-            {
-                using (var fs = File.OpenRead(path))
-                    return new DataContractJsonSerializer(typeof(State)).ReadObject(fs) as State;
+                string stamp = DateTime.Now.ToString("yyyyMMddHHmmss");
+                string target = path + ".broken-" + stamp;
+                int n = 1;
+                while (File.Exists(target))
+                {
+                    target = path + ".broken-" + stamp + "-" + n;
+                    n++;
+                }
+                File.Move(path, target);
+
+                // 留档成功 → 之后写的都是新文件，不会覆盖用户原有记录。
+                // 原始异常文本不写进日志（可能含路径），只记一句人话。
+                LogSink?.Invoke("历史记录文件读不动（" + cause.GetType().Name +
+                                "），已留档为 " + Path.GetFileName(target) + "，本次以空记录启动。");
             }
             catch
             {
-                string backup = path + ".bak";
-                if (!File.Exists(backup)) throw;
-                using (var fs = File.OpenRead(backup))
-                    return new DataContractJsonSerializer(typeof(State)).ReadObject(fs) as State;
+                // 留档失败（文件被占用/无权限）：仍然降级成空状态，
+                // 至少保证程序能启动；用户原文件没被删。
             }
+        }
+
+        private static void Save(State s)
+        {
+            string tmp = null;
+            Action restore = null;
+            try
+            {
+                string path = StatePath;
+                // 唯一临时文件 + Flush(true) + 一次 Replace：
+                // 旧实现“删原文件再 Move”，删除与移动之间断电会同时丢掉旧记录和新记录。
+                tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                // 落盘前把敏感字段临时换成密文；finally 里立刻恢复内存明文。
+                restore = EncryptSecrets(s);
+                using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    var ser = new DataContractJsonSerializer(typeof(State));
+                    ser.WriteObject(fs, s);
+                    fs.Flush(true);
+                }
+                if (File.Exists(path))
+                    File.Replace(tmp, path, AtomicFile.BackupPath(path), true);
+                else
+                    File.Move(tmp, path);
+            }
+            catch
+            {
+                try { if (!string.IsNullOrEmpty(tmp)) File.Delete(tmp); } catch { }
+            }
+            finally
+            {
+                if (restore != null)
+                {
+                    try { restore(); } catch { }
+                }
+            }
+        }
+
+        // ---------------- 敏感字段加解密 ----------------
+        //
+        // 状态文件里 Url/Token/Stoken/Passcode 是可以直接换链的凭证，等价于密码；
+        // 用与 Cookie 相同的 DPAPI（CurrentUser）加密。内存中保持明文，
+        // 只在序列化那一刻临时替换，序列化结束立即还原。
+
+        /// <summary>把密文字段解回明文。旧版明文（无 enc: 前缀）原样保留。</summary>
+        private static void DecryptSecrets(State s)
+        {
+            if (s == null) return;
+            if (s.Pending != null)
+            {
+                foreach (var p in s.Pending)
+                {
+                    if (p == null) continue;
+                    p.Url = SecretProtector.UnprotectField(p.Url);
+                    p.Token = SecretProtector.UnprotectField(p.Token);
+                    p.Stoken = SecretProtector.UnprotectField(p.Stoken);
+                    p.Passcode = SecretProtector.UnprotectField(p.Passcode);
+                }
+            }
+            if (s.Shares != null)
+            {
+                foreach (var h in s.Shares)
+                {
+                    if (h == null) continue;
+                    h.Passcode = SecretProtector.UnprotectField(h.Passcode);
+                }
+            }
+        }
+
+        /// <summary>
+        /// 把敏感字段临时加密，返回“还原内存明文”的动作。
+        /// 加密失败时字段置空 —— fail-closed：宁可不保存这条记录，也不落明文。
+        /// </summary>
+        private static Action EncryptSecrets(State s)
+        {
+            var restore = new List<Action>();
+            if (s == null)
+                return () => { };
+
+            if (s.Pending != null)
+            {
+                foreach (var p in s.Pending)
+                {
+                    if (p == null) continue;
+                    var item = p;
+                    string url = item.Url, token = item.Token, stoken = item.Stoken, passcode = item.Passcode;
+                    restore.Add(() =>
+                    {
+                        item.Url = url;
+                        item.Token = token;
+                        item.Stoken = stoken;
+                        item.Passcode = passcode;
+                    });
+                    item.Url = SecureField(url);
+                    item.Token = SecureField(token);
+                    item.Stoken = SecureField(stoken);
+                    item.Passcode = SecureField(passcode);
+                }
+            }
+
+            if (s.Shares != null)
+            {
+                foreach (var h in s.Shares)
+                {
+                    if (h == null) continue;
+                    var item = h;
+                    string passcode = item.Passcode;
+                    restore.Add(() => { item.Passcode = passcode; });
+                    item.Passcode = SecureField(passcode);
+                }
+            }
+
+            return () =>
+            {
+                foreach (var r in restore)
+                {
+                    try { r(); } catch { }
+                }
+            };
+        }
+
+        private static string SecureField(string plain)
+        {
+            if (string.IsNullOrEmpty(plain)) return plain;
+            try { return SecretProtector.ProtectField(plain); }
+            catch { return ""; }   // DPAPI 不可用 → 不写明文
         }
 
         // ---------------- 历史记录 ----------------
@@ -181,25 +399,31 @@ namespace GeZi
         /// <summary>追加一条历史。超出上限时丢最旧的。</summary>
         public static void AddHistory(string name, string size, string path, string status)
         {
-            var s = Load();
-            s.Records.Add(new HistoryRecord
+            lock (Gate)
             {
-                Name = name,
-                Size = size,
-                Path = path,
-                Status = status,
-                Time = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
-            });
-            if (s.Records.Count > MaxRecords)
-                s.Records.RemoveRange(0, s.Records.Count - MaxRecords);
-            Save(s);
+                var s = Load();
+                s.Records.Add(new HistoryRecord
+                {
+                    Name = name,
+                    Size = size,
+                    Path = path,
+                    Status = status,
+                    Time = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
+                });
+                if (s.Records.Count > MaxRecords)
+                    s.Records.RemoveRange(0, s.Records.Count - MaxRecords);
+                Save(s);
+            }
         }
 
         public static void ClearHistory()
         {
-            var s = Load();
-            s.Records.Clear();
-            Save(s);
+            lock (Gate)
+            {
+                var s = Load();
+                s.Records.Clear();
+                Save(s);
+            }
         }
 
         // ---------------- 解析历史（按 h 唤出的面板用） ----------------
@@ -228,11 +452,13 @@ namespace GeZi
         ///    不能因为他又点了一次这条链接就悄悄取消。
         /// </summary>
         public static void AddShareHistory(string pwdId, string passcode, string startFid,
-            string name, bool isFolder)
+            string name, bool isFolder, int panKind = 0)
         {
             if (string.IsNullOrEmpty(pwdId)) return;
             try
             {
+                lock (Gate)
+                {
                 var s = Load();
                 bool wasPinned = false;
                 for (int i = s.Shares.Count - 1; i >= 0; i--)
@@ -251,11 +477,13 @@ namespace GeZi
                     Name = name ?? "",
                     IsFolder = isFolder,
                     Pinned = wasPinned,
+                    PanKind = panKind,
                     Time = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
                 });
                 if (s.Shares.Count > MaxShareHistory)
                     s.Shares.RemoveRange(0, s.Shares.Count - MaxShareHistory);
                 Save(s);
+                }
             }
             catch { }
         }
@@ -266,13 +494,50 @@ namespace GeZi
             if (string.IsNullOrEmpty(pwdId)) return;
             try
             {
+                lock (Gate)
+                {
+                    var s = Load();
+                    foreach (var e in s.Shares)
+                    {
+                        if (string.Equals(e.PwdId, pwdId, StringComparison.Ordinal))
+                            e.Pinned = pinned;
+                    }
+                    Save(s);
+                }
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// 把一批「分享是否有效」的校验结论落盘（0 未知 / 1 有效 / 2 失效）。
+        /// <para>
+        /// 一次探测可能同时得出好几条结论，这里**只写一次盘** —— 逐条 Save 会让
+        /// state.json 在一个面板打开期间被反复重写（每条一次全量序列化）。
+        /// </para>
+        /// 找不到对应 pwd_id 的（面板期间被删了）直接忽略。
+        /// </summary>
+        public static void SetShareValidity(IDictionary<string, int> results)
+        {
+            if (results == null || results.Count == 0) return;
+            try
+            {
+                lock (Gate)
+                {
                 var s = Load();
+                string now = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+                bool changed = false;
                 foreach (var e in s.Shares)
                 {
-                    if (string.Equals(e.PwdId, pwdId, StringComparison.Ordinal))
-                        e.Pinned = pinned;
+                    int v;
+                    if (e == null || e.PwdId == null) continue;
+                    if (!results.TryGetValue(e.PwdId, out v)) continue;
+                    if (e.Validity == v && !string.IsNullOrEmpty(e.ValidityAt)) continue;
+                    e.Validity = v;
+                    e.ValidityAt = now;
+                    changed = true;
                 }
-                Save(s);
+                if (changed) Save(s);
+                }
             }
             catch { }
         }
@@ -283,22 +548,61 @@ namespace GeZi
             if (string.IsNullOrEmpty(pwdId)) return;
             try
             {
-                var s = Load();
-                for (int i = s.Shares.Count - 1; i >= 0; i--)
+                lock (Gate)
                 {
-                    if (string.Equals(s.Shares[i].PwdId, pwdId, StringComparison.Ordinal))
-                        s.Shares.RemoveAt(i);
+                    var s = Load();
+                    for (int i = s.Shares.Count - 1; i >= 0; i--)
+                    {
+                        if (string.Equals(s.Shares[i].PwdId, pwdId, StringComparison.Ordinal))
+                            s.Shares.RemoveAt(i);
+                    }
+                    Save(s);
                 }
-                Save(s);
             }
             catch { }
         }
 
+        /// <summary>
+        /// 给某条解析历史改个显示名（用户在右键菜单里「重命名」用）。
+        /// <para>
+        /// 只改 <c>Name</c> 这个**显示用的名字**，不动 pwd_id / 提取码 / 起始 fid ——
+        /// 那几个是这条记录的「身份」，改了这条记录就再也点不开了。
+        /// </para>
+        /// </summary>
+        /// <returns>真的改到并写盘了才返回 true。</returns>
+        public static bool RenameShareHistory(string pwdId, string newName)
+        {
+            if (string.IsNullOrEmpty(pwdId)) return false;
+            string name = (newName ?? "").Trim();
+            if (name.Length == 0) return false;
+            try
+            {
+                lock (Gate)
+                {
+                    var s = Load();
+                    bool changed = false;
+                    foreach (var e in s.Shares)
+                    {
+                        if (string.Equals(e.PwdId, pwdId, StringComparison.Ordinal))
+                        {
+                            e.Name = name;
+                            changed = true;
+                        }
+                    }
+                    if (changed) Save(s);
+                    return changed;
+                }
+            }
+            catch { return false; }
+        }
         public static void ClearShareHistory()
         {
-            var s = Load();
-            s.Shares.Clear();
-            Save(s);
+            lock (Gate)
+            {
+                var s = Load();
+                s.Shares.Clear();
+                Save(s);
+            }
         }
 
         // ---------------- 未完成任务 ----------------
@@ -311,16 +615,22 @@ namespace GeZi
         /// <summary>整体覆盖未完成任务列表（由 UI 在任务状态变化时调用）。</summary>
         public static void SetPending(List<PendingTask> pending)
         {
-            var s = Load();
-            s.Pending = pending ?? new List<PendingTask>();
-            Save(s);
+            lock (Gate)
+            {
+                var s = Load();
+                s.Pending = pending ?? new List<PendingTask>();
+                Save(s);
+            }
         }
 
         public static void ClearPending()
         {
-            var s = Load();
-            s.Pending.Clear();
-            Save(s);
+            lock (Gate)
+            {
+                var s = Load();
+                s.Pending.Clear();
+                Save(s);
+            }
         }
     }
 
@@ -334,6 +644,41 @@ namespace GeZi
     /// 新增字段一律用 <c>Order &gt; 9</c>，且旧文件没有这些字段时反序列化为默认值
     /// （DataContractJsonSerializer 允许缺字段），保证向后兼容。
     /// </summary>
+    /// <summary>
+    /// 一条未完成任务的**来源类型** —— 决定续传时该怎么重新取直链。
+    /// <para>
+    /// 🚨 2026-11-03 新增：原来只有 FromShare 一个 bool，却要表达三种语义，
+    /// 结果阿里/迅雷分享被当成「需要分享凭证」，续传必然失败（用户实测）。
+    /// 拆成枚举后，每个分支的取链方式一目了然。
+    /// </para>
+    /// </summary>
+    public enum PendingSource
+    {
+        /// <summary>我的网盘里的自有文件：按 Fid 走 OwnDownloadLinks，不需要任何分享凭证。</summary>
+        OwnDrive = 0,
+
+        /// <summary>
+        /// 分享免转存（不写入网盘，直接从分享取链）。
+        /// <para>夸克/UC 需要 pwd_id + stoken + share_fid_token 三件套。</para>
+        /// </summary>
+        ShareNoSave = 1,
+
+        /// <summary>
+        /// 分享已转存到自己网盘（夸克/UC 的「转存→取直链」）。
+        /// <para>文件在网盘里，取链用 SavedFid（没有则退回 Fid），不需要 stoken。</para>
+        /// </summary>
+        ShareSaved = 2,
+
+        /// <summary>
+        /// 阿里/迅雷分享：provider 内部自己完成「转存→取直链」。
+        /// <para>
+        /// 🚨 这一类的记录里 PwdId/Stoken **天然为空**，
+        /// 所以判据**绝不能**要求它们 —— 这是 2026-11-02 那批续传失败的根因。
+        /// </para>
+        /// </summary>
+        ShareProvider = 3,
+    }
+
     [DataContract]
     public class PendingTask
     {
@@ -375,8 +720,143 @@ namespace GeZi
         /// </summary>
         [DataMember(Order = 16)] public string ShareRelDir { get; set; }
 
+        /// <summary>内容哈希；重启后续传仍用同一组期望值校验。</summary>
+        [DataMember(Order = 17)] public string Md5 { get; set; }
+        [DataMember(Order = 18)] public string Sha1 { get; set; }
+        [DataMember(Order = 19)] public string Sha256 { get; set; }
+
         /// <summary>写入模式是否为"边下边播"（独立分片+边合并）。</summary>
         [DataMember(Order = 14)] public bool StreamPlayMode { get; set; }
+
+        /// <summary>
+        /// 该任务来自哪个网盘。旧记录没有这个字段 → 反序列化得到 0 = 夸克，
+        /// 正好是历史数据的真实来源，所以天然向后兼容。
+        /// <para>续传时据此决定用哪个客户端重取直链，避免拿夸克客户端去请求 UC/阿里/迅雷。</para>
+        /// </summary>
+        [DataMember(Order = 20)] public int PanKindValue { get; set; }
+
+        // ==================== 2026-11-03：续传信息补全（Order > 20） ====================
+        // 🚨 为什么必须加这几项：原来只有 FromShare 一个 bool，却要表达**三种**语义 ——
+        //    ① 夸克/UC 免转存分享（要 pwd_id + stoken + share_fid_token）；
+        //    ② 夸克/UC 转存后取链（按新 fid 取，不需要 stoken）；
+        //    ③ 阿里/迅雷分享（provider 内部自己转存，**不需要 share_id**）。
+        //    一个 bool 分不清，续传就会判错分支 → 必然失败。
+        //    而且**原始分享链接从来没存过**，PwdId 一丢就永远找不回来。
+        // ⚠️ 全部 Order > 20 且旧文件缺这些字段时反序列化为默认值，向后兼容。
+        // ⚠️ FromShare 必须**继续正确赋值**：它同时是「旧代码读新记录」的兼容桥梁。
+
+        /// <summary>
+        /// 这条任务的**来源类型**（见 <see cref="PendingSource"/>）。
+        /// <para>
+        /// 旧记录没有这个字段 → 反序列化得 0（OwnDrive）。
+        /// 所以读取时**必须**走 <see cref="ResolveSource"/>，它会结合 FromShare/PanKindValue 推导，
+        /// 不能直接用这个字段。
+        /// </para>
+        /// </summary>
+        [DataMember(Order = 21)] public int Source { get; set; }
+
+        /// <summary>
+        /// 原始分享链接（完整 URL，含提取码若有）。
+        /// <para>
+        /// 🚨 这是「百分百能续传」的关键兜底：PwdId / stoken 都会过期或丢失，
+        /// 但只要还有**原始链接**，就能重新解析分享、重新拿全套凭证。
+        /// 旧记录里没有 → 空串，此时只能靠 PwdId。
+        /// </para>
+        /// </summary>
+        [DataMember(Order = 22)] public string ShareUrl { get; set; }
+
+        /// <summary>
+        /// 转存后的文件 fid（分享已转存到自己网盘时才有值）。
+        /// <para>
+        /// 夸克/UC 走「转存→取直链」时，真正的文件在用户网盘里，
+        /// 取链要用**这个** fid 而不是分享里的原 fid。
+        /// </para>
+        /// </summary>
+        [DataMember(Order = 23)] public string SavedFid { get; set; }
+
+        /// <summary>
+        /// 上一次续传失败的真实原因（人话，直接显示在界面上）。
+        /// <para>
+        /// 原来失败原因只在日志里闪一下，用户重开软件后什么都看不到，
+        /// 只知道「这条不能续传」却不知道为什么。落盘后界面能直接告诉他。
+        /// </para>
+        /// </summary>
+        [DataMember(Order = 24)] public string ResumeHint { get; set; }
+
+        /// <summary>
+        /// 任务创建时刻（本地时间 ticks，UTC 基准的 DateTime.Ticks + 本地偏移已折算）。
+        ///
+        /// <para>
+        /// 2026-11-05 新增：续传界面按「今天 / 昨天 / 更早」分组用。
+        /// 记的是**任务入队时刻**，不是「最后一次保存快照的时刻」——
+        /// 后者在 .geziresume 的 <c>saved</c> 行里，一个下了三天的任务它永远显示今天。
+        /// </para>
+        /// <para>
+        /// 用 <c>long</c> 而不是 <c>DateTime</c>：DataContractJsonSerializer 对
+        /// DateTime 的序列化格式在不同运行时下不稳定，ticks 是纯数字最可靠。
+        /// 旧记录缺这个字段 → 反序列化得 0，界面归到「更早」，不会误判成今天。
+        /// </para>
+        /// </summary>
+        [DataMember(Order = 25)] public long CreatedAtTicks { get; set; }
+
+        /// <summary>
+        /// 这条任务属于**哪个账号**（同一家网盘可能有多个账号）。
+        /// <para>
+        /// 🚨🚨 2026-11-14 修「换账号之后续传串号」：
+        /// 原来 25 个字段里只有 <see cref="PanKindValue"/> 记「哪家网盘」，
+        /// **没有任何字段记「哪个账号」**。而续传时取链用的是
+        /// 「当前这一家的当前账号」（<c>PendingDownloadCookie</c>）——
+        /// 于是你换成同网盘的另一个账号去续传旧任务，软件会拿**新账号的凭证**
+        /// 去取旧账号的文件 → 必然取不到，或者更糟：取到了另一个账号里的同名文件。
+        /// </para>
+        /// <para>
+        /// 值是 <c>AccountStore.StableCookieFingerprint(那家网盘的凭证)</c> ——
+        /// 夸克/UC 是 <c>pus:xxx</c>，阿里/迅雷是 <c>dev:xxx</c>（设备号，续期不变）。
+        /// 旧记录缺这个字段 → 空串，此时不校验（保持旧行为，不能把老任务判死）。
+        /// </para>
+        /// </summary>
+        [DataMember(Order = 26)] public string AccountTag { get; set; }
+
+        /// <summary>按本地日期返回分组标签。判据只在 Core 的 PendingDateGroup 里有一份。</summary>
+        public string DateGroupLabel()
+        {
+            return GeZi.Core.Support.PendingDateGroup.Label(CreatedAtTicks);
+        }
+
+        /// <summary>分组排序键。判据只在 Core 的 PendingDateGroup 里有一份。</summary>
+        public int DateGroupOrder()
+        {
+            return GeZi.Core.Support.PendingDateGroup.Order(CreatedAtTicks);
+        }
+
+        /// <summary>
+        /// 解析出**真正**的来源类型（兼容旧记录）。
+        /// <para>
+        /// 旧记录 <see cref="Source"/> 恒为 0，必须从 FromShare + PanKindValue 推导：
+        /// <list type="bullet">
+        /// <item>FromShare=false → 我的网盘（自有文件）；</item>
+        /// <item>FromShare=true + 阿里/迅雷 → provider 自己转存；</item>
+        /// <item>FromShare=true + 夸克/UC + 有 SavedFid → 已转存；</item>
+        /// <item>FromShare=true + 夸克/UC + 无 SavedFid → 免转存。</item>
+        /// </list>
+        /// </para>
+        /// </summary>
+        public PendingSource ResolveSource()
+        {
+            // 新记录直接采信（>0 说明是明确写过的）
+            if (Source > 0)
+                return (PendingSource)Source;
+
+            if (!FromShare)
+                return PendingSource.OwnDrive;
+
+            if (PanKindValue == 2 || PanKindValue == 3)
+                return PendingSource.ShareProvider;
+
+            return string.IsNullOrEmpty(SavedFid)
+                ? PendingSource.ShareNoSave
+                : PendingSource.ShareSaved;
+        }
 
         /// <summary>
         /// 是否具备"可自动重取链"的完整信息。
@@ -386,11 +866,28 @@ namespace GeZi
         {
             get
             {
-                if (string.IsNullOrEmpty(Dest) || string.IsNullOrEmpty(Fid)) return false;
-                if (FromShare) return !string.IsNullOrEmpty(Token) && !string.IsNullOrEmpty(PwdId)
-                                  && !string.IsNullOrEmpty(Stoken);
-                return true;   // 我的网盘：只需 fid
+                // 判据已抽到 GeZi.Core 的 ResumePolicy（纯函数，自检可直接覆盖）。
+                // 🚨 2026-11-02 撤销 2026-11-01 的 Size<=0 禁选 —— 那两个理由都是错的：
+                //   ① 「AllocateThreads 按大小分配，Size=0 分不到合理值」：
+                //      错。ThreadAllocator 对未知大小会退回平分，n==1 时直接给满。
+                //   ② 「续传时 TotalBytes 与 0 对不上」：
+                //      错。那个 totalBytes 来自引擎自己 GetFileSize() 探测，与本字段无关。
+                //   ⇒ 禁选纯属自伤：用户「刚点下载、还没写盘就重启」时 Size 必然是 0，
+                //      于是被挡住、标「需重新解析」，用户以为续传坏了，实际是被我拦了。
+                // 必须把 PanKindValue 一起传进去：阿里/迅雷的分享任务不需要 stoken
+                //（取链在 provider 内部完成），用统一判据会把它们误判成不可续传。
+                return Check().Can;
             }
+        }
+
+        /// <summary>
+        /// 续传可行性**完整检查**（能不能 + 为什么 + 怎么办）。
+        /// <para>界面直接用它拿到「原因」和「下一步」，不用再自己拼文案。</para>
+        /// </summary>
+        public GeZi.Core.Models.ResumePolicy.ResumeCheckResult Check()
+        {
+            return GeZi.Core.Models.ResumePolicy.Check(
+                Dest, Fid, FromShare, Token, PwdId, Stoken, PanKindValue, ShareUrl);
         }
     }
 }

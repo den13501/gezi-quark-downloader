@@ -1,20 +1,28 @@
-﻿// GeZi —— 夸克网盘下载器 (Quark netdisk downloader)
+// GeZi —— 多网盘下载器 (Multi-cloud downloader)
 // Copyright (C) 2026  Yi Yuan
 // This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU General Public License as published by
+// it under the terms of the GNU Affero General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
 // This program is distributed in the hope that it will be useful,
 // but WITHOUT ANY WARRANTY; without even the implied warranty of
 // MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU General Public License for more details.
-// You should have received a copy of the GNU General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// GNU Affero General Public License for more details.
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/agpl-3.0>.
 
 using System;
 using System.Reflection;
 using System.Threading.Tasks;
-using GeZi.Core.Update;
+using System.Windows;
+using GeZi.Services;
+using GeZi.Providers;
+using GeZi.Providers.Quark;
+using GeZi.Providers.Uc;
+using GeZi.Providers.Aliyun;
+using GeZi.Providers.Xunlei;
+using GeZi.Providers.Shared;
+using GeZi.Providers.Qr;
 
 namespace GeZi
 {
@@ -211,6 +219,14 @@ namespace GeZi
             Latest = (found != null && found.IsValid) ? found : null;
             s.UpdateLatestVersion = Latest != null ? Latest.Version.ToString() : "";
             HasUpdate = ComputeHasUpdate(s.UpdateLatestVersion, s.UpdateIgnoredVersion, CurrentVersion);
+
+            // 🚨 2026-11-15 修「启动检查找到新版本后从不落盘」：
+            //   原来只改了内存里的 s.UpdateLatestVersion，没写文件 ⇒
+            //   部署区 GeZi.config.xml 里 UpdateLatestVersion 一直停在旧值（2.4.0），
+            //   跨会话的红点/状态全靠那个旧值 ⇒ 明明发了新版，程序却不知道。
+            //   ⇒ 落盘（SettingsStore.Save 内部有锁，重复写安全）。
+            //   ⚠️ 必须在 UI 线程调用（本类约定：改 AppSettings 的方法只走 UI 线程）。
+            try { SettingsStore.Save(s); } catch { }
 
             if (HasUpdate && onNewUpdate != null)
                 onNewUpdate(Latest);

@@ -1,6 +1,6 @@
-// GeZi —— 夸克網盤下載器 (Quark netdisk downloader)
+// GeZi —— 多網盤下載器 (Multi-cloud downloader)
 // Copyright (C) 2026  Yi Yuan
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Globalization;
 using System.Windows;

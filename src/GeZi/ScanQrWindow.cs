@@ -1,15 +1,15 @@
-﻿// GeZi —— 夸克网盘下载器 (Quark netdisk downloader)
+// GeZi —— 多网盘下载器 (Multi-cloud downloader)
 // Copyright (C) 2026  Yi Yuan
 // This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU General Public License as published by
+// it under the terms of the GNU Affero General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
 // This program is distributed in the hope that it will be useful,
 // but WITHOUT ANY WARRANTY; without even the implied warranty of
 // MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU General Public License for more details.
-// You should have received a copy of the GNU General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// GNU Affero General Public License for more details.
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/agpl-3.0>.
 
 using System;
 using System.Collections.Generic;
@@ -22,6 +22,14 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media.Imaging;
 using GeZi.Core.Support;
+using GeZi.Providers;
+using GeZi.Providers.Quark;
+using GeZi.Providers.Uc;
+using GeZi.Providers.Aliyun;
+using GeZi.Providers.Xunlei;
+using GeZi.Providers.Shared;
+using GeZi.Providers.Qr;
+using GeZi.Services;
 using WpfImage = System.Windows.Controls.Image;   // 避免与 System.Drawing.Image 撞名
 
 namespace GeZi
@@ -65,8 +73,13 @@ namespace GeZi
             // 520×560 → 440×440：
             //   原来预览卡是 Star 行拉伸占满整个窗口（白框巨大），
             //   现在预览卡固定 220 高、居中，窗口跟着收小。
-            DialogChrome.StyleWindow(this, 440, 440);
-            DialogChrome.ApplyRoundedCorners(this);
+            // 🚨 2026-11-08（用户：「扫描二维码界面长方形应该正方形」）：
+            //   460×620 是竖长方形，预览卡 300×300 正方形浮在中间，上下留了 200px 死白，
+            //   视觉重心（二维码）被冲淡。改成 460×470 近正方形：
+            //   内容 = 上边距 20 + 预览 300 + 按钮区约 48 + 下边距 18 ≈ 386，470 留够状态行展开。
+            DialogChrome.StyleWindow(this, 460, 470);
+            // 圆角与标题栏深浅在 OnSourceInitialized 里设 —— 构造函数里窗口句柄还是
+            // IntPtr.Zero，那里调是静默无效的（曾经因为这一行以为"圆角已经加过了"）。
         }
 
         protected override void OnSourceInitialized(EventArgs e)
@@ -99,9 +112,7 @@ namespace GeZi
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });   // 状态
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });   // 按钮
 
-            var title = DialogChrome.PageTitle(UiText.Get("String.Code.ScanQrWindow.7931357c9d"));
-            Grid.SetRow(title, 0);
-            root.Children.Add(title);
+            // 标题已画在自绘标题栏里（2026-10-26），内容区不再重复。
 
             // 原本这里有一段三行的操作说明文字
             //（"把夸克分享二维码图片识别成链接。支持三种方式：…"），已**删除**。
@@ -164,8 +175,15 @@ namespace GeZi
             _imgPreviewBox = preview;
 
             var previewCard = DialogChrome.Card(previewHost);
-            // 固定高度 + 居中，不再吃 Star 行撑满窗口（原来 560 高的窗口大半是这块白）
-            previewCard.Height = 220;
+            // 🚨 2026-11-01 重做（用户：「二维码区域应为方形，但界面看起来不方」）：
+            //   根因是这里 Height=220 而窗口宽 440、内边距后可用宽约 380 ——
+            //   卡片被拉成 380×220 的**扁长方形**，视觉上完全不方。
+            //   现在改成**严格正方形**：宽高都取 300，居中。
+            //   300 的理由：窗口内容区约 380 宽，留 40 边距；
+            //   同时 300×300 对二维码来说足够大（识别框本身只有 ~200）。
+            previewCard.Width = 300;
+            previewCard.Height = 300;
+            previewCard.HorizontalAlignment = HorizontalAlignment.Center;
             previewCard.VerticalAlignment = VerticalAlignment.Center;
             Grid.SetRow(previewCard, 2);
             root.Children.Add(previewCard);
@@ -180,13 +198,33 @@ namespace GeZi
             Grid.SetRow(_statusText, 3);
             root.Children.Add(_statusText);
 
+            // 🚨 2026-11-01 重做按钮区（用户：「下方按键也很丑」）：
+            //   原来三个按钮**等宽平铺**（选择图片 / 识别 / 取消），主次全无 ——
+            //   而且「识别」还夹在两个次要按钮中间，用户找不到"我该点哪个"。
+            //   现在：
+            //     · 「取消」放最左、纯文字（幽灵按钮），它是退路不是主操作；
+            //     · 「选择图片…」次按钮；
+            //     · 「识别」主按钮、最右、加宽加重 —— 这是本窗口唯一的目标动作；
+            //     · 三者右对齐，不再等宽铺满整行。
             var pickBtn = DialogChrome.SecondaryButton(UiText.Get("String.Code.ScanQrWindow.09122219e2"), (s, a) => PickFile());
             _decodeBtn = DialogChrome.PrimaryButton(UiText.Get("String.Code.ScanQrWindow.0b9c28d13d"), (s, a) => DecodeNow());
             _decodeBtn.IsEnabled = false;
+            _decodeBtn.MinWidth = 96;
+            _decodeBtn.FontWeight = FontWeights.SemiBold;
             var cancelBtn = DialogChrome.SecondaryButton(UiText.Get("String.Code.ScanQrWindow.06dbb49961"), (s, a) => Close());
+            cancelBtn.Padding = new Thickness(10, 6, 10, 6);
 
-            var btns = DialogChrome.ButtonRow(pickBtn, _decodeBtn, cancelBtn);
-            btns.Margin = new Thickness(0, 14, 0, 0);
+            var btns = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Margin = new Thickness(0, 16, 0, 0),
+            };
+            cancelBtn.Margin = new Thickness(0, 0, 8, 0);
+            pickBtn.Margin = new Thickness(0, 0, 8, 0);
+            btns.Children.Add(cancelBtn);
+            btns.Children.Add(pickBtn);
+            btns.Children.Add(_decodeBtn);
             Grid.SetRow(btns, 4);
             root.Children.Add(btns);
 

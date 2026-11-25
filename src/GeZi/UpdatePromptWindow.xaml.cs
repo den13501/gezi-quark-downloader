@@ -1,19 +1,26 @@
-﻿// GeZi —— 夸克网盘下载器 (Quark netdisk downloader)
+// GeZi —— 多网盘下载器 (Multi-cloud downloader)
 // Copyright (C) 2026  Yi Yuan
 // This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU General Public License as published by
+// it under the terms of the GNU Affero General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
 // This program is distributed in the hope that it will be useful,
 // but WITHOUT ANY WARRANTY; without even the implied warranty of
 // MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU General Public License for more details.
-// You should have received a copy of the GNU General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// GNU Affero General Public License for more details.
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/agpl-3.0>.
 
 using System;
 using System.Windows;
-using GeZi.Core.Update;
+using GeZi.Services;
+using GeZi.Providers;
+using GeZi.Providers.Quark;
+using GeZi.Providers.Uc;
+using GeZi.Providers.Aliyun;
+using GeZi.Providers.Xunlei;
+using GeZi.Providers.Shared;
+using GeZi.Providers.Qr;
 
 namespace GeZi
 {
@@ -43,15 +50,16 @@ namespace GeZi
 
             InitializeComponent();
 
-            NewVersionText.Text = UiText.Get("String.Code.UpdatePromptWindow.xaml.534ed33bb7") + _release.Version;
+            NewVersionText.Text = UiText.Get("String.Code.UpdatePromptWindow.xaml.534ed33bb7") + _release.Version.ToDisplayString();
             CurrentVersionText.Text = UiText.Get("String.Code.UpdatePromptWindow.xaml.9cada11098") + (UpdateService.CurrentVersion != null
-                ? UpdateService.CurrentVersion.ToString() : "?");
+                ? UpdateService.CurrentVersion.ToDisplayString() : "?");
 
             // 徽章：有发布时间就显示日期，否则显示安装包大小，都没有显示版本标签
             if (_release.PublishedAt.HasValue)
                 SizeText.Text = _release.PublishedAt.Value.ToLocalTime().ToString("yyyy-MM-dd") + UiText.Get("String.Code.UpdatePromptWindow.xaml.a2fb9bcc52");
             else if (_release.AssetSize > 0)
-                SizeText.Text = (_release.AssetSize / 1048576.0).ToString("0.0") + " MB";
+                // 🚨 2026-11-04：统一走 Util.FormatSize（1024 进制），不再手写 /1048576.0。
+                SizeText.Text = Util.FormatSize(_release.AssetSize);
             else
                 SizeText.Text = "v" + _release.TagName;
 
@@ -59,28 +67,64 @@ namespace GeZi
                 ? UiText.Get("String.Code.UpdatePromptWindow.xaml.a3f82ad660")
                 : _release.Body.Trim();
 
+            // 🚨 2026-11-15：Release 里没挂附件（或附件名没匹配上）时，
+            // 「直接下载」没有直链可用 ⇒ 隐藏该按钮，只留「前往下载」。
+            // 否则用户点了只会得到一句「打开失败」，比没有更糟。
+            bool hasAsset = !string.IsNullOrEmpty(_release.AssetUrl);
+            if (DownloadBtn != null)
+            {
+                DownloadBtn.Visibility = hasAsset ? Visibility.Visible : Visibility.Collapsed;
+                DownloadBtn.ToolTip = hasAsset
+                    ? UiText.Get("String.Code.UpdatePromptWindow.xaml.dbb117efc1")
+                    : "";
+            }
+
             Loaded += (s, e) =>
             {
                 DialogChrome.ApplyRoundedCorners(this);
             };
         }
 
-        /// <summary>「前往下载」：打开 Release 详情页（浏览器下载安装包）。</summary>
+        /// <summary>
+        /// 「直接下载」：打开安装包直链（GitHub 附件 URL）。
+        /// 没有直链就退回复 Release 页（而不是丢给用户一句失败）。
+        /// </summary>
         private void OnDownloadClick(object sender, RoutedEventArgs e)
         {
-            var url = _release.HtmlUrl;
+            string url = _release.AssetUrl;
+            if (string.IsNullOrEmpty(url))
+            {
+                OnOpenPageClick(sender, e);
+                return;
+            }
+            OpenUrl(url);
+            try { Close(); } catch { }
+        }
+
+        /// <summary>「前往下载」：打开 Release 详情页（浏览器下载安装包）。</summary>
+        private void OnOpenPageClick(object sender, RoutedEventArgs e)
+        {
+            string url = _release.HtmlUrl;
             if (string.IsNullOrEmpty(url))
                 url = UpdateService.ReleasesPageUrl;
+            OpenUrl(url);
+            try { Close(); } catch { }
+        }
+
+        /// <summary>用默认浏览器打开一个地址；失败就把地址摆出来让用户手动复制。</summary>
+        private void OpenUrl(string url)
+        {
             try
             {
                 if (!ShellLaunch.OpenUrl(url))
                     AppDialog.Show(this, UiText.Get("String.Code.UpdatePromptWindow.xaml.18109627c4") + url, UiText.Get("String.Code.UpdatePromptWindow.xaml.f4a45efaf1"));
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                AppDialog.Show(this, UiText.Get("String.Code.UpdatePromptWindow.xaml.d1163947ef") + ex.Message, UiText.Get("String.Code.UpdatePromptWindow.xaml.f4a45efaf1"));
+                // 两种失败（ShellLaunch 返回 false / 抛异常）给同一句可操作的话：
+                // 直接把网址摆出来让用户手动复制，不再贴异常原文。
+                AppDialog.Show(this, UiText.Get("String.Code.UpdatePromptWindow.xaml.18109627c4") + url, UiText.Get("String.Code.UpdatePromptWindow.xaml.f4a45efaf1"));
             }
-            try { Close(); } catch { }
         }
 
         /// <summary>

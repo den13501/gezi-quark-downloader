@@ -27,20 +27,50 @@ XAML_FILES = [
     UI_ROOT / "AboutWindow.xaml",
     UI_ROOT / "AppDialog.xaml",
     UI_ROOT / "UpdatePromptWindow.xaml",
+    UI_ROOT / "Resources" / "Styles.SmallControls.xaml",
 ]
 
 CS_FILES = [
     UI_ROOT / "AboutWindow.xaml.cs",
     UI_ROOT / "App.xaml.cs",
     UI_ROOT / "AppDialog.xaml.cs",
+    UI_ROOT / "DownloadItem.cs",
+    UI_ROOT / "InlineNameEditor.cs",
+    UI_ROOT / "LaneStrip.cs",
+    UI_ROOT / "MainWindow.Account.cs",
+    UI_ROOT / "MainWindow.Advisor.cs",
+    UI_ROOT / "MainWindow.AliyunRenew.cs",
+    UI_ROOT / "MainWindow.Browse.cs",
+    UI_ROOT / "MainWindow.Cleanup.cs",
+    UI_ROOT / "MainWindow.Clipboard.cs",
+    UI_ROOT / "MainWindow.Download.cs",
+    UI_ROOT / "MainWindow.ExportCookie.cs",
+    UI_ROOT / "MainWindow.Favorites.cs",
+    UI_ROOT / "MainWindow.History.cs",
+    UI_ROOT / "MainWindow.Island.cs",
+    UI_ROOT / "MainWindow.Log.cs",
+    UI_ROOT / "MainWindow.Misc.cs",
+    UI_ROOT / "MainWindow.Parse.cs",
+    UI_ROOT / "MainWindow.Pending.cs",
+    UI_ROOT / "MainWindow.QrLogin.cs",
+    UI_ROOT / "MainWindow.Settings.cs",
+    UI_ROOT / "MainWindow.SettingsGuard.cs",
+    UI_ROOT / "MainWindow.Tasks.cs",
+    UI_ROOT / "MainWindow.Theme.cs",
+    UI_ROOT / "MainWindow.Tray.cs",
+    UI_ROOT / "MainWindow.XunleiRenew.cs",
     UI_ROOT / "MainWindow.xaml.cs",
     UI_ROOT / "MiniWindow.xaml.cs",
+    UI_ROOT / "NotifyToast.cs",
+    UI_ROOT / "QrLoginWindow.cs",
     UI_ROOT / "ScanQrWindow.cs",
     UI_ROOT / "ShareFileItem.cs",
     UI_ROOT / "TaskItem.cs",
     UI_ROOT / "TrayIcon.cs",
     UI_ROOT / "UpdatePromptWindow.xaml.cs",
     UI_ROOT / "UpdateService.cs",
+    UI_ROOT / "WebLoginWindow.cs",
+    UI_ROOT / "XunleiLoginWindow.cs",
 ]
 
 VISIBLE_ATTRIBUTES = (
@@ -121,7 +151,14 @@ TERMS = (
     ("清空", "清除"),
     ("個性化", "個人化"),
     ("云盤", "雲端硬碟"),
+    ("雲盤", "雲端硬碟"),
+    ("阿里雲端硬碟", "阿里雲盤"),
+    ("迅雷雲端硬碟", "迅雷雲盤"),
     ("網盤檔案", "網盤檔案"),
+    ("剪切", "剪下"),
+    ("超時", "逾時"),
+    ("重命名", "重新命名"),
+    ("界面", "介面"),
     ("配置", "設定"),
     ("這里", "這裡"),
     ("那里", "那裡"),
@@ -217,6 +254,7 @@ TERMS = (
     ("粘進來", "貼進來"),
     ("改用到", "改用"),
     ("已改用為", "已改用"),
+    ("阿裡", "阿里"),
 )
 
 
@@ -463,11 +501,18 @@ def convert_csharp(path: Path, resources: dict[str, str]) -> int:
             statement_start = max(text.rfind(";", 0, start), text.rfind("{", 0, start), text.rfind("}", 0, start)) + 1
             prefix = text[statement_start:start]
             is_case_label = bool(re.search(r"\bcase\s*$", prefix))
-            if has_chinese and not is_interpolated and not is_case_label:
+            line_start = text.rfind("\n", 0, start) + 1
+            line_prefix = text[line_start:start].lstrip()
+            is_attribute = line_prefix.startswith("[")
+            is_script = ("(function(" in body or "localStorage" in body
+                         or "sessionStorage" in body or "document.cookie" in body)
+            if has_chinese and not is_interpolated and not is_case_label and not is_attribute and not is_script:
                 key = csharp_resource_key(path, literal)
                 resources[key] = xml_value(decode_csharp_string(body, verbatim))
                 output.append(f'UiText.Get("{key}")')
                 changed += 1
+            elif is_script:
+                output.append(literal)
             else:
                 if converted != literal:
                     changed += 1
@@ -492,11 +537,16 @@ def convert_csharp(path: Path, resources: dict[str, str]) -> int:
         i += 1
 
     result = "".join(output)
-    # A resource lookup is not a compile-time constant.  The WPF project only
-    # has class-level localized const strings; make those fields readonly.
+    # A resource lookup is not a compile-time constant.  Make localized const
+    # string fields static readonly (and local const strings non-const).
     result = re.sub(
-        r"\bprivate\s+const\s+string\s+(\w+)\s*=\s*(UiText\.Get\([^;]+\));",
-        r"private static readonly string \1 = \2;",
+        r"\b(private|internal|public)\s+const\s+string\s+(\w+)\s*=\s*(UiText\.Get\([^;]+\));",
+        r"\1 static readonly string \2 = \3;",
+        result,
+    )
+    result = re.sub(
+        r"\bconst\s+string\s+(\w+)\s*=\s*(UiText\.Get\([^;]+\));",
+        r"string \1 = \2;",
         result,
     )
     if result != text:

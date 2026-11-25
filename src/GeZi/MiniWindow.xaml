@@ -50,11 +50,11 @@
                 <!-- 收起：只是隐藏小窗，程序继续在托盘跑 -->
                 <Button Click="OnHideClick"
                         shell:WindowChrome.IsHitTestVisibleInChrome="True"
-                        AutomationProperties.Name="{DynamicResource String.MiniWindow.HideBtn.AutomationName.5b3d8256}"
+                        AutomationProperties.Name="{DynamicResource String.MiniWindow.Button.AutomationName.5b3d8256}"
                         HorizontalAlignment="Right" VerticalAlignment="Center"
                         Margin="0,0,6,0" Width="26" Height="26"
                         Style="{StaticResource CaptionCloseButton}"
-                        ToolTip="{DynamicResource String.MiniWindow.HideBtn.ToolTip.a7fadb4e}">
+                        ToolTip="{DynamicResource String.MiniWindow.Button.ToolTip.a7fadb4e}">
                     <Path Data="{StaticResource IconClose}" Stretch="Uniform" Width="10" Height="10"
                           Stroke="{DynamicResource TextSecondaryBrush}" StrokeThickness="1.8"
                           StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>

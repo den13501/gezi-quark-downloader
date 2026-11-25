@@ -1,4 +1,4 @@
-﻿<!--
+<!--
     Icons.xaml —— 图标（Path Geometry）
     ============================================================
     规格要求：图标用 Path 的 Data 属性内嵌 Geometry，不引图标字体库
@@ -9,6 +9,11 @@
             Width="18" Height="18" Stretch="Uniform"/>
 
     所有路径都按 24×24 视图设计，配合 Stretch="Uniform" 可任意缩放。
+
+    ⚠️ 文件类型图标（IconFile / IconFileImage / … / IconFileExe）2026-11-07 起
+       改用 Lucide 官方几何（github.com/lucide-icons/lucide，ISC 许可）。
+       这些几何是**手抄进 XAML 的常量**，不引 NuGet、不引字体、不带 DLL，
+       所以 package.py 的 KEEP_FILES 不需要跟着改。
 -->
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
@@ -31,8 +36,105 @@
     <!-- 链接 / 分享 -->
     <Geometry x:Key="IconLink">M10,13.5 A4,4 0 0 0 15.7,13.5 L18.5,10.7 A4,4 0 0 0 12.8,5 L11.4,6.4 M14,10.5 A4,4 0 0 0 8.3,10.5 L5.5,13.3 A4,4 0 0 0 11.2,19 L12.6,17.6</Geometry>
 
-    <!-- 文件 -->
-    <Geometry x:Key="IconFile">M6,3.5 H14 L18.5,8 V20.5 H6 Z M14,3.5 V8 H18.5</Geometry>
+    <!--
+        通用文件：折角纸（Lucide file，ISC 许可，24×24 / 2px 描边）
+    -->
+    <Geometry x:Key="IconFile">M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z M14 2v5a1 1 0 0 0 1 1h5</Geometry>
+
+    <!--
+        ============ 文件类型图标（Lucide 描边版） ============
+        文件列表按扩展名挑一个（映射在 FileTypeIcon.cs 的 FileTypeIconConverter）。
+        2026-11-07 起这批几何全部来自 Lucide 官方描边版：
+          https://github.com/lucide-icons/lucide   （ISC 许可，可商用可修改）
+        做法是把 icons/<name>.svg 的路径**手抄成 XAML 常量**，不引 NuGet、
+        不引图标字体、不带任何 DLL —— 所以 package.py 的 KEEP_FILES 不用改。
+
+        ⚠️ 为什么用「描边版」而不是字体包里的 lucide.svg / lucide.symbol.svg：
+           字体包里的几何是**填充轮廓**（描边被展开成了填充形状），
+           而本项目全部按 Stroke 描边渲染，混用会画出双线发糊的效果。
+        ⚠️ 为什么 SVG 的 rect / circle 都写成了 path：
+           WPF 的 Geometry 没有 rect / circle 元素，只能手展开成等效弧线命令。
+        ⚠️ 键名一个都不能改：FileTypeIcon.cs 用 "IconFile" + 类型后缀拼键查表，
+           改名会让对应类型全部退回通用图标，而且**不会报错**，很难发现。
+        ⚠️ 全部 24×24、只用 Stroke 描边（不 Fill）。
+    -->
+
+    <!-- 图片：折角纸 + 太阳 + 山坡（Lucide file-image） -->
+    <Geometry x:Key="IconFileImage">M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z M14 2v5a1 1 0 0 0 1 1h5 M8,12 a2,2 0 1 0 4,0 a2,2 0 1 0 -4,0 Z M20,17 l-1.296,-1.296 a2.41 2.41 0 0 0-3.408 0L9 22</Geometry>
+
+    <!-- 视频：折角纸 + 播放三角（Lucide file-video） -->
+    <Geometry x:Key="IconFileVideo">M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z M14 2v5a1 1 0 0 0 1 1h5 M15.033 13.44a.647.647 0 0 1 0 1.12l-4.065 2.352a.645.645 0 0 1-.968-.56v-4.704a.645.645 0 0 1 .967-.56z</Geometry>
+
+    <!-- 音频：折角纸 + 耳机（Lucide file-audio） -->
+    <Geometry x:Key="IconFileAudio">M4 6.835V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2h-.343 M14 2v5a1 1 0 0 0 1 1h5 M2 19a2 2 0 0 1 4 0v1a2 2 0 0 1-4 0v-4a6 6 0 0 1 12 0v4a2 2 0 0 1-4 0v-1a2 2 0 0 1 4 0</Geometry>
+
+    <!-- PDF：折角纸 + 字母 T（Lucide file-type） -->
+    <Geometry x:Key="IconFilePdf">M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z M14 2v5a1 1 0 0 0 1 1h5 M11 18h2 M12 12v6 M9 13v-.5a.5.5 0 0 1 .5-.5h5a.5.5 0 0 1 .5.5v.5</Geometry>
+
+    <!-- 文档（Word / RTF / 电子书）：折角纸 + 三行短文字（Lucide file-text） -->
+    <Geometry x:Key="IconFileDoc">M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z M14 2v5a1 1 0 0 0 1 1h5 M10 9H8 M16 13H8 M16 17H8</Geometry>
+
+    <!-- 表格（Excel / CSV）：折角纸 + 2×2 单元格（Lucide file-spreadsheet） -->
+    <Geometry x:Key="IconFileSheet">M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z M14 2v5a1 1 0 0 0 1 1h5 M8 13h2 M14 13h2 M8 17h2 M14 17h2</Geometry>
+
+    <!-- 演示（PPT）：投影幕 + 落地支架（Lucide presentation） -->
+    <Geometry x:Key="IconFileSlide">M2 3h20 M21 3v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3 M7,21 l5,-5 l5,5</Geometry>
+
+    <!-- 代码：折角纸 + 尖括号（Lucide file-code） -->
+    <Geometry x:Key="IconFileCode">M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z M14 2v5a1 1 0 0 0 1 1h5 M10 12.5 8 15l2 2.5 M14,12.5 l2,2.5 l-2,2.5</Geometry>
+
+    <!-- 纯文本 / 字幕：卷轴 + 两行文字（Lucide scroll-text） -->
+    <Geometry x:Key="IconFileText">M15 12h-5 M15 8h-5 M19 17V5a2 2 0 0 0-2-2H4 M8 21h12a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1H11a1 1 0 0 0-1 1v1a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v2a1 1 0 0 0 1 1h3</Geometry>
+
+    <!-- 可执行 / 安装包：应用窗口（Lucide app-window） -->
+    <Geometry x:Key="IconFileExe">M4,4 h16 a2,2 0 0 1 2,2 v12 a2,2 0 0 1 -2,2 h-16 a2,2 0 0 1 -2,-2 v-12 a2,2 0 0 1 2,-2 Z M10 4v4 M2 8h20 M6 4v4</Geometry>
+
+    <!-- ======== 以下为 2026-11-07 新增的细化类型（原来都挤在 12 类里） ======== -->
+
+    <!-- 压缩包：折角纸 + 拉链 + 齿轮孔（Lucide file-archive） -->
+    <Geometry x:Key="IconFileArchive">M13.659 22H18a2 2 0 0 0 2-2V8a2.4 2.4 0 0 0-.706-1.706l-3.588-3.588A2.4 2.4 0 0 0 14 2H6a2 2 0 0 0-2 2v11.5 M14 2v5a1 1 0 0 0 1 1h5 M8 12v-1 M8 18v-2 M8 7V6 M6,20 a2,2 0 1 0 4,0 a2,2 0 1 0 -4,0 Z</Geometry>
+
+    <!-- 镜像 / 光盘：同心圆（Lucide disc-3）—— .iso / .img / .dmg 不再和压缩包共用图标 -->
+    <Geometry x:Key="IconFileDisc">M2,12 a10,10 0 1 0 20,0 a10,10 0 1 0 -20,0 Z M6 12c0-1.7.7-3.2 1.8-4.2 M10,12 a2,2 0 1 0 4,0 a2,2 0 1 0 -4,0 Z M18 12c0 1.7-.7 3.2-1.8 4.2</Geometry>
+
+    <!-- 字幕：字幕框 + 两行对白（Lucide subtitles）—— .srt / .ass / .vtt 独立出来 -->
+    <Geometry x:Key="IconFileSubtitle">M5,5 h14 a2,2 0 0 1 2,2 v10 a2,2 0 0 1 -2,2 h-14 a2,2 0 0 1 -2,-2 v-10 a2,2 0 0 1 2,-2 Z M7 15h4 M15 15h2 M7 11h2 M13 11h4</Geometry>
+
+    <!-- 字体：字母 T 带衬线（Lucide type）—— .ttf / .otf / .woff 独立出来 -->
+    <Geometry x:Key="IconFileFont">M12 4v16 M4 7V5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v2 M9 20h6</Geometry>
+
+    <!-- 数据 / 数据库：折角纸 + 圆柱（Lucide file-database）—— .db / .sqlite / .mdb -->
+    <Geometry x:Key="IconFileDatabase">M12 12v8a5 2 0 0 1-10 0v-8 M12 16a5 2 0 0 1-10 0 M14 2v5a1 1 0 0 0 1 1h5 M4 6.3V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2h-2.43</Geometry>
+
+    <!-- 电子书 / 文档合集：翻开的书（Lucide book-open）—— .epub / .mobi / .azw3 -->
+    <Geometry x:Key="IconFileBook">M12 5v16 M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z</Geometry>
+
+    <!-- 种子 / 磁力：马蹄形磁铁（Lucide magnet）—— .torrent / magnet -->
+    <Geometry x:Key="IconFileTorrent">M12,15 l4,4 M2.352 10.648a1.205 1.205 0 0 0 0 1.704l2.296 2.296a1.205 1.205 0 0 0 1.704 0l6.029-6.029a1 1 0 1 1 3 3l-6.029 6.029a1.205 1.205 0 0 0 0 1.704l2.296 2.296a1.205 1.205 0 0 0 1.704 0l6.365-6.367A1 1 0 0 0 8.716 4.282z M5,8 l4,4</Geometry>
+
+    <!-- 设计 / 图形：调色盘（Lucide palette）—— .psd / .ai / .sketch / .fig -->
+    <Geometry x:Key="IconFileDesign">M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z M13,6.5 a0.5,0.5 0 1 0 1,0 a0.5,0.5 0 1 0 -1,0 Z M17,10.5 a0.5,0.5 0 1 0 1,0 a0.5,0.5 0 1 0 -1,0 Z M6,12.5 a0.5,0.5 0 1 0 1,0 a0.5,0.5 0 1 0 -1,0 Z M8,7.5 a0.5,0.5 0 1 0 1,0 a0.5,0.5 0 1 0 -1,0 Z</Geometry>
+
+    <!-- 游戏 / 模拟器：手柄（Lucide gamepad-2）—— .nes / .gba / .iso 类游戏镜像 -->
+    <Geometry x:Key="IconFileGame">M6,11 L10,11 M8,9 L8,13 M15,12 L15.01,12 M18,10 L18.01,10 M17.32 5H6.68a4 4 0 0 0-3.978 3.59c-.006.052-.01.101-.017.152C2.604 9.416 2 14.456 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.414-1.414A2 2 0 0 1 9.828 16h4.344a2 2 0 0 1 1.414.586L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.545-.604-6.584-.685-7.258-.007-.05-.011-.1-.017-.151A4 4 0 0 0 17.32 5z</Geometry>
+
+    <!-- 资源包 / 模组：立方体包裹（Lucide package）—— .mcpack / .mod / 各类资源包 -->
+    <Geometry x:Key="IconFilePackage">M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z M12 22V12 M3.29,7 L12,12 L20.71,7 M7.5,4.27 l9,5.15</Geometry>
+
+    <!-- 安卓应用：手机（Lucide smartphone）—— .apk 从「安装包」里独立出来 -->
+    <Geometry x:Key="IconFileApk">M7,2 h10 a2,2 0 0 1 2,2 v16 a2,2 0 0 1 -2,2 h-10 a2,2 0 0 1 -2,-2 v-16 a2,2 0 0 1 2,-2 Z M12 18h.01</Geometry>
+
+    <!-- 苹果应用：带三点的窗口（Lucide app-window-mac）—— .dmg / .pkg -->
+    <Geometry x:Key="IconFileMac">M4,4 h16 a2,2 0 0 1 2,2 v12 a2,2 0 0 1 -2,2 h-16 a2,2 0 0 1 -2,-2 v-12 a2,2 0 0 1 2,-2 Z M6 8h.01 M10 8h.01 M14 8h.01</Geometry>
+
+    <!-- JSON / 配置：折角纸 + 花括号（Lucide file-json） -->
+    <Geometry x:Key="IconFileJson">M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z M14 2v5a1 1 0 0 0 1 1h5 M10 12a1 1 0 0 0-1 1v1a1 1 0 0 1-1 1 1 1 0 0 1 1 1v1a1 1 0 0 0 1 1 M14 18a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1 1 1 0 0 1-1-1v-1a1 1 0 0 0-1-1</Geometry>
+
+    <!-- 加密 / 证书：折角纸 + 挂锁（Lucide file-lock）—— .key / .pem / .p12 / .pfx -->
+    <Geometry x:Key="IconFileKey">M4 9.8V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2h-3 M14 2v5a1 1 0 0 0 1 1h5 M9 17v-2a2 2 0 0 0-4 0v2 M4,17 h6 a1,1 0 0 1 1,1 v3 a1,1 0 0 1 -1,1 h-6 a1,1 0 0 1 -1,-1 v-3 a1,1 0 0 1 1,-1 Z</Geometry>
+
+    <!-- 脚本 / 命令行：折角纸 + 终端提示符（Lucide file-terminal） -->
+    <Geometry x:Key="IconFileScript">M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z M14 2v5a1 1 0 0 0 1 1h5 M8 16l2-2-2-2 M12 18h4</Geometry>
 
     <!-- 进度 / 活动 -->
     <Geometry x:Key="IconActivity">M3,12 H7 L9.5,6 L14.5,18 L17,12 H21</Geometry>
@@ -175,5 +277,38 @@
           <path d="M12 17h.01"/>   ← 末尾那 0.01 长的短线段靠圆头线帽渲染成一个"点"
     -->
     <Geometry x:Key="IconHelpCircle">M12,2 A10,10 0 1 1 12,22 A10,10 0 1 1 12,2 M9.09,9 A3,3 0 0 1 14.92,10 C14.92,12 11.92,13 11.92,13 M12,17 L12.01,17</Geometry>
+
+    <!--
+        收藏（五角星，空心描边）：工具栏「收藏」按钮 + 收藏浮层列表图标用。
+        取自 Lucide 图标库 star（ISC 许可，可自由嵌入）：
+          https://lucide.dev/icons/star
+        24×24 viewBox、stroke-width 2、圆头圆角 —— 与 IconTrash / IconHelpCircle 同源同规格。
+
+        ⚠️ **描边几何，只能上 Stroke，不能上 Fill**（文件头统一约定；
+           只有 IconRefresh 是实心几何、只能上 Fill）。
+        用户要求「图标要从图标库里拿、不要自己画」—— 这条就是从 Lucide 官方库抄进
+        图标字典的常量，与 Icons.xaml 里其它 Lucide 图标做法完全一致，
+        不引图标字体、不带 DLL，所以 package.py 的 KEEP_FILES 不用改。
+    -->
+    <Geometry x:Key="IconStar">M11.525,2.295 A0.53,0.53 0 0 1 12.475,2.295 L14.785,6.974 A2.12,2.12 0 0 0 16.38,8.134 L21.546,8.89 A0.53,0.53 0 0 1 21.84,9.794 L18.104,13.432 A2.12,2.12 0 0 0 17.493,15.31 L18.375,20.45 A0.53,0.53 0 0 1 17.604,21.01 L12.986,18.582 A2.12,2.12 0 0 0 11.013,18.582 L6.396,21.01 A0.53,0.53 0 0 1 5.626,20.45 L6.507,15.311 A2.12,2.12 0 0 0 5.896,13.432 L2.16,9.795 A0.53,0.53 0 0 1 2.454,8.89 L7.619,8.135 A2.12,2.12 0 0 0 9.216,6.975 Z</Geometry>
+
+    <!--
+        文本编辑四件套（剪切 / 复制 / 粘贴 / 全选）：链接输入框右键菜单用。
+        ⚠️ 用户 2026-11-15 指出「右键选项只有收藏有图标，看着不齐」——
+           菜单的隐式样式是**固定 22px 图标列**，没图标的项左边就空一块。
+        所以要么给图标，要么整条菜单都别有图标；这里选了给图标（更直观）。
+
+        取自 Lucide 图标库（ISC 许可，可自由嵌入）：
+          · scissors         —— https://lucide.dev/icons/scissors
+          · copy             —— https://lucide.dev/icons/copy
+          · clipboard        —— https://lucide.dev/icons/clipboard
+          · square-check-big —— https://lucide.dev/icons/square-check-big
+        24×24 viewBox、stroke-width 2、圆头圆角 —— 与本文件其它图标同规格（只用 Stroke）。
+        SVG 的相对指令已换算成绝对坐标，便于核对。
+    -->
+    <Geometry x:Key="IconScissors">M6,3 A3,3 0 1 1 6,9 A3,3 0 1 1 6,3 M8.12,8.12 L12,12 M20,4 L8.12,15.88 M6,15 A3,3 0 1 1 6,21 A3,3 0 1 1 6,15 M14.8,14.8 L20,20</Geometry>
+    <Geometry x:Key="IconCopy">M10,8 H20 A2,2 0 0 1 22,10 V20 A2,2 0 0 1 20,22 H10 A2,2 0 0 1 8,20 V10 A2,2 0 0 1 10,8 Z M4,16 A2,2 0 0 1 2,14 V4 A2,2 0 0 1 4,2 H14 A2,2 0 0 1 16,4</Geometry>
+    <Geometry x:Key="IconClipboard">M9,2 H15 A1,1 0 0 1 16,3 V4 A1,1 0 0 1 15,5 H9 A1,1 0 0 1 8,4 V3 A1,1 0 0 1 9,2 Z M16,4 H18 A2,2 0 0 1 20,6 V20 A2,2 0 0 1 18,22 H6 A2,2 0 0 1 4,20 V6 A2,2 0 0 1 6,4 H8</Geometry>
+    <Geometry x:Key="IconSelectAll">M9,11 L12,14 L22,4 M21,12 V19 A2,2 0 0 1 19,21 H5 A2,2 0 0 1 3,19 V5 A2,2 0 0 1 5,3 H16</Geometry>
 
 </ResourceDictionary>

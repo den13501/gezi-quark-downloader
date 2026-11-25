@@ -1,20 +1,28 @@
-﻿// GeZi —— 夸克网盘下载器 (Quark netdisk downloader)
+// GeZi —— 多网盘下载器 (Multi-cloud downloader)
 // Copyright (C) 2026  Yi Yuan
 // This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU General Public License as published by
+// it under the terms of the GNU Affero General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
 // This program is distributed in the hope that it will be useful,
 // but WITHOUT ANY WARRANTY; without even the implied warranty of
 // MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU General Public License for more details.
-// You should have received a copy of the GNU General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// GNU Affero General Public License for more details.
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/agpl-3.0>.
 
 using System;
 using System.ComponentModel;
-using GeZi.Core.Download;
+using GeZi.DownloadEngine;
+using GeZi.Providers;
+using GeZi.Providers.Quark;
+using GeZi.Providers.Uc;
+using GeZi.Providers.Aliyun;
+using GeZi.Providers.Xunlei;
+using GeZi.Providers.Shared;
+using GeZi.Providers.Qr;
 
+using GeZi.Services;
 namespace GeZi
 {
     /// <summary>任务列表条目（带变更通知，供进度条/状态实时刷新）。</summary>
@@ -23,13 +31,70 @@ namespace GeZi
         public DownloadJob Job { get; }
         public string Name { get; }
 
+        /// <summary>
+        /// 任务所属网盘的中文名（夸克 / UC / 阿里云盘 / 迅雷云盘）。
+        /// <para>
+        /// 任务列表按这个字段分组折叠（用户要求：第一级是网盘，网盘之下才是任务）。
+        /// 取的是**这条任务来自哪家网盘**（<c>Pending.PanKind</c>），
+        /// 不是当前登录账号的网盘 —— 登录夸克去下 UC 分享时，任务应该归到 UC 下面。
+        /// </para>
+        /// </summary>
+        public string PanGroup { get; }
+
+        /// <summary>
+        /// 第二级分组：这条任务属于**哪一次「点下载」**（同一次选中的文件共用一个 ID）。
+        /// <para>
+        /// 🚨 2026-11-01 用户要求：任务列表要**两级**折叠 ——
+        /// 第一级按网盘，第二级按任务（一次下载 = 一个任务，它下面才是各个文件）。
+        /// 原来只有一级（网盘），同一个任务里的 10 个文件平铺在网盘下面，
+        /// 根本看不出它们是一起的。
+        /// </para>
+        /// <para>
+        /// 用 ID 而不是名字做分组键：两次下载可能选了同名目录，
+        /// 按名字分组会把两个不同任务合并成一个。
+        /// </para>
+        /// </summary>
+        public string TaskGroupId { get; }
+
+        /// <summary>
+        /// 第二级分组的**显示名**（任务名：优先用选中的目录名，其次"任务 N"）。
+        /// 与 <see cref="TaskGroupId"/> 成对使用：ID 决定分组边界，它决定显示什么。
+        /// </summary>
+        public string TaskGroupName { get; }
+
         /// <summary>是否已写入下载历史。终态只记一次，防止重复上报把历史刷屏。</summary>
         public bool HistoryRecorded { get; set; }
 
-        public TaskItem(DownloadJob job, string name)
+        public TaskItem(DownloadJob job, string name,
+            string taskGroupId = null, string taskGroupName = null)
         {
             Job = job;
             Name = name;
+
+            // 第二级分组：没传就退化成"这个文件自成一组"（用文件名兜底）。
+            // 这样即使某个调用点忘了传，列表也不会崩成一级 —— 只是那几条各自成组。
+            TaskGroupId = string.IsNullOrWhiteSpace(taskGroupId)
+                ? "single:" + (name ?? "")
+                : taskGroupId;
+            // ⚠️ 分组头显示的**就是这个字段**（CollectionViewGroup.Name 就是分组键），
+            //    所以它必须是人话。ID 只用来区分"同名但不同任务"的两批文件。
+            TaskGroupName = string.IsNullOrWhiteSpace(taskGroupName)
+                ? (name ?? "")
+                : taskGroupName;
+
+            // 分组名：兜底必须和 PanUrlParser.DisplayNameOf 的返回值**完全一致**，
+            // 否则同一家网盘会裂成两个分组（历史上兜底写的是「夸克」，而正常路径
+            // 返回「夸克网盘」⇒ 列表里出现「夸克」和「夸克网盘」两组）。
+            string group = PanUrlParser.DisplayNameOf(GeZi.Core.Api.PanKind.Quark);
+            try
+            {
+                if (job != null && job.Pending != null)
+                    group = PanUrlParser.DisplayNameOf((GeZi.Core.Api.PanKind)job.Pending.PanKind);
+            }
+            catch { }
+            PanGroup = string.IsNullOrWhiteSpace(group)
+                ? PanUrlParser.DisplayNameOf(GeZi.Core.Api.PanKind.Quark)
+                : group;
         }
 
         private JobState _state = JobState.Queued;
@@ -62,7 +127,7 @@ namespace GeZi
                 if (_activeConns == value) return;
                 _activeConns = value;
                 OnChanged(nameof(ActiveConnections));
-                OnChanged(nameof(Lanes));
+                OnChanged(nameof(LaneFilled));
                 OnChanged(nameof(LaneText));
             }
         }
@@ -77,7 +142,7 @@ namespace GeZi
                 if (_workerCount == value) return;
                 _workerCount = value;
                 OnChanged(nameof(WorkerCount));
-                OnChanged(nameof(Lanes));
+                OnChanged(nameof(LaneFilled));
                 OnChanged(nameof(LaneText));
             }
         }
@@ -86,7 +151,14 @@ namespace GeZi
         /// 车道格子：长度固定 <see cref="LaneSlots"/>，前 N 个为 true（= 点亮）。
         /// N = round(活跃/上限 × 20)，所以"格子亮了多少"直接反映并发占用率。
         /// </summary>
-        public System.Collections.Generic.IEnumerable<bool> Lanes
+        /// <remarks>
+        /// 🚨 2026-10-31：原先这里是个返回 <c>bool[]</c> 的属性，每次读取都新建数组，
+        /// 绑到 <c>ItemsControl.ItemsSource</c> 上 → 进度每 500ms 报一次，每个在跑的
+        /// 任务就要把 20 个 Border 全部销毁重建（3 个并发 = 每秒 120 个 Border 的创建销毁）。
+        /// 现在改成只暴露**点亮的格子数**，由自绘控件 <see cref="LaneStrip"/> 画出来：
+        /// 一个元素、零子项、零数据绑定。
+        /// </remarks>
+        public int LaneFilled
         {
             get
             {
@@ -94,10 +166,22 @@ namespace GeZi
                 int ac = _activeConns;
                 if (ac < 0) ac = 0;
                 if (wc > 0 && ac > wc) ac = wc;
-                int filled = wc > 0 ? (int)System.Math.Round((double)ac / wc * LaneSlots) : 0;
-                var arr = new bool[LaneSlots];
-                for (int i = 0; i < filled && i < LaneSlots; i++) arr[i] = true;
-                return arr;
+                // 小并发时按比例四舍五入会得到 0 → 20 格全灰，看起来像「车道根本没显示」。
+                // 只要确实有活跃连接就至少点亮一格，让用户看得到「连接在跑」。
+                int filled;
+                if (wc > 0)
+                {
+                    filled = (int)System.Math.Round((double)ac / wc * LaneSlots);
+                }
+                else
+                {
+                    // 上限还没送到（内核要等分片规划完），但有活跃连接 → 先亮一格占位，
+                    // 避免整条车道看起来是空的。
+                    filled = ac > 0 ? 1 : 0;
+                }
+                if (ac > 0 && filled < 1) filled = 1;
+                if (filled > LaneSlots) filled = LaneSlots;
+                return filled;
             }
         }
 
@@ -145,11 +229,20 @@ namespace GeZi
         public double Percent
         {
             get => _percent;
-            set { _percent = value; OnChanged(nameof(Percent)); OnChanged(nameof(PercentText)); }
+            set
+            {
+                // 🚨 值没变就什么都不做（2026-10-31）。进度帧每秒上百次，
+                //    每次无条件 OnChanged 都会让绑定重算目标属性 ——
+                //    2000 行的列表里这是纯粹的浪费（值根本没变，画出来一模一样）。
+                if (value == _percent) return;
+                _percent = value;
+                OnChanged(nameof(Percent));
+                OnChanged(nameof(PercentText));
+            }
         }
 
         /// <summary>
-        /// 当前阶段说明（来自核心层的 <see cref="GeZi.Core.Download.DownloadProgress.Phase"/>）。
+        /// 当前阶段说明（来自核心层的 <see cref="GeZi.DownloadEngine.DownloadProgress.Phase"/>）。
         /// 空串 = 常规下载阶段。非空时 <see cref="StatusText"/> 直接显示它
         /// （例如「正在合并分片」），避免收尾期界面看起来像卡死。
         /// </summary>
@@ -172,8 +265,53 @@ namespace GeZi
         {
             get => _speed;
             // SpeedText 要看它决定显示速度还是「0 B/s」/留空（见下）。
-            set { _speed = value; OnChanged(nameof(SpeedText)); OnChanged(nameof(StatusText)); }
+            set
+            {
+                // 值没变就别推（暂停中、卡住、0 速度时这一帧毫无意义）
+                if (value == _speed) return;
+                _speed = value;
+                OnChanged(nameof(SpeedText));
+                OnChanged(nameof(StatusText));
+            }
         }
+
+        /// <summary>
+        /// 🚨 2026-11-07：界面展示用的**平滑速度**（5 秒滑动平均，来自 Bandwidth.SmoothedSpeed）。
+        /// 与 <see cref="Speed"/> 分开：调度水位（补货判定）必须继续用瞬时 Speed，
+        /// 界面显示改读本字段，避免 0 B/s ↔ 10 MB/s 的剧烈跳动（参照 gopeed calcSpeed）。
+        /// 未赋值时回落到 Speed，保证老路径行为等价。
+        /// </summary>
+        private double _displaySpeed = -1;
+        public double DisplaySpeed
+        {
+            get => _displaySpeed < 0 ? _speed : _displaySpeed;
+            set
+            {
+                if (value == _displaySpeed) return;
+                _displaySpeed = value;
+                OnChanged(nameof(SpeedText));
+            }
+        }
+
+        /// <summary>
+        /// 本次任务全程的峰值速度（字节/秒，取 5 秒平滑速度的历史最大值）。
+        /// 「风控参谋」任务结束采集时用 —— 一条样本记录的是「这次跑到多快」，
+        /// 而不是结束那一帧的瞬时速度（收尾期速度必然趋近 0，没参考价值）。
+        /// </summary>
+        public double PeakBps { get; private set; }
+
+        /// <summary>用最新的平滑速度喂一次峰值维护（比当前峰值大才更新）。</summary>
+        public void TrackPeak(double displaySpeed)
+        {
+            if (displaySpeed > PeakBps) PeakBps = displaySpeed;
+        }
+
+        /// <summary>
+        /// 本次任务是否出现过停滞/风控信号（一旦置 true 就不回退）。
+        /// 由 <c>MainWindow.OnDiagnostics</c> 从 <c>DiagnosticsSnapshot.Stalled</c> 喂入，
+        /// 供「风控参谋」任务结束采集时判定这条样本是否触雷。
+        /// </summary>
+        public bool StalledOnce { get; set; }
 
         /// <summary>
         /// 用户**已经按过暂停**（界面立刻显示「已暂停 / 0 B/s」），
@@ -234,7 +372,13 @@ namespace GeZi
         public long Total
         {
             get => _total;
-            set { _total = value; OnChanged(nameof(DoneText)); }
+            set
+            {
+                // 总大小在一次任务里基本恒定，每帧无条件刷 DoneText 纯浪费
+                if (value == _total) return;
+                _total = value;
+                OnChanged(nameof(DoneText));
+            }
         }
 
         public string StatusText
@@ -271,6 +415,8 @@ namespace GeZi
             {
                 if (State == JobState.Failed && !string.IsNullOrEmpty(Error))
                     return UiText.Get("String.Code.TaskItem.644a353351") + Error;
+                if (State == JobState.Completed && !string.IsNullOrEmpty(Error))
+                    return StatusText + " · " + Error;
                 return StatusText;
             }
         }
@@ -313,9 +459,11 @@ namespace GeZi
                 // 真实速度掉到 0.5 B/s 时 (long)_speed == 0，会显示成"0 B/s" ——
                 // 用户看到的就是"速度归零"的假象。真实速度 < 1 B/s 与"还没测出来"
                 // 在观感上没区别，一律显示"…"更诚实。
-                if (_speed < 1.0)
+                // 🚨 2026-11-07：显示用 5 秒平滑值，调度仍用瞬时 Speed。
+                double shown = DisplaySpeed;
+                if (shown < 1.0)
                     return "…";
-                return Util.FormatSize((long)_speed) + "/s";
+                return Util.FormatSize((long)shown) + "/s";
             }
         }
 

@@ -151,8 +151,58 @@ v2.3.1-zh-Hant.1 發布當天，有使用者回報 Windows Defender 在下載時
 4. Microsoft 及其他廠商的申訴結果尚未出爐，**不得將此事件記為「已確認誤報」**。
 5. 在取得簽章或累積下載信譽前，新發布且未簽章的執行檔仍可能再次被啟發式規則攔截。
 
+## v2.4.4 繁體中文版整合審查（2026-11-25）
+
+整合上游 `v2.4.4`（含五層架構重構、四網盤支援與 `AGPL-3.0` 授權轉換）時，逐項檢視上游安全改動、新模組風險與本分支既有的安全強化。
+
+### 上游已內建並經確認有效的安全機制
+
+- **`OpenSslTls` 與 `OpenSslChunkTransport`**：上游已將原本的 `SSL_VERIFY_NONE` 改為 `SSL_VERIFY_PEER` + `SSL_set1_host(ssl, host)` + `SSL_get_verify_result(ssl) == X509_V_OK`，從 Windows 憑證庫（`LocalMachine`／`CurrentUser` 的 `Root` 與 `CertificateAuthority`）匯出 `cacert.pem` 供 OpenSSL 驗證，且明確註記絕不降級為 `SSL_VERIFY_NONE`；`Send`、`DownloadTo` 與 `OpenChunk` 均統一經由 `OpenTls` 握手驗證。
+- **`SecretProtector`**：上游改採 `CurrentUser` DPAPI 搭配獨立金鑰檔 `%LOCALAPPDATA%\GeZi\secret.key`（32 位元組隨機數，透過 `FileSecurity` 將 ACL 收緊至目前使用者，並保留舊版內建熵作為解密相容退路）；加密失敗時擲出 `SecretProtectionException`，維持 fail-closed 不降級為明文。
+- **`AbstractDownloadService`**：已將原本會覆寫全域 `ServicePointManager.ServerCertificateValidationCallback` 的行為改為受 `Options.ApplyGlobalServicePointSettings`（預設 `false`）保護，避免放行過期或自簽憑證。
+- **`LogRedactor`**：於日誌寫盤前遮罩簽章查詢參數（`Signature`、`sign`、`auth_key`、`__puus` 等）、授權標頭與 JWT。
+- **`AccountStore`**：依網盤分資料夾隔離（`accounts/quark|uc|aliyun|xunlei/`），並以穩定裝置識別／長效欄位計算帳號指紋避免重複建檔或覆蓋。
+
+### 重新套用本分支的安全強化與差異維護
+
+- **`ShellLaunch.OpenUrl`**：上游仍未限制 URI scheme；已重新套用白名單驗證，僅允許絕對 `http://` / `https://` 網址且拒絕含 `UserInfo`（帳密片段）的 URL。
+- **`.bak` 備份與損毀自動復原**：上游在 `Settings`、`HistoryStore`、`FavoriteStore`、`AdvisorStore` 與 `AccountStore` 雖改用唯一暫存檔 + `Flush(true)` + `File.Replace`，但備份參數均傳 `null`。本分支重新在 `AtomicFile`、`Settings`、`HistoryStore`、`FavoriteStore` 與 `AccountStore` 保留 `.bak` 備份，並於主檔讀取失敗時自動嘗試從 `.bak` 載入復原（`AccountStore.Remove` 亦同步清理 `.bak`）。
+- **檢查更新（`GitHubReleaseChecker`、`UpdateVersion`、`UpdateService`）**：
+  - `RepoOwner` / `RepoName` 指向本分支 `den13501/gezi-quark-downloader`，遵循 `NetworkOptions.ApplyTo(request)`（「跟隨系統代理」設定）。
+  - `GitHubReleaseChecker.Parse` 新增 `IsSafeHttpsUrl` 過濾 `html_url` 與 `browser_download_url`（僅接受絕對 `https://` 且不含 `UserInfo`）。
+  - `UpdateVersion` 保留第 4 段與 `-zh-Hant.N` 修訂號比較，拒絕 `-beta` 等未知後綴，並新增 `ToDisplayString()` 供 UI 顯示 `v2.4.4-zh-Hant.1`。
+- **打包腳本（`tools/package_release.py`）**：支援輸出 `GeZi-v2.4.4-zh-Hant.1-win-x64.zip`、將 SBOM 授權修訂為 `AGPL-3.0-or-later`、隨包納入 `SECURITY-AUDIT.md`，並於 `FORBIDDEN` 檢查額外封鎖 `GeZi.favorites.json`、`GeZi.advisor.json`、`*.bak` 與 `*.broken-*`。
+
+### 新增功能與依賴模組審查摘要
+
+- **WebView2 內嵌登入（`WebLoginWindow`、`XunleiCaptchaFetcher`、`Microsoft.Web.WebView2 1.0.3351.48`）**：
+  - 全專案目前唯一 NuGet 依賴（僅隨包分發託管 DLL 與 `WebView2Loader.dll`，不含 Runtime），所有專案皆已固定為 `x64`（`Prefer32Bit=false`）。
+  - `WebLoginWindow` 使用隔離的 `userDataFolder`，並停用 DevTools、預設右鍵選單、密碼自動儲存、自動填表與 `AreHostObjectsAllowed`；未自訂憑證忽略邏輯，沿用系統／Edge TLS 驗證。
+- **迅雷簡訊登入（`XunleiLoginWindow`）**：電話號碼記錄時經 `MaskMobile` 遮罩（僅保留前三後四碼）。
+- **匯出憑證包／診斷包（`CookieExportPack`、`DiagnosticsPack`）**：`CookieExportPack` 由使用者主動觸發匯出敏感憑證 zip；`DiagnosticsPack` 僅收集環境資訊、脫敏設定與已過 `LogRedactor` 的執行記錄。
+- **在地化隔離**：`tools/localize_zh_hant.py` 僅套用於 `src/GeZi/` WPF 介面層，刻意排除核心／引擎／網盤層與 `ErrorText.cs`、`XunleiCaptchaFetcher.cs`、持久化資料夾以及 `WebLoginWindow.cs` 內嵌 JS 指令碼。
+
+### 驗證結果（2026-11-25）
+
+- `.NET Framework 4.8` Release 建置（`dotnet build src/GeZi/GeZi.csproj -c Release`、`dotnet build tests/GeZi.SelfTest/GeZi.SelfTest.csproj -c Release`）：**0 錯誤**（`GeZi.csproj` 含 4 筆、其依賴專案 `GeZi.DownloadEngine` 含 1 筆來自上游既有非同步方法的 `CS1998` 警告：`WebLoginWindow.cs:680`、`MainWindow.Browse.cs:713`、`ConcurrentStream.cs:442`；本分支新增與修改的程式碼為 0 警告）。註：本機 `.NET SDK 8.0.425` 不支援 `.slnx` 格式（`MSB4068`），故直接建置兩個入口 `.csproj` 涵蓋全部 6 個專案。
+- **`GeZi.SelfTest.exe`**：執行通過，結束代碼 0，輸出 `SELFTEST_OK`（含 DPAPI 加解密、日誌脫敏、下載引擎單元測試、`UpdateAsset` 含 `-zh-Hant.N` 檔名識別與 `UpdateVersion` 解析／比較測試）。
+- **`OpenSslTls.Get` 即時 TLS 驗證（OpenSSL 3.5.7）**：
+  - `pan.quark.cn`：HTTP 200（連線成功）。
+  - `self-signed.badssl.com`：拒絕（`certificate verify failed`）。
+  - 以 `pan.quark.cn` IP 位址（`203.119.175.188`）連線：拒絕（`certificate verify failed`）。
+  - `untrusted-root.badssl.com`、`wrong.host.badssl.com`：於 TLS 握手階段拒絕（`SSL_get_error=5`）。
+  - `expired.badssl.com`：連線至 `104.154.89.105:443` 逾時未回應（未接受連線；因本機網路無法連通該測試主機，未能獨立觀察到 `NotTimeValid` 錯誤碼）。
+- **`GitHubReleaseChecker.Parse` 與 `ShellLaunch.OpenUrl` 測試**：驗證惡意 `http://user:pass@...` 與 `javascript:` URL 均被過濾或拒絕回傳 `False`。
+- **乾淨發布包與 GUI 煙霧測試**：`GeZi-v2.4.4-zh-Hant.1-win-x64.zip` 內含 18 個白名單檔案 + `SHA256SUMS.txt` + `sbom.json`，無 PDB 或本機設定／Cookie／帳號資料；解壓至臨時目錄後啟動 `GeZi-download.exe` 持續運行 5 秒未崩潰。
+
+### 尚存風險與限制
+
+1. 本次未以真實帳號登入四家網盤，亦未實測大型檔案續傳與邊下邊播；多網盤 API 與新版下載引擎行為以上游實測與 `GeZi.SelfTest` 為準。
+2. 發布包內的二進位執行檔與第三方 DLL（`zxing.dll`、OpenSSL DLL、`WebView2Loader.dll` 等）仍未經 Authenticode 簽章（除 Microsoft 簽章的 `vcruntime140*.dll` 與 WebView2 託管組件外）。
+3. `GeZi.Core`、`GeZi.Providers`、`GeZi.DownloadEngine` 與 `GeZi.Application` 的錯誤訊息與日誌目前仍為簡體中文。
+
 ## 使用提醒
 
 - 僅從可信來源取得建置包，並核對隨附 SHA-256。
-- 不要將 `GeZi.config.xml`、`accounts/` 或匯出的直鏈檔分享給他人。
-- 若要散布修改版，必須遵守 GPL-3.0 並提供相應完整原始碼。
+- 不要將 `GeZi.config.xml`、`GeZi.state.json`、`GeZi.favorites.json`、`accounts/` 或匯出的直鏈／憑證檔分享給他人。
+- 若要散布修改版，必須遵守 AGPL-3.0 並提供相應完整原始碼（含第 13 條之網路互動條款）。

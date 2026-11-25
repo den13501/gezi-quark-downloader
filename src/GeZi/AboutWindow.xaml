@@ -1,4 +1,4 @@
-﻿<Window x:Class="GeZi.AboutWindow"
+<Window x:Class="GeZi.AboutWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
@@ -99,7 +99,7 @@
                                                    Foreground="{DynamicResource PrimaryBrush}"/>
                                     </Border>
                                 </StackPanel>
-                                <TextBlock x:Name="VersionText" Text="{DynamicResource String.AboutWindow.VersionText.Text.6d569ef0}"
+                                <TextBlock x:Name="VersionText" Text="{DynamicResource String.AboutWindow.VersionText.Text.12fc66de}"
                                            FontSize="11" Margin="0,5,0,0"
                                            Foreground="{DynamicResource TextTertiaryBrush}"/>
                             </StackPanel>
@@ -156,11 +156,11 @@
                                        Foreground="{DynamicResource TextSecondaryBrush}"/>
                             <TextBlock Style="{StaticResource ProseText}" FontSize="11" Margin="0,5,0,0"
                                        TextWrapping="Wrap"
-                                       Text="{DynamicResource String.AboutWindow.TextBlock.Text.641b4afa}"/>
+                                       Text="{DynamicResource String.AboutWindow.TextBlock.Text.04db8fb5}"/>
                             <TextBlock Style="{StaticResource ProseText}" FontSize="11" Margin="0,6,0,0"
                                        TextWrapping="Wrap"><Run Text="{DynamicResource String.AboutWindow.Run.Text.7148acfd}" /><Run
                                         Text="{DynamicResource String.AboutWindow.Run.Text.923bfeeb}" FontWeight="SemiBold" /><Run
-                                        Text="{DynamicResource String.AboutWindow.Run.Text.ec0f9cc5}" /></TextBlock>
+                                        Text="{DynamicResource String.AboutWindow.Run.Text.eaba7a86}" /></TextBlock>
                         </StackPanel>
                     </Border>
 
