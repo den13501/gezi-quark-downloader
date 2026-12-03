@@ -912,7 +912,7 @@ namespace GeZi
                 // 但不再参与任何决策（见 DiskMedia.StorageModeForPath）。
                 // 机械盘连接上限：用户自己选档位（32~256）。固态盘任务不受影响。
                 int hddIdx = HddThreadsBox.SelectedIndex;
-                if (hddIdx < 0 || hddIdx >= HddThreadPresets.Length) hddIdx = 3;   // 默认 128
+                if (hddIdx < 0 || hddIdx >= HddThreadPresets.Length) hddIdx = 5;   // 默认 128（数组第 6 项）
                 _settings.HddMaxConcurrency = HddThreadPresets[hddIdx];
                 // 全场总速上限（0 = 不限）：下拉索引 → KB/s。
                 int speedIdx = MaxTotalSpeedBox.SelectedIndex;

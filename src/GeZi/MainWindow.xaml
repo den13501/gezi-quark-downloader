@@ -2087,6 +2087,8 @@
                                                           ItemContainerStyle="{StaticResource AppComboBoxItem}"
                                                           SelectionChanged="OnGuardedSettingChanged"
                                                           ToolTip="目标文件在机械盘时自动降到这个数，避免磁头频繁寻道。固态盘不受影响。机械盘随机写受寻道限制，并发越高越慢——32~64 才是它的甜点。">
+                                                    <ComboBoxItem Content="8   — 极端碎片盘，最慢但最稳"/>
+                                                    <ComboBoxItem Content="16  — 低并发"/>
                                                     <ComboBoxItem Content="32  — 机械盘推荐，寻道最少"/>
                                                     <ComboBoxItem Content="64  — 保守"/>
                                                     <ComboBoxItem Content="96  — 折中"/>
