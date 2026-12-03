@@ -468,6 +468,17 @@ namespace GeZi
             }
         }
 
+        /// <summary>
+        /// 「删除本地文件」只移除任务行，**不碰磁盘**。
+        /// <para>
+        /// 🚨 2026-12-03（P0-2）：同一落盘路径上还有另一条活任务时，按路径删文件会把
+        /// 那条正在下的数据一起删掉 —— 随后残留位图产出全零文件（历史事故：
+        /// 连删 8 个 <c>K115.partXX.rar</c>）。用户的意图是「不要这条任务」，
+        /// 不是「把另一条正在下的也毁掉」。
+        /// </para>
+        /// </summary>
+        public bool KeepLocalFiles { get; set; }
+
         private long _done;
         public long Done
         {
@@ -533,6 +544,8 @@ namespace GeZi
                     case JobState.Completed: return "完成";
                     case JobState.Failed: return "失败";
                     case JobState.Cancelled: return "已取消";
+                    // 去重跳过：不是失败，没有出错，只是同一个文件已经在下了。
+                    case JobState.Skipped: return "已跳过";
                     case JobState.Cancelling: return "取消中…";
                     default: return "";
                 }
@@ -546,6 +559,9 @@ namespace GeZi
             {
                 if (State == JobState.Failed && !string.IsNullOrEmpty(Error))
                     return "失败: " + Error;
+                // 「已跳过」带上原因，否则用户只看到三个字，不知道该怎么办。
+                if (State == JobState.Skipped && !string.IsNullOrEmpty(Error))
+                    return "已跳过: " + Error;
                 if (State == JobState.Completed && !string.IsNullOrEmpty(Error))
                     return StatusText + " · " + Error;
                 return StatusText;

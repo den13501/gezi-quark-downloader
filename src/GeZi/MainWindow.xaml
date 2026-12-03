@@ -1124,7 +1124,7 @@
                                                      Style="{StaticResource FilterTabRadio}"
                                                      Checked="OnTaskFilterChanged"
                                                      AutomationProperties.Name="进行中的任务"/>
-                                        <RadioButton x:Name="TaskFilterFailed" Content="失败"
+                                        <RadioButton x:Name="TaskFilterFailed" Content="失败/跳过"
                                                      GroupName="TaskFilter"
                                                      Style="{StaticResource FilterTabRadio}"
                                                      Checked="OnTaskFilterChanged"

@@ -27,6 +27,19 @@ namespace GeZi.DownloadEngine
         public string Id { get; set; } = Guid.NewGuid().ToString("N");
         public string Name { get; set; } = "";
         public string Url { get; set; } = "";
+
+        /// <summary>
+        /// 这条 <see cref="Url"/> 是**什么时候取到的**（UTC）。
+        /// <para>
+        /// 🚨 2026-12-03（P1-5）：批量取链 + 低并发排队时，后面的任务可能等上十几分钟才开跑，
+        /// 而夸克/UC 的直链 TTL 只有 300 秒 —— 开跑那一刻链已经死了，只能先吃一次 401/403
+        /// 再自愈，用户看到的是「刚开始就失败了下」。
+        /// 引擎用它在**开跑前**判断链龄，超过有效期的 75% 就先换一张再启动。
+        /// </para>
+        /// <para>默认值（<c>default</c>）表示调用方没提供，引擎跳过链龄检查、行为与原来一致。</para>
+        /// </summary>
+        public DateTime UrlIssuedUtc { get; set; }
+
         public string Dest { get; set; } = "";
 
         /// <summary>

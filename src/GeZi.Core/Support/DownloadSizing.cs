@@ -171,9 +171,10 @@ namespace GeZi.Core.Support
         }
 
         /// <summary>
-        /// 🚨 2026-11-07：把配置里的「落盘方式」旧值归一到共写(1)。
-        /// 用户明确「不要顺序写了」；老 GeZi.config.xml 里可能存 0 / -1 / Sequential / Auto，
-        /// 一律归一，绝不抛异常（这个函数存在的意义就是不让一份老配置毁掉其他字段）。
+        /// 🚨 2026-11-07 初版：把配置里的「落盘方式」旧值归一到共写(1)。
+        /// 2026-11-19 起行为已变：0（顺序写）**原样保留**，未知值/老枚举名归一为 2（自动，
+        /// 按介质选），见下方正文注释。老 GeZi.config.xml 里可能存 0 / -1 / Sequential / Auto，
+        /// 无论哪种都不抛异常（这个函数存在的意义就是不让一份老配置毁掉其他字段）。
         /// 抽到 Core 是为了让自检能直接覆盖，不依赖 WPF 主程序。
         /// </summary>
         public static int NormalizeStorageMode(string raw)

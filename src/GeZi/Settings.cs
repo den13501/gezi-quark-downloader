@@ -109,6 +109,11 @@ namespace GeZi
 
         public int ConcurrentTasks { get; set; } = 3;
         public string OutDir { get; set; } = "";
+        /// <summary>
+        /// 上一次因为「目录不可写」被临时降级时，用户原本选的目录。
+        /// 下次启动若它已恢复可写，就自动切回去（T03）。
+        /// </summary>
+        public string OutDirFallbackFrom { get; set; } = "";
         public bool AutoClean { get; set; } = true;
 
         /// <summary>
@@ -236,7 +241,7 @@ namespace GeZi
         /// </para>
         /// <para>
         /// 现在序列化面上暴露的是字符串 <see cref="StorageModeText"/>，
-        /// 数字与老的枚举名都能读进来，未知值一律当作当前的固定值 1。
+        /// 数字与老的枚举名都能读进来，未知值一律当作 2（自动，按介质选）。
         /// 对外的 <see cref="StorageMode"/> 仍然是 int，调用方无需改动。
         /// </para>
         /// </summary>

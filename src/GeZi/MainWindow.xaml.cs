@@ -906,6 +906,17 @@ namespace GeZi
                 catch { }
             };
 
+            // 🚨 2026-12-03（T03）：上次因不可写被降级的目录，如果现在恢复可写就切回去。
+            //    降级只应影响那一次运行，不能把用户选的目录永久换掉。
+            if (!string.IsNullOrEmpty(_settings.OutDirFallbackFrom)
+                && Util.IsWritable(_settings.OutDirFallbackFrom))
+            {
+                Log("原下载目录已恢复可写，切回: " + _settings.OutDirFallbackFrom);
+                _settings.OutDir = _settings.OutDirFallbackFrom;
+                _settings.OutDirFallbackFrom = "";
+                SettingsStore.Save(_settings);
+            }
+
             // 确定一个「真正可写」的下载目录：已保存的 → 真实下载目录 → 本地应用数据目录 → 程序目录
             string resolved = null;
             string[] candidates =
@@ -927,9 +938,13 @@ namespace GeZi
 
             if (!string.Equals(resolved, _settings.OutDir, StringComparison.OrdinalIgnoreCase))
             {
+                // 记住原目录，下次启动若恢复可写就自动切回（T03）。
+                if (!string.IsNullOrEmpty(_settings.OutDir))
+                    _settings.OutDirFallbackFrom = _settings.OutDir;
                 _settings.OutDir = resolved;
                 SettingsStore.Save(_settings);
-                Log("下载目录不可写（可能是 Windows「受控文件夹访问」拦截），已改用: " + resolved);
+                Log("下载目录不可写（可能是 Windows「受控文件夹访问」拦截），已临时改用: " + resolved
+                    + "（原目录已保留，恢复可写后下次启动会切回）");
             }
 
             _scheduler = new DownloadScheduler(_settings.ConcurrentTasks);

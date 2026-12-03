@@ -84,7 +84,8 @@ namespace GeZi
                 }
 
                 // 🚨 2026-11-07：日志里的总速度也用平滑值，避免 0↔10MB/s 跳动误导判断。
-                double speed = active.Sum(t => t.DisplaySpeed);
+                // 收尾（合并/校验）阶段不算速度：Phase 非空的任务不计入总速度。
+                double speed = active.Where(t => string.IsNullOrEmpty(t.Phase)).Sum(t => t.DisplaySpeed);
                 long done = active.Sum(t => t.Done);
                 long total = active.Sum(t => t.Total);
                 int running = active.Count(t => t.State == JobState.Downloading);
@@ -258,7 +259,15 @@ namespace GeZi
                 foreach (DownloadJob j in jobs)
                 {
                     if (j == null || j.Pending == null) continue;
-                    if (j.Pending.Size > 0) needed += j.Pending.Size;
+                    if (j.Pending.Size <= 0) continue;
+                    // 🚨 2026-12-03（T02）：续传时文件已预分配、已下部分已占盘，
+                    //    只能按「剩余还要多少」算。原来累加全量 Size，
+                    //    等价于要求盘上再空出一整份，续传必报空间不足。
+                    long done = 0;
+                    TaskItem row = _tasks.FirstOrDefault(t => t != null && t.Job == j);
+                    if (row != null && row.Done > 0) done = row.Done;
+                    long remain = j.Pending.Size - done;
+                    if (remain > 0) needed += remain;
                 }
                 if (needed <= 0) return true;   // 大小未知 → 不拦
 
@@ -377,11 +386,20 @@ namespace GeZi
             }
             LogDetail("本块下载结束");
 
-            // 顺次模式下，只有「所有块都已启动且都已跑完」才收尾
-            if (chain == null)
-                await FinishBatchAsync(jobs).ConfigureAwait(true);
-            else if (chain.NotifyChunkDone())
-                await FinishBatchAsync(chain.AllJobs).ConfigureAwait(true);
+            // 顺次模式下，只有「所有块都已启动且都已跑完」才收尾。
+            // 🚨 2026-12-03（T04）：收尾必须在 try 里 —— 它原来在 try/finally 之外，
+            //    一抛异常就从 async void 逸出成未观察异常，用户看到的是进程直接消失。
+            try
+            {
+                if (chain == null)
+                    await FinishBatchAsync(jobs).ConfigureAwait(true);
+                else if (chain.NotifyChunkDone())
+                    await FinishBatchAsync(chain.AllJobs).ConfigureAwait(true);
+            }
+            catch (Exception ex)
+            {
+                Log("收尾异常: " + ex.Message);
+            }
         }
 
 
@@ -393,24 +411,30 @@ namespace GeZi
             {
                 // ⚠️ 不在任务列表里的（更新包）**不参与**这批汇总 —— 它有自己的收尾提示；
                 //    若把它算进来，会被当成"未完成"，打出一句假的「下载失败」。
-                int ok = 0, fail = 0;
+                int ok = 0, fail = 0, skipped = 0;
                 foreach (var j in jobs)
                 {
                     var t = FindTaskRow(j);
                     if (t == null) continue;
                     if (t.State == JobState.Completed) ok++;
+                    // 去重跳过不算失败：它根本没开始下载，也没有出错。
+                    else if (t.State == JobState.Skipped) skipped++;
                     else fail++;
                 }
-                if (ok + fail == 0)
+                string skipNote = skipped > 0
+                    ? string.Format("（另有 {0} 个重复任务已跳过）", skipped) : "";
+                if (ok + fail + skipped == 0)
                 {
                     // 整批都不在任务列表里 → 不打汇总
                 }
                 else if (ok > 0 && fail == 0)
-                    Log(string.Format("全部完成：{0} 个文件已下载完成。", ok));
+                    Log(string.Format("全部完成：{0} 个文件已下载完成。", ok) + skipNote);
                 else if (ok > 0)
-                    Log(string.Format("下载结束：{0} 个完成，{1} 个未完成。", ok, fail));
+                    Log(string.Format("下载结束：{0} 个完成，{1} 个未完成。", ok, fail) + skipNote);
                 else if (fail > 0)
-                    Log(string.Format("下载失败：{0} 个文件未能完成，请查看任务列表。", fail));
+                    Log(string.Format("下载失败：{0} 个文件未能完成，请查看任务列表。", fail) + skipNote);
+                else
+                    Log(string.Format("已跳过 {0} 个重复任务（同一文件已在下载中）。", skipped));
             }
             catch { }
 
@@ -555,6 +579,7 @@ namespace GeZi
             if (item.DeletePending
                 && (u.State == JobState.Cancelled
                     || u.State == JobState.Failed
+                    || u.State == JobState.Skipped
                     || u.State == JobState.Completed))
             {
                 FinishDelete(item);
@@ -650,11 +675,13 @@ namespace GeZi
 
             // ---- 历史记录：终态各记一条（只记一次）----
             if (!item.HistoryRecorded
-                && (u.State == JobState.Completed || u.State == JobState.Failed || u.State == JobState.Cancelled))
+                && (u.State == JobState.Completed || u.State == JobState.Failed
+                    || u.State == JobState.Cancelled || u.State == JobState.Skipped))
             {
                 item.HistoryRecorded = true;
                 string status = u.State == JobState.Completed ? "完成"
-                    : u.State == JobState.Failed ? "失败" : "已取消";
+                    : u.State == JobState.Failed ? "失败"
+                    : u.State == JobState.Skipped ? "已跳过" : "已取消";
                 long sizeBytes = item.Total > 0 ? item.Total : item.Done;
                 HistoryStore.AddHistory(item.Name, Util.FormatSize(sizeBytes), item.Job.Dest, status);
 
@@ -743,7 +770,7 @@ namespace GeZi
         /// 「仅移除记录」和「取消」在做同一件事。所以这里按状态裁剪：</para>
         /// <list type="bullet">
         /// <item>有进行中/暂停中的任务 → 显示「暂停」或「恢复」（合并成一条，文案切换）与「取消」；</item>
-        /// <item>全部是终态（完成/失败/已取消）→ 隐藏「暂停/恢复」「取消」，显示「仅移除记录」；</item>
+        /// <item>全部是终态（完成/失败/已取消）→ 隐藏「暂停/恢复」「取消」；失败的可显示「重试下载」，能播的显示「播放」，不再有「仅移除记录」（2026-11-01 已删除）；</item>
         /// <item>「播放文件」始终跟着 <see cref="TaskItem.CanPlay"/> 走（与行内「播放」按钮同一判据）。</item>
         /// </list>
         /// </summary>
@@ -820,7 +847,7 @@ namespace GeZi
             {
                 if (allPaused) ResumeTask(t);
                 else if (t.State != JobState.Completed && t.State != JobState.Failed
-                         && t.State != JobState.Cancelled) PauseTask(t);
+                         && t.State != JobState.Cancelled && t.State != JobState.Skipped) PauseTask(t);
             }
         }
 
@@ -901,6 +928,34 @@ namespace GeZi
                 string dest = t.Job.Dest;
                 string name = t.Name;
 
+                // 🚨🚨 2026-12-03（P0-2）：同一落盘路径上还有**另一条活任务**时，
+                //   绝不能按路径删文件 —— 那是把别人正在下载的数据一起删掉，
+                //   随后残留的位图会产出全零文件（历史事故：连删 8 个 K115.partXX.rar）。
+                //   用户的意思是「不要这条任务」，不是「毁掉另一条」。
+                //   ⇒ 只摘任务行；磁盘文件、.geziresume、pending 记录全部保留。
+                if (HasOtherLiveTaskForDest(dest, t, list))
+                {
+                    t.KeepLocalFiles = true;
+                    Log("同一路径还有别的任务在使用，只移除任务行，本地文件与续传信息保留：「" + name + "」");
+
+                    bool live = t.State == JobState.Downloading || t.State == JobState.Queued
+                                || t.State == JobState.Paused || t.State == JobState.Cancelling;
+                    if (live)
+                    {
+                        // 仍然要把这条任务取消掉（不然它会在后台继续跑），但收尾不删文件。
+                        t.Job.DeleteAndRemoveRequested = true;
+                        try { t.Job.CancelJob(); } catch { }
+                        t.State = JobState.Cancelling;
+                        t.DeletePending = true;
+                        ScheduleDeleteWatchdog(t);
+                    }
+                    else
+                    {
+                        RemoveTaskRow(t);
+                    }
+                    continue;
+                }
+
                 // 🚨 2026-11-07：先标记为「已删除」，必须在 SyncPending 之前。
                 //   否则第 ③ 段会把磁盘上那条旧记录捡回来，徽章与 .geziresume 都会复活。
                 MarkPendingDeleted(dest);
@@ -962,9 +1017,39 @@ namespace GeZi
             string dest = item.Job?.Dest;
             string name = item.Name;
             RemoveTaskRow(item);
-            DeleteLocalFilesAsync(dest, name);
+            // P0-2：与别的活任务共用同一路径时只摘行，磁盘与续传信息一律不动。
+            if (!item.KeepLocalFiles)
+                DeleteLocalFilesAsync(dest, name);
             SyncPending();
             RefreshPendingEntry();
+        }
+
+        /// <summary>
+        /// 同一落盘路径上是否还有**别的活任务**（下载中/排队/暂停/取消中）。
+        /// <para>
+        /// <paramref name="alsoIgnored"/> 是这一次批量删除选中的任务：
+        /// 用户把两条同路径任务一起删掉时，不该因为它们互相"保护"而谁都不删文件。
+        /// </para>
+        /// </summary>
+        private bool HasOtherLiveTaskForDest(string dest, TaskItem self, List<TaskItem> alsoIgnored)
+        {
+            if (string.IsNullOrEmpty(dest) || _tasks == null) return false;
+
+            foreach (var t in _tasks)
+            {
+                if (t == null || ReferenceEquals(t, self)) continue;
+                if (alsoIgnored != null && alsoIgnored.Contains(t)) continue;
+                if (t.Job == null || string.IsNullOrEmpty(t.Job.Dest)) continue;
+                if (!string.Equals(t.Job.Dest, dest, StringComparison.OrdinalIgnoreCase)) continue;
+
+                if (t.State == JobState.Downloading || t.State == JobState.Queued
+                    || t.State == JobState.Paused || t.State == JobState.Cancelling)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         /// <summary>
@@ -1049,7 +1134,8 @@ namespace GeZi
                     return t.State == JobState.Queued || t.State == JobState.Downloading
                         || t.State == JobState.Paused;
                 case "failed":
-                    return t.State == JobState.Failed || t.State == JobState.Cancelled;
+                    return t.State == JobState.Failed || t.State == JobState.Cancelled
+                        || t.State == JobState.Skipped;
                 case "done":
                     return t.State == JobState.Completed;
                 default:
@@ -1095,7 +1181,8 @@ namespace GeZi
                             hit = t.State == JobState.Queued || t.State == JobState.Downloading
                                || t.State == JobState.Paused; break;
                         case "failed":
-                            hit = t.State == JobState.Failed || t.State == JobState.Cancelled; break;
+                            hit = t.State == JobState.Failed || t.State == JobState.Cancelled
+                               || t.State == JobState.Skipped; break;
                         case "done":
                             hit = t.State == JobState.Completed; break;
                         default:

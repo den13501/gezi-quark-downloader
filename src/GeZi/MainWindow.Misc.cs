@@ -271,7 +271,8 @@ namespace GeZi
                 // 含 Cancelling：用户点了取消就说明不想要它了，
                 // 不该逼他等下载器慢慢退出之后才能清掉。
                 if (s == JobState.Completed || s == JobState.Failed
-                    || s == JobState.Cancelled || s == JobState.Cancelling)
+                    || s == JobState.Cancelled || s == JobState.Cancelling
+                    || s == JobState.Skipped)
                     RemoveTaskRowAt(i);
             }
             SyncPending();

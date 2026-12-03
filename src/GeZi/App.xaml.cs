@@ -188,6 +188,9 @@ namespace GeZi
             System.Threading.Tasks.TaskScheduler.UnobservedTaskException += (s, args) =>
             {
                 LogFatal("UnobservedTaskException", args.Exception);
+                // 🚨 2026-12-03（T04）：标记已观察。否则终结器线程会再次抛出，
+                //    在部分运行时配置下进程会直接消失，日志只留一条 AggregateException。
+                args.SetObserved();
             };
 
             // ---------------- 单实例锁 ----------------

@@ -39,6 +39,16 @@ namespace GeZi.DownloadEngine
         Cancelled,
 
         /// <summary>
+        /// 任务被**主动跳过**，不是失败。
+        ///
+        /// 目前只有一种情况：同一落盘路径已经有任务在跑（去重命中）。
+        /// 原来这里报的是 <see cref="Failed"/>，于是任务卡显示「失败」、
+        /// 「重试下载」菜单亮起、历史记录记一条失败 —— 用户以为下载出错了，
+        /// 其实只是同一个文件被点了两次。跳过不是错误，也不该占用失败统计。
+        /// </summary>
+        Skipped,
+
+        /// <summary>
         /// 「已请求取消，但下载器还没真正退出」的中间态。
         ///
         /// 为什么需要它：<see cref="DownloadJob.CancelJob"/> 只是发一个取消信号，
@@ -433,7 +443,7 @@ namespace GeZi.DownloadEngine
             {
                 if (!_activeDests.TryAdd(destKey, 0))
                 {
-                    Report(progress, job, JobState.Failed, "已跳过：同一文件正在下载中");
+                    Report(progress, job, JobState.Skipped, "已跳过：同一文件正在下载中");
                     return;
                 }
                 owned = true;

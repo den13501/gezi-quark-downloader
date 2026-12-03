@@ -1,4 +1,4 @@
-using GeZi.DownloadEngine.Framework.Extensions.Helpers;
+﻿using GeZi.DownloadEngine.Framework.Extensions.Helpers;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -346,7 +346,7 @@ public class DownloadService : AbstractDownloadService
             Package.BuildStorage(Options.ReserveStorageSpaceBeforeStartingDownload, Options.MaximumMemoryBufferBytes,
             _logger, Options.StorageMode, Options.SequentialWindowBytes, resume != null, safeOffset,
             Options.BatchMaxCount, Options.BatchMaxBytes, Options.SequentialFragmentMerge);
-            ValidateBeforeChunking();
+            ValidateBeforeChunking(resume);
 
             // 「moov 优先」：MP4 的索引表常在文件末尾，先把它单独抓下来写到正确偏移，
             // 用户下到几 MB 就能开始看。只在全新下载时做（续传时索引要么已在文件里，
@@ -1478,6 +1478,20 @@ public class DownloadService : AbstractDownloadService
             return null;
         }
 
+        // 🚨🚨 2026-12-03（T10）：位图可信 ≠ 数据还在。
+        //   用户删掉目标文件、清理磁盘、或换了个同名空文件顶上去，`.geziresume` 却留在盘上。
+        //   这时分片表全是「已完成」→ 下载瞬间"成功"，长度核对失败，
+        //   用户看到的是「下载完了但文件坏的」，而且再点一次还是同样的结局。
+        //   位图必须和数据文件对齐才有资格被采信；对不上就整份作废、从零重下。
+        if (!ResumeGuard.DataFileMatchesResume(state, Package.FileName, out long needed, out long actual))
+        {
+            _logger?.LogWarning(string.Format(
+                "续传位图还在，但本地数据文件不存在或不完整（位图需要 {0} 字节，磁盘上 {1} 字节）→ 作废位图，整份重下",
+                needed, actual < 0 ? -1 : actual));
+            await ClearResumeAsync().ConfigureAwait(false);
+            return null;
+        }
+
         return state;
     }
 
@@ -1716,6 +1730,7 @@ public class DownloadService : AbstractDownloadService
         _resumeSaveCts = cts;
         CancellationToken token = cts.Token;
 
+        int saveFailures = 0;
         _resumeSaveTask = Task.Run(
             async () =>
             {
@@ -1739,7 +1754,27 @@ public class DownloadService : AbstractDownloadService
                         return;
                     }
 
-                    await SaveResumeSnapshotAsync(token).ConfigureAwait(false);
+                    // 🚨 2026-12-03（T06）：快照保存本身抛异常时不能让整个后台循环退出。
+                    //    原来这里裸调，一次 IOException 就让续传点从此不再更新，
+                    //    用户看到「续传了但进度退回很多」，日志里却什么都没有。
+                    try
+                    {
+                        await SaveResumeSnapshotAsync(token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return;
+                    }
+                    catch (Exception ex)
+                    {
+                        saveFailures++;
+                        _logger?.LogWarning("续传快照保存失败（第 " + saveFailures + " 次）：" + ex.Message);
+                        if (saveFailures >= 3)
+                        {
+                            _logger?.LogWarning("续传快照连续失败 3 次，停止保存（下载继续，续传点可能滞后）。");
+                            return;
+                        }
+                    }
 
                     // 借这趟心跳看一眼「是不是一个字节都不进了」。
                     // 放在快照之后：此时 Package 一定已建好存储，读字节数才有意义。
@@ -2215,7 +2250,7 @@ public class DownloadService : AbstractDownloadService
                 return coverage;
             }
             _logger?.LogInfo("快速校验通过（分片覆盖 + 长度完整）：" + coverage.Message);
-            return VerifyOutcome.Skip("快速校验：已按 " + (Package?.Chunks?.Length ?? 0) + " 个分片核对覆盖范围完整（未跑全量哈希与抽样）");
+            return VerifyOutcome.Skip("快速校验：" + coverage.Message);
         }
 
         // 🚨 2026-10-28 补的兜底（原实现这里直接返回 Skip，等于「没哈希就什么都不查」）。
@@ -2384,12 +2419,12 @@ public class DownloadService : AbstractDownloadService
             sorted.Length, Package.TotalFileSize));
     }
 
-    private void ValidateBeforeChunking()
+    private void ValidateBeforeChunking(ResumeState resume)
     {
         CheckSingleChunkDownload();
         CheckSupportDownloadInRange();
         SetRangedSizes();
-        CheckSizes();
+        CheckSizes(resume);
     }
 
     private void SetRangedSizes()
@@ -2434,15 +2469,18 @@ public class DownloadService : AbstractDownloadService
         }
     }
 
-    private void CheckSizes()
+    private void CheckSizes(ResumeState resume)
     {
         if (Options.CheckDiskSizeBeforeDownload && !Package.InMemoryStream)
         {
-            // ⚠️ 这里只按 1 倍（最终文件大小）做**硬**检查，不按分片落盘的 2 倍峰值。
-            //   2 倍是峰值、且随合并逐步释放，写不进去会由 WriteAsync 报明确的磁盘错误；
-            //   在这里按 2 倍直接抛异常等于「空间够放下最终文件也不让下」，太狠。
-            //   2 倍的提示放在界面层（MainWindow 的下载前磁盘检查），用户可以选择仍然开始。
-            FileHelper.ThrowIfNotEnoughSpace(Package.TotalFileSize, Package.FileName);
+            // 🚨 2026-12-03（T02）：按「还需要多少」做硬检查，而不是整份文件大小。
+            //    共写会预分配成满尺寸，续传时盘上已经占了已下部分；
+            //    再要求「可用 ≥ 全量」等价于要求双倍空间 —— 25GB 文件在剩 25.5GB 的盘上
+            //    会直接报 "There is not enough space"（诊断包里 4 个包实锤）。
+            long already = resume != null && resume.ReceivedBytes > 0 ? resume.ReceivedBytes : 0;
+            long remain = Package.TotalFileSize - already;
+            if (remain < 0) remain = 0;
+            FileHelper.ThrowIfNotEnoughSpace(remain, Package.FileName);
         }
     }
 

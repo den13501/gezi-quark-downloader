@@ -282,6 +282,42 @@ def main() -> int:
     if not ok:
         return 1
 
+    # 🚨 2026-12-03（T01）：产物必须比源码新。
+    # 2026-11-21 的教训：白名单补了 h2 依赖，但打出来的包还是旧的 ——
+    # 因为脚本只看「文件在不在」，不看「是不是这次构建的」。用户装到旧包，
+    # 报的错和修复前一样，于是又被当成"没修好"。
+    stale = []
+    newest_src = 0.0
+    src_tree = os.path.join(repo_root, "src")
+    for root, dirs, files in os.walk(src_tree):
+        low = root.replace("/", os.sep).lower()
+        if os.sep + "bin" in low or os.sep + "obj" in low:
+            continue
+        for fn in files:
+            if fn.endswith((".cs", ".xaml", ".csproj", ".config", ".manifest")):
+                try:
+                    newest_src = max(newest_src, os.path.getmtime(os.path.join(root, fn)))
+                except OSError:
+                    pass
+    if newest_src > 0:
+        for name, path in stage_files.items():
+            low = name.lower()
+            if not low.startswith("gezi"):
+                continue
+            if low.endswith((".pdb", ".xml", ".md")):
+                continue
+            try:
+                if os.path.getmtime(path) + 1 < newest_src:
+                    stale.append(name)
+            except OSError:
+                stale.append(name)
+    if stale:
+        log("ERROR 以下产物比源码旧，说明用的是上次构建的 bin，不是这次编译的结果：")
+        for name in stale[:12]:
+            log("        " + name)
+        log("       先重新构建（dotnet build GeZi.slnx -c Release -t:Rebuild），再打包。")
+        return 1
+
     # 🚨 硬校验：exe.config 里每一条 bindingRedirect，对应的 DLL 都必须在包里。
     #
     # 2026-11-21 的教训：h2 传输层（WinHttpHandler + 4 个 System.* 依赖）默认开启，
@@ -387,6 +423,22 @@ def main() -> int:
     with open(zip_path + ".sha256", "w", encoding="utf-8", newline="\n") as f:
         f.write(digest + "  " + os.path.basename(zip_path) + "\n")
     log("zip SHA-256 = " + digest)
+
+    # 🚨 2026-12-03（T01）：仓库里若还有别的同名包，明确提示 —— 
+    # 用户装错包是"改了却没生效"的常见来源（artifacts/ 与 artifacts/test/ 各一份）。
+    others = []
+    for root, dirs, files in os.walk(repo_root):
+        if ".git" in root.split(os.sep):
+            continue
+        for fn in files:
+            if fn == package_name + ".zip":
+                p = os.path.join(root, fn)
+                if os.path.abspath(p) != os.path.abspath(zip_path):
+                    others.append(p)
+    if others:
+        log("WARN 仓库内还有同名包（内容可能不同，发布时只上传本目录这份）：")
+        for p in others[:8]:
+            log("        " + os.path.relpath(p, repo_root))
 
     log("完成: " + package_name)
     return 0

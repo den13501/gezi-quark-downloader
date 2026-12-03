@@ -1,4 +1,4 @@
-// GeZi 鸽子下载器 — 多网盘下载器
+﻿// GeZi 鸽子下载器 — 多网盘下载器
 // Copyright (C) 2026  GeZi contributors
 //
 // 本程序是自由软件：你可以再分发和/或修改它，依据 GNU Affero 通用公共许可证
@@ -7,6 +7,7 @@
 // 详见 <https://www.gnu.org/licenses/>。
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Text.RegularExpressions;
@@ -117,6 +118,14 @@ namespace GeZi.DownloadEngine
             if (string.IsNullOrWhiteSpace(job.Dest))
             {
                 return new DownloadResult { Ok = false, Message = "目标路径为空" };
+            }
+
+            // 🚨 2026-12-03（P1-5）：开跑前先看链龄 —— 排队太久的任务换一张新链再启动，
+            //   别先吃一次 401/403 再自愈。预检也要用新链，所以这段必须放在 PreflightProbe 之前。
+            string agedUrl = await RefreshAgedLinkAsync(job, cancel, log).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(agedUrl))
+            {
+                job.Url = agedUrl;
             }
 
             // 🚨 下载前连通性预检（DNS + TCP，带退避重试）。
@@ -874,9 +883,17 @@ namespace GeZi.DownloadEngine
                         log(string.Format(
                             "收尾长度核对：应有 {0} 字节，实际 {1} 字节{2}",
                             package.TotalFileSize, actualLen,
-                            actualLen == package.TotalFileSize ? "（一致）" : "（不一致，走长度硬校验）"));
+                            actualLen < 0 ? "（读不到长度）"
+                            : actualLen == package.TotalFileSize ? "（一致）" : "（不一致，走长度硬校验）"));
                     }
-                    if (package.TotalFileSize > 0 && actualLen >= 0 && actualLen != package.TotalFileSize)
+                    // 🚨 2026-12-03（T08）：-1 = 文件不存在（TryFileLength 用 FileInfo，不打开文件）。
+                    //    原来的 `actualLen >= 0 &&` 会把「文件没了」当成「下载成功」直接放行。
+                    if (package.TotalFileSize > 0 && actualLen < 0)
+                    {
+                        failure = new LinkLengthMismatchException(
+                            "下载完成但目标文件不存在（可能被移动/删除，或磁盘已离线）。");
+                    }
+                    else if (package.TotalFileSize > 0 && actualLen != package.TotalFileSize)
                     {
                         failure = new LinkLengthMismatchException(string.Format(
                             "下载完成但长度不符（期望 {0} 字节，实际 {1} 字节），疑似直链已过期返回了错误页。",
@@ -1598,6 +1615,94 @@ namespace GeZi.DownloadEngine
 
         /// <summary>直链 TTL（秒）。取自 <see cref="GeZi.Core.Support.LinkLifetime.ServerSeconds"/>，全局唯一来源。</summary>
         private const int LinkTtlSeconds = GeZi.Core.Support.LinkLifetime.ServerSeconds;
+
+        /// <summary>
+        /// 链龄是否已到「该先换一张」的程度（纯判据，便于自检）。
+        /// <para>
+        /// 门槛取有效期的 75%：留出 25% 的余量给取链 + 排队 + 开跑，
+        /// 太晚换链等于没换（换完还没连上就过期了）。
+        /// </para>
+        /// </summary>
+        /// <param name="issuedUtc">取到这条直链的时刻（UTC）；<c>default</c> 表示未知 → 不换。</param>
+        /// <param name="nowUtc">当前时刻（UTC）。</param>
+        /// <param name="ttlSeconds">直链有效期；0 表示用全局默认值。</param>
+        public static bool NeedsLinkRefresh(DateTime issuedUtc, DateTime nowUtc, int ttlSeconds = 0)
+        {
+            if (issuedUtc == default(DateTime)) return false;
+            if (ttlSeconds <= 0) ttlSeconds = GeZi.Core.Support.LinkLifetime.ServerSeconds;
+
+            double age = (nowUtc - issuedUtc).TotalSeconds;
+            if (age <= 0) return false;    // 时钟回拨/未来时间：不擅自换链
+
+            return age > ttlSeconds * 0.75;
+        }
+
+        /// <summary>
+        /// 开跑前按链龄预换（2026-12-03，P1-5）。
+        /// <para>
+        /// 批量取链 + 低并发排队时，排在后面的任务可能等十几分钟才轮到，
+        /// 而夸克/UC 的直链 TTL 只有 300 秒 —— 开跑那一刻链已经死了，
+        /// 只能先吃一次 401/403 再自愈。用户看到的就是「刚开始就失败了一下」。
+        /// </para>
+        /// <para>
+        /// 链龄超过有效期的 75% 就先换一张再启动；没有取链回调、或调用方没给
+        /// <see cref="DownloadJob.UrlIssuedUtc"/>（默认值）时完全跳过，行为与原来一致。
+        /// 多链模式必须整批换，否则备用链留着旧签名会更糟（见 <c>AlternateUrlsRefresher</c> 的注释）。
+        /// </para>
+        /// </summary>
+        /// <returns>换到的新主链；null 表示不用换 / 换不到（继续用原链）。</returns>
+        private static async Task<string> RefreshAgedLinkAsync(
+            DownloadJob job, CancellationToken cancel, Action<string> log)
+        {
+            if (job == null || cancel.IsCancellationRequested) return null;
+
+            DateTime now = DateTime.UtcNow;
+            if (!NeedsLinkRefresh(job.UrlIssuedUtc, now, LinkTtlSeconds)) return null;
+
+            double age = (now - job.UrlIssuedUtc).TotalSeconds;
+            string reason = string.Format(
+                "链龄 {0} 秒已超过直链有效期（{1} 秒）的 75%，开跑前先换链",
+                (int)age, LinkTtlSeconds);
+
+            var batch = job.AlternateUrlsRefresher;
+            if (batch != null)
+            {
+                try
+                {
+                    IList<string> all = await batch(cancel).ConfigureAwait(false);
+                    if (all != null && all.Count > 0 && !string.IsNullOrWhiteSpace(all[0]))
+                    {
+                        job.AlternateUrls = all;
+                        log?.Invoke(reason + "（整批 " + all.Count + " 条）");
+                        return all[0];
+                    }
+                }
+                catch (Exception ex)
+                {
+                    log?.Invoke("链龄超限，整批换链失败：" + ex.Message);
+                }
+            }
+
+            var single = job.LinkRefresher;
+            if (single == null) return null;
+
+            try
+            {
+                string fresh = await single(cancel).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(fresh))
+                {
+                    log?.Invoke(reason);
+                    return fresh;
+                }
+                log?.Invoke("链龄超限，但重新取链没拿到新地址，继续用原链");
+            }
+            catch (Exception ex)
+            {
+                log?.Invoke("链龄超限，换链失败：" + ex.Message + "，继续用原链");
+            }
+
+            return null;
+        }
 
         /// <summary>拿不到实测速度时的保守假设（字节/秒）。</summary>
         private const double AssumedBytesPerSecond = 2.0 * 1024 * 1024;

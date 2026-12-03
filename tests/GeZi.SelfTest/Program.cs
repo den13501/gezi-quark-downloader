@@ -122,6 +122,7 @@ namespace GeZi.SelfTest
         Run("account_identity", TestAccountIdentity);
         Run("link_snapshot", TestLinkSnapshot);
         Run("resume_guard", TestResumeGuard);
+        Run("link_age_preswitch", TestLinkAgePreswitch);
         Run("hot_link_switch", TestHotLinkSwitch);
         Run("chunk_external_reconnect", TestChunkExternalReconnect);
         Run("chunk_stall_cooldown", TestChunkStallCooldown);
@@ -4413,6 +4414,45 @@ namespace GeZi.SelfTest
         }
 
 
+        private static void TestLinkAgePreswitch()
+        {
+            // 2026-12-03（P1-5）：排队太久的任务开跑前先换链，别先吃一次 401/403。
+            // 判据是纯函数，这里只钉住门槛与边界；真机取链仍要用户账号。
+            DateTime now = new DateTime(2026, 12, 3, 12, 0, 0, DateTimeKind.Utc);
+            const int ttl = 300;
+
+            Check("link_age.fresh_no_refresh",
+                !GeZi.DownloadEngine.FusionDownloader.NeedsLinkRefresh(
+                    now.AddSeconds(-100), now, ttl),
+                "链龄 100/300 秒不该换链");
+
+            Check("link_age.below_threshold_no_refresh",
+                !GeZi.DownloadEngine.FusionDownloader.NeedsLinkRefresh(
+                    now.AddSeconds(-225), now, ttl),
+                "正好 75% 不该换链（边界取不到）");
+
+            Check("link_age.aged_needs_refresh",
+                GeZi.DownloadEngine.FusionDownloader.NeedsLinkRefresh(
+                    now.AddSeconds(-226), now, ttl),
+                "超过 75% 必须换链");
+
+            Check("link_age.expired_needs_refresh",
+                GeZi.DownloadEngine.FusionDownloader.NeedsLinkRefresh(
+                    now.AddSeconds(-600), now, ttl),
+                "已经过期的链更要换");
+
+            Check("link_age.unknown_no_refresh",
+                !GeZi.DownloadEngine.FusionDownloader.NeedsLinkRefresh(
+                    default(DateTime), now, ttl),
+                "调用方没给链龄（默认值）时跳过检查，行为与原来一致");
+
+            Check("link_age.future_no_refresh",
+                !GeZi.DownloadEngine.FusionDownloader.NeedsLinkRefresh(
+                    now.AddSeconds(60), now, ttl),
+                "时钟回拨造成「未来时间」时不该擅自换链");
+        }
+
+
         private static void TestResumeGuard()
         {
             // 2026-11-22：换链后进度倒退的回归测试。
@@ -4444,6 +4484,59 @@ namespace GeZi.SelfTest
             Check("resume_guard.legacy_no_old_validator",
                 GeZi.DownloadEngine.Resume.ResumeGuard.ValidatorUsable("", "E1", "", key),
                 "老记录没有标识 → 放行（向后兼容，后面还有指纹与总长两道）");
+
+            // 2026-12-03（T10）：位图在、数据文件没了 → 必须作废位图，否则用户会得到
+            // 「下载瞬间完成 + 文件坏的」，再点一次还是同样结局。
+            string tmp = System.IO.Path.Combine(
+                string.IsNullOrEmpty(_tmp) ? AppDomain.CurrentDomain.BaseDirectory : _tmp,
+                "gezi_resume_guard_" + Guid.NewGuid().ToString("N") + ".bin");
+            try
+            {
+                var st = new GeZi.DownloadEngine.Resume.ResumeState
+                {
+                    TotalBytes = 4096,
+                    Chunks = new[]
+                    {
+                        new GeZi.DownloadEngine.Resume.ResumeChunk { Start = 0, End = 1023, Position = 1024 },
+                        new GeZi.DownloadEngine.Resume.ResumeChunk { Start = 1024, End = 4095, Position = 512 },
+                    },
+                };
+
+                System.IO.File.WriteAllBytes(tmp, new byte[1536]);
+                long need, have;
+                Check("resume_guard.data_present",
+                    GeZi.DownloadEngine.Resume.ResumeGuard.DataFileMatchesResume(st, tmp, out need, out have)
+                    && need == 1536 && have == 1536,
+                    "数据文件盖住已下字节时应放行（need=" + need + " have=" + have + "）");
+
+                System.IO.File.WriteAllBytes(tmp, new byte[1000]);
+                Check("resume_guard.data_truncated",
+                    !GeZi.DownloadEngine.Resume.ResumeGuard.DataFileMatchesResume(st, tmp, out need, out have)
+                    && have == 1000,
+                    "文件被截短到已下字节以下 → 必须作废位图");
+
+                System.IO.File.Delete(tmp);
+                Check("resume_guard.data_missing",
+                    !GeZi.DownloadEngine.Resume.ResumeGuard.DataFileMatchesResume(st, tmp, out need, out have)
+                    && have == -1,
+                    "文件被删掉 → 必须作废位图（否则续传会产出全零文件）");
+
+                var empty = new GeZi.DownloadEngine.Resume.ResumeState
+                {
+                    TotalBytes = 4096,
+                    Chunks = new[]
+                    {
+                        new GeZi.DownloadEngine.Resume.ResumeChunk { Start = 0, End = 4095, Position = 0 },
+                    },
+                };
+                Check("resume_guard.data_no_progress_ok",
+                    GeZi.DownloadEngine.Resume.ResumeGuard.DataFileMatchesResume(empty, tmp, out need, out have),
+                    "位图里没有已完成字节时不应因文件不存在而作废");
+            }
+            finally
+            {
+                try { if (System.IO.File.Exists(tmp)) System.IO.File.Delete(tmp); } catch { }
+            }
         }
 
 

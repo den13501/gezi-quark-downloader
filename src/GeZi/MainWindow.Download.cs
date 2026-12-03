@@ -1,4 +1,4 @@
-// GeZi —— 多网盘下载器 (Multi-cloud downloader)
+﻿// GeZi —— 多网盘下载器 (Multi-cloud downloader)
 // Copyright (C) 2026  Yi Yuan
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as published by
@@ -1067,6 +1067,8 @@ namespace GeZi
                 jobs.Add(new DownloadJob
                 {
                     Name = item.Name, Url = item.Url, Dest = dest,
+                    // 链龄起点：排队太久时引擎会在开跑前主动换链（见 UrlIssuedUtc 的注释）。
+                    UrlIssuedUtc = DateTime.UtcNow,
                     // 非夸克网盘用签名直链，不带夸克 Cookie（避免把夸克登录态发给别家 CDN）
                     Cookie = DownloadCookie,
                     // 🚨 2026-11-22：会话续期后（__puus 约 3 小时一换）让下载请求跟着用新 Cookie，
@@ -1754,6 +1756,8 @@ namespace GeZi
                 jobs.Add(new DownloadJob
                 {
                     Name = item.Name, Url = item.Url, Dest = dest,
+                    // 链龄起点：排队太久时引擎会在开跑前主动换链（见 UrlIssuedUtc 的注释）。
+                    UrlIssuedUtc = DateTime.UtcNow,
                     Cookie = DownloadCookie,
                     // 🚨 2026-11-22：同第一处 —— 会话续期后让下载请求跟着用新 Cookie；
                     //   账号被切走时回调返回 null，引擎退回这份快照。

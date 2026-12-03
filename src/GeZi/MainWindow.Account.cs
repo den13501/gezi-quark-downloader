@@ -256,7 +256,7 @@ namespace GeZi
             string cookie = UcCookieBox == null ? "" : (UcCookieBox.Text ?? "").Trim();
             if (string.IsNullOrEmpty(cookie))
             {
-                AppDialog.Show(this, "请先填入或通过内嵌登录获取 UC Cookie。",
+                AppDialog.Show(this, "请先填入 UC Cookie，或点「" + LoginEntryName + "」获取。",
                     "没有凭证", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
@@ -335,7 +335,7 @@ namespace GeZi
 
             if (string.IsNullOrEmpty(token))
             {
-                AppDialog.Show(this, "请先填入或通过内嵌登录获取 " + panName + " 令牌。",
+                AppDialog.Show(this, "请先填入 " + panName + " 令牌，或点「" + LoginEntryName + "」获取。",
                     "没有凭证", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }

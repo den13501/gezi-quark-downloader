@@ -561,6 +561,15 @@ public class ConcurrentStream : TaskStateManagement, IDisposable
             }
             _inputBuffer.ForceResume();
             try { await wait.ConfigureAwait(false); } catch { }
+
+            // 🚨 2026-12-03（T07）：放行 ≠ 成功。
+            //    超时说明写线程没能在 30 秒内把队列落盘；如果它已经因为 I/O 错误死了，
+            //    这里必须把错误抛出去。否则调用方以为"写完且校验通过"，
+            //    用户看到的是 100% + 文件坏 / 卡在"正在写入磁盘"。
+            if (IsFaulted && Exception != null)
+            {
+                throw new IOException("刷盘超时，且写线程已失败：" + Exception.Message, Exception);
+            }
         }
         else
         {

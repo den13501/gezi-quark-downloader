@@ -62,5 +62,60 @@ namespace GeZi.DownloadEngine.Resume
             // 都不能单独判死 —— 交给本地源文件指纹裁决。
             return SourceKeyRule.Same(oldSourceKey, nowSourceKey);
         }
+
+        /// <summary>
+        /// 续传位图与数据文件是否对得上：文件存在，且长度盖住位图里所有**已落盘**的字节。
+        /// <para>
+        /// 🚨 2026-12-03（T10）：位图可信 ≠ 数据还在。用户删掉目标文件、清理磁盘、
+        /// 或拿一个同名空文件顶上去，<c>.geziresume</c> 却还留在盘上 ——
+        /// 这时分片表全是「已完成」，下载会瞬间"成功"，随后长度核对失败。
+        /// 用户看到的是「下载完了但文件坏的」，再点一次结局一样。
+        /// </para>
+        /// <para>
+        /// 判据取「每片 <c>Start + Position</c> 的最大值」，而不是文件总长：
+        /// 共写模式按偏移原地写，文件长度必然涨到已写的右端，
+        /// 所以「长度 &lt; 已下字节」只可能是文件被删/被截断，不可能是正常写入的中间态。
+        /// 未预分配时文件长度本来就可能小于总长，因此不能拿总长当门槛。
+        /// </para>
+        /// </summary>
+        /// <param name="state">读出来的续传状态。</param>
+        /// <param name="path">目标数据文件的路径。</param>
+        /// <param name="needed">位图要求磁盘上至少有的字节数；0 表示位图里没有已完成的进度。</param>
+        /// <param name="actual">数据文件当前长度；-1 表示文件不存在。</param>
+        /// <returns>true = 可以接着续；false = 位图与磁盘脱节，应作废重下。</returns>
+        public static bool DataFileMatchesResume(ResumeState state, string path,
+            out long needed, out long actual)
+        {
+            needed = 0;
+            actual = -1;
+
+            if (state?.Chunks == null || state.Chunks.Length == 0 || string.IsNullOrEmpty(path))
+            {
+                return true;    // 没有进度可核对（或没有目标路径）：维持原有行为
+            }
+
+            foreach (ResumeChunk c in state.Chunks)
+            {
+                if (c == null || c.Position <= 0) continue;
+                long end = c.Start + c.Position;
+                if (end > needed) needed = end;
+            }
+
+            // 位图里一个字节都没下完 → 数据文件存不存在都不影响续传（下载自己会建）
+            if (needed <= 0) return true;
+            if (!System.IO.File.Exists(path)) return false;
+
+            try
+            {
+                actual = new System.IO.FileInfo(path).Length;
+            }
+            catch
+            {
+                // 读不到长度（权限/被占用）时不擅自作废进度：交给后面真实的写入错误暴露。
+                return true;
+            }
+
+            return actual >= needed;
+        }
     }
 }

@@ -1,4 +1,4 @@
-// GeZi —— 多网盘下载器 (Multi-cloud downloader)
+﻿// GeZi —— 多网盘下载器 (Multi-cloud downloader)
 // Copyright (C) 2026  Yi Yuan
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as published by
@@ -1754,6 +1754,8 @@ namespace GeZi
                         {
                             Name = p.Name ?? Path.GetFileName(dest),
                             Url = url,
+                            // 链龄起点：续传取链后可能还要排队，同样交给引擎判断是否先换链。
+                            UrlIssuedUtc = DateTime.UtcNow,
                             Dest = dest,
                             // 🚨 续传也必须按「这条任务来自哪家网盘」带全套下载头。
                             //    原来这里一个头都没设 → 下载器全部回落到夸克默认值：
