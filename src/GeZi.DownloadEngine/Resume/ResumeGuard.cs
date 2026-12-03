@@ -1,4 +1,4 @@
-// GeZi —— 多网盘下载器 (Multi-cloud downloader)
+﻿// GeZi —— 多网盘下载器 (Multi-cloud downloader)
 // Copyright (C) 2026  Yi Yuan
 //
 // This program is free software: you can redistribute it and/or modify
@@ -61,6 +61,39 @@ namespace GeZi.DownloadEngine.Resume
             //   ② 探测到了但与旧的不同（换链换节点最常见）。
             // 都不能单独判死 —— 交给本地源文件指纹裁决。
             return SourceKeyRule.Same(oldSourceKey, nowSourceKey);
+        }
+
+        /// <summary>续传安全余量的下限（字节）。</summary>
+        public const long MinResumeSafetyMargin = 64L * 1024;
+
+        /// <summary>安全余量向下对齐的粒度（字节）。</summary>
+        private const long ResumeMarginAlign = 4L * 1024;
+
+        /// <summary>
+        /// 崩溃续传时每个「下了半截」的分片该回退多少字节（纯判据，便于自检）。
+        /// <para>
+        /// 🚨 2026-12-03（P3-11）：<c>.geziresume</c> 记的是**已交给写队列**的字节，
+        /// 而写队列是全局一个、崩溃时最多还有一整批（默认 16 MB，机械盘 64 MB）没落盘。
+        /// 只退 64 KB 时，恢复后会跳过这段没写进磁盘的区域 → 文件留空洞，
+        /// 而快速校验只看分片覆盖 + 长度，看不出来。
+        /// </para>
+        /// <para>
+        /// 但这批未落盘数据是**当时所有在飞分片共同分摊**的，所以按「有进度的分片数」摊，
+        /// 而不是每片都退一整批 —— 否则 100 个半片 × 16 MB 会白下 1.6 GB。
+        /// 结果保证不小于 64 KB、且 4 KB 对齐（落盘层按 4 KB 处理）。
+        /// </para>
+        /// </summary>
+        /// <param name="batchBytes">写合并批的字节上限；≤0 表示默认 16 MB。</param>
+        /// <param name="partialChunks">有进度但未下完的分片数。</param>
+        public static long ResumeSafetyMargin(long batchBytes, int partialChunks)
+        {
+            if (batchBytes <= 0) batchBytes = 16L * 1024 * 1024;
+            if (batchBytes < MinResumeSafetyMargin) batchBytes = MinResumeSafetyMargin;
+
+            long margin = partialChunks > 1 ? batchBytes / partialChunks : batchBytes;
+            if (margin < MinResumeSafetyMargin) margin = MinResumeSafetyMargin;
+
+            return margin - margin % ResumeMarginAlign;
         }
 
         /// <summary>

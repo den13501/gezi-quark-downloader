@@ -90,7 +90,7 @@
 
 ## P3 架构风险
 
-### [ ] P3-11 共写崩溃后的续传余量不足（PR #12 的真正遗产）
+### [x] P3-11 共写崩溃后的续传余量不足（PR #12 的真正遗产）
 - **问题**：`.geziresume` 记的是「已交给写队列」的字节，崩溃时队列里最多几十 MB 没落盘；`ApplyResume` 只回退 64 KB 再对齐 4 KB。余量小于写合并批（16~64 MB）时，崩溃恢复可能留空洞，而快速校验（分片覆盖 + 长度）看不出来。
 - **位置**：`DownloadService.ApplyResume`（安全余量）、`SharedFileStorage`（写合并批大小）。
 - **改法（二选一）**：
@@ -99,7 +99,7 @@
 - **验证**：下载到 50% 用任务管理器杀掉进程 → 重启续传 → 严格校验必须通过；用 A 方案时重下量应 ≤ 一个写合并批。
 - **量级**：M（约 60 行）。**风险**：中（影响续传重下量，需真机验）。
 
-### [ ] P3-12 下架后代码的误导性说明
+### [x] P3-12 下架后代码的误导性说明
 - `DiskMedia.AutoModeForPath` 产品已不调用，但 `storage.auto_*` 断言仍按「HDD→顺序写」在跑；`FragmentMergeStorage` 的 11 条断言同理。
 - 改法：断言全部保留（将来恢复时的护栏），在两处入口加一行「产品当前不调用」注释，并在 `DiskMedia.StorageModeForPath` 的注释里写明恢复步骤（已有）。
 - 量级：S。**风险**：无。
@@ -156,3 +156,5 @@
 | P1-5 | `DownloadJob.UrlIssuedUtc` + `FusionDownloader.NeedsLinkRefresh`（>75% TTL 开跑前换链） | 自检 6 条边界 |
 | P1-6 | 小窗与日志总速度排除 `Phase` 非空的收尾任务 | 读码确认 |
 | P2-7/P2-8 | `app.manifest` → 4.4.5.0；使用手册 → v4.4.5 | 编译产物版本信息 |
+| P3-11 | `ResumeGuard.ResumeSafetyMargin`：余量 = 一个写合并批按在飞分片分摊，下限 64KB、4KB 对齐（方案 A，未做 B 开关） | 自检 4 条；未真机杀进程复现 |
+| P3-12 | `FragmentMergeStorage` 类注释写明「产品当前不调用」，恢复方法指向 `StorageModeForPath` | 注释即验证 |

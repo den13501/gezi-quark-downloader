@@ -123,6 +123,7 @@ namespace GeZi.SelfTest
         Run("link_snapshot", TestLinkSnapshot);
         Run("resume_guard", TestResumeGuard);
         Run("link_age_preswitch", TestLinkAgePreswitch);
+        Run("resume_safety_margin", TestResumeSafetyMargin);
         Run("hot_link_switch", TestHotLinkSwitch);
         Run("chunk_external_reconnect", TestChunkExternalReconnect);
         Run("chunk_stall_cooldown", TestChunkStallCooldown);
@@ -4411,6 +4412,29 @@ namespace GeZi.SelfTest
             catch { threw = true; }
             Check("hot_link.refresher_failure_safe", !threw && none == null,
                 "取链回调抛异常时不该把分片带崩");
+        }
+
+
+        private static void TestResumeSafetyMargin()
+        {
+            // 2026-12-03（P3-11）：崩溃续传的余量要盖住写队列里没落盘的那一批，
+            // 但必须按在飞分片分摊，不能每片都退一整批（否则半片多时会白下几百 MB~几 GB）。
+            const long mb16 = 16L * 1024 * 1024;
+            long m1 = GeZi.DownloadEngine.Resume.ResumeGuard.ResumeSafetyMargin(mb16, 1);
+            Check("resume_margin.single_partial_covers_batch", m1 == mb16,
+                "只有一个半片时余量必须等于一整批（最坏情况全在它身上），实际 " + m1);
+
+            long m100 = GeZi.DownloadEngine.Resume.ResumeGuard.ResumeSafetyMargin(mb16, 100);
+            Check("resume_margin.shared_by_partials", m100 == 160L * 1024 && m100 % 4096 == 0,
+                "100 个半片时必须摊薄到每片约 1/100（↓4KB 对齐）≈160KB，实际 " + m100);
+
+            long mSmall = GeZi.DownloadEngine.Resume.ResumeGuard.ResumeSafetyMargin(512L * 1024, 50);
+            Check("resume_margin.floor_64k", mSmall == 64L * 1024,
+                "摊下来低于 64KB 时保底 64KB，实际 " + mSmall);
+
+            long mHdd = GeZi.DownloadEngine.Resume.ResumeGuard.ResumeSafetyMargin(64L * 1024 * 1024, 300);
+            Check("resume_margin.hdd_spread", mHdd > 64L * 1024 && mHdd % 4096 == 0,
+                "机械盘 64MB 批摊到 300 片仍应高于下限，实际 " + mHdd);
         }
 
 

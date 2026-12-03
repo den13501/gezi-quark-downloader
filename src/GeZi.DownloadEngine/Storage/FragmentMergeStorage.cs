@@ -41,6 +41,12 @@ namespace GeZi.DownloadEngine.Storage;
 /// 代价：磁盘 I/O 约 2×（写临时片 + 读回合并），SSD 无感；临时目录峰值由
 /// <see cref="UnmergedBytes"/> 的上限兜住；续传只信任已合并前缀（与原来语义一致）。
 /// </para>
+/// <para>
+/// 🚨 2026-12-03（P3-12）：**产品当前不调用这个类** —— 顺序写已于 2026-11-22 下架，
+/// 落盘方式恒为共写（见 <see cref="DiskMedia.StorageModeForPath"/>）。
+/// 实现与自检里的 11 条断言全部保留，作为将来恢复顺序写时的护栏；
+/// 谁能重新启用：把 <c>StorageModeForPath</c> 改回 <c>AutoModeForPath(path)</c> 即可。
+/// </para>
 /// </remarks>
 public sealed class FragmentMergeStorage : IChunkStorage
 {

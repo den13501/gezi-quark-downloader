@@ -1669,8 +1669,22 @@ public class DownloadService : AbstractDownloadService
 
     private void ApplyResume(DownloadPackage package, ResumeState state)
     {
-        const long SafetyMargin = 64L * 1024;
         const long Align = 4L * 1024;
+
+        // 🚨 2026-12-03（P3-11）：安全余量不能只退 64 KB。
+        //   `.geziresume` 记的是「已交给写队列」的字节，崩溃时全局写队列里最多还有一整批
+        //   （默认 16 MB，机械盘 64 MB）没落盘；只退 64 KB 就会跳过这段没写进磁盘的区域，
+        //   文件留空洞，而快速校验只看分片覆盖 + 长度，看不出来。
+        //   这批数据是在飞分片共同分摊的，所以按「有进度的分片数」摊（见 ResumeGuard 的说明）。
+        long batchBytes = Options.BatchMaxBytes > 0 ? Options.BatchMaxBytes : 0;
+        int partialChunks = 0;
+        foreach (ResumeChunk rc0 in state.Chunks)
+        {
+            if (rc0 == null) continue;
+            long len0 = rc0.End - rc0.Start + 1;
+            if (rc0.Position > 0 && rc0.Position < len0) partialChunks++;
+        }
+        long SafetyMargin = ResumeGuard.ResumeSafetyMargin(batchBytes, partialChunks);
 
         var chunks = new Chunk[state.Chunks.Length];
         bool firstIncomplete = true;
