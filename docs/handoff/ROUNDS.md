@@ -1115,3 +1115,26 @@ FlushWrite → WriteCore` 抛 IOException —— **终结器里抛异常无法�
 - 部署目录 md5 `f90e040d` 与 bin 一致；自检 790 条全绿。
 
 **什么没验证**：包在干净机器上解压运行（本机只有开发环境），以及 4.4.5 版本号在关于页/更新检查里的显示。
+
+---
+
+## 2026-12-03 4.4.5 第一批修复（P0/P1/P3，本地提交未推送）
+
+**用户授权**：「把所有的任务都做完」，每批先备份、编译 0 错误、自检全绿、部署、打包核对，只本地提交不推送。
+
+- 备份：本地 tag `backup-before-t68-20261203` + `backup\gezi-before-t68-20261203.bundle`（6.5 MB）。
+- 数据安全：续传位图与数据文件对齐（`ResumeGuard.DataFileMatchesResume`，删文件后不再"瞬间完成"）；
+  同路径两条任务不再互相删文件（`HasOtherLiveTaskForDest`）；刷盘超时且写线程已失败时抛真实 I/O 错误。
+- 体验：去重跳过改用 `JobState.Skipped`（不计失败、不亮重试、页签「失败/跳过」）；
+  开跑前按链龄预换（`UrlIssuedUtc` + `NeedsLinkRefresh`，>75% TTL 先换链）；
+  续传安全余量改为「一个写合并批按在飞分片分摊」（下限 64 KB、4 KB 对齐）；
+  空间判定扣已落盘；目录降级可切回；小窗/日志总速度排除收尾阶段。
+- 发布一致性：`app.manifest` 4.4.5.0、使用手册 v4.4.5、`package_release.py` 增加产物 mtime ≥ 源码 mtime 门禁与同名包告警。
+- 提交：`dcb15f5`（第一批）、`8fba3ee`（P3-11/P3-12）。
+- 验证：Rebuild 0 错误（仅既有 MSB3836）；`SELFTEST_OK`；部署区 exe md5 与 bin 一致；
+  `artifacts61203\GeZi-v4.4.5-win-x64.zip` 内 `GeZi/GeZi-download.exe` 的 SHA-256 与 bin 一致，
+  zip 条目 mtime = 构建时间（不是旧包）。
+
+**什么没验证**：真机杀进程后续传（P3-11 只做纯函数断言）；同路径双任务删除的实际界面表现；
+停滞换链的真机断网复现；链龄预换在真实排队下的取链次数。
+
