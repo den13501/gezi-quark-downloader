@@ -1,4 +1,4 @@
-<Window x:Class="GeZi.MainWindow"
+﻿<Window x:Class="GeZi.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:GeZi"
@@ -1298,10 +1298,12 @@
                                                   Foreground="{DynamicResource TextPrimaryBrush}">
                                             <MenuItem.Icon>
                                                 <!-- 描边版（Lucide refresh-cw）：与旁边「删除」「播放」的描边风格一致。
-                                                     原来用的是实心 IconRefresh 配 Stroke，画出来是一圈杂乱轮廓。 -->
+                                                     原来用的是实心 IconRefresh 配 Stroke，画出来是一圈杂乱轮廓。
+                                                     2026-12-03：菜单项文字本身已是主色，图标再用主色会显得又黑又重，
+                                                     降到次要色 + 1.5 描边，和旁边几个描边图标视觉重量一致。 -->
                                                 <Path Data="{StaticResource IconRefreshStroke}" Stretch="Uniform"
                                                       Width="14" Height="14"
-                                                      Stroke="{DynamicResource TextPrimaryBrush}" StrokeThickness="1.7"
+                                                      Stroke="{DynamicResource TextSecondaryBrush}" StrokeThickness="1.5"
                                                       StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                                                       StrokeLineJoin="Round"/>
                                             </MenuItem.Icon>

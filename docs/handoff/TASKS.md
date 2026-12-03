@@ -77,10 +77,10 @@
 ### [x] P2-8 使用手册版本行仍是 v2.4.4
 - 位置：`使用手册.md:3` → 改 `版本：v4.4.5`。
 
-### [ ] P2-9 tag、交接状态、记忆
-- [ ] 打本地 tag `v4.4.5`（**不推送**）。
-- [ ] 重新生成 `docs/handoff/STATE.md`（`python tools/handoff_state.py`）。
-- [ ] 记忆库补一篇：顺序写下架 + 4.4.5 发布 + 本轮 P0 修复（编号 86）。
+### [x] P2-9 tag、交接状态、记忆
+- [x] 打本地 tag `v4.4.5`（**不推送**）。
+- [x] 重新生成 `docs/handoff/STATE.md`（`python tools/handoff_state.py`）。
+- [x] 记忆库补一篇：顺序写下架 + 4.4.5 发布 + 本轮 P0 修复（编号 86 → `记忆/86-4.4.5第一批修复-2026-12-03.md`）。
 
 ### [ ] P2-10 发布到 GitHub（**需你单独授权**）
 - 推 77 个本地提交 → 建 release `v4.4.5` → 上传 `GeZi-v4.4.5-win-x64.zip`。
@@ -113,7 +113,7 @@
 - 位置：`QuarkClient.GetCapacityAsync()` 现成；入口在 `MainWindow.Download.cs` 开始取链之前。
 - 建议：容量不足时给一次说明性提示（可继续，走免转存），不要阻断。
 
-### [ ] P4-14 刷新图标未验收
+### [x] P4-14 刷新图标未验收
 - `IconRefreshStroke`（Lucide refresh-cw）颜色用 `TextPrimaryBrush` 偏深、图形过重；建议 `TextSecondaryBrush` 或换 `rotate-cw`。
 
 ### [ ] P4-15 PR / issue 收尾
@@ -158,3 +158,5 @@
 | P2-7/P2-8 | `app.manifest` → 4.4.5.0；使用手册 → v4.4.5 | 编译产物版本信息 |
 | P3-11 | `ResumeGuard.ResumeSafetyMargin`：余量 = 一个写合并批按在飞分片分摊，下限 64KB、4KB 对齐（方案 A，未做 B 开关） | 自检 4 条；未真机杀进程复现 |
 | P3-12 | `FragmentMergeStorage` 类注释写明「产品当前不调用」，恢复方法指向 `StorageModeForPath` | 注释即验证 |
+| P2-9 | 本地 tag `v4.4.5`、`STATE.md` 重新生成、记忆库第 86 篇 | 均已生成 |
+| P4-14 | 「重试下载」图标 `TextPrimaryBrush/1.7` → `TextSecondaryBrush/1.5` | 未截图验收（需在沙盒外跑界面） |
