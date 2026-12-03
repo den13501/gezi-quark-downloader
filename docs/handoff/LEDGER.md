@@ -12,13 +12,13 @@
 
 | 状态 | 条数 |
 |---|---:|
-| ✅ 完成 | 20 |
+| ✅ 完成 | 22 |
 | ◐ 部分 | 6 |
-| ❌ 未做 | 35 |
+| ❌ 未做 | 34 |
 | — 撤销/并入 | 6（T13/T22/T41/T42/T46/T47） |
 | 合计 | 68 行（T01–T69，其中 T25 并入 T12 不单列） |
 
-**待办 = 35 未做 + 6 部分 = 41 条。**
+**待办 = 34 未做 + 6 部分 = 40 条。**
 
 ## 二、P0 致命（12 条）
 
@@ -28,9 +28,9 @@
 | T02 | 空间判定扣已落盘 | ✅ | `CheckSizes(ResumeState)` 用 `ReceivedBytes`；`MainWindow.Tasks.cs` 用任务行 `Done` 扣减 | — | 纯函数 + 真机续传不误报 | 低 |
 | T03 | 目录降级 | ◐ | `OutDirFallbackFrom` 记录来源、可写时切回 | 候选目录空间检查；降级前确认；不写回 `Settings.OutDir` | 只读目录、小盘各一次 | 低 |
 | T04 | 未观察异常兜底 | ✅ | `FinishBatchAsync` 整体进 try；`UnobservedTaskException` 调 `SetObserved()` | — | 注入必抛任务不崩 | 低 |
-| T05 | Watcher 异常落状态机 | ◐ | `ConcurrentStream` catch → `SetException` + 取消，finally `ForceResume` | 错误码单列（区分刷盘失败/取消） | 写盘时把文件设只读 | 中 |
+| T05 | Watcher 异常落状态机 | ✅ | `SetException` + `ForceResume` 已有；新增 `StreamFaultKind`（Write/FlushTimeout/Unknown），写线程异常标 Write | — | 写盘时把文件设只读（未真机） | 中 |
 | T06 | 续传快照循环 | ✅ | `StartResumeSaver` 每轮 try/catch，连续 3 次失败停并记日志 | — | 模拟 IO 异常 | 低 |
-| T07 | 刷盘超时 | ◐ | `FlushAsync` 超时后若 `IsFaulted` 抛 `IOException` | 专门异常类型 + ForceResume 只留取消路径 | 慢盘注入，任务必须失败 | 中高 |
+| T07 | 刷盘超时 | ✅ | 新增 `FlushTimeoutException`：收尾刷盘（force）超时即失败，已故障时带内层异常；周期刷盘仍只告警 | `ForceResume` 未收敛到只留取消路径（见备注） | 慢盘注入（未真机） | 中高 |
 | T08 | `actualLen == -1` | ✅ | `FusionDownloader.TryFileLength` 返回 -1 判失败 | — | 文件被占用时下载 | 低 |
 | T09 | 并发预算 | ❌ | 每任务 64 / 全局 256 只在讨论里 | `ConcurrencyBudget.For(memory,cpu,disk)` 纯函数 + 在飞信号量 | 纯函数用例 + 内存/线程曲线 | 中 |
 | T10 | ResumeGuard | ◐ | `DataFileMatchesResume`（数据/位图一致）已做，自检 4 条 | 快照存活、分片计划签名一致、失败可续三关 | 删文件/改线程数/杀进程 | 中 |
@@ -72,7 +72,7 @@
 | T37 | 网盘容量提示 | ❌ | — | 取链前 `GetCapacityAsync()`，不足时提示可走免转存 | 小容量账号 | 低 |
 | T38 | 刷新图标 | ✅ | `TextSecondaryBrush` + 描边 1.5 | 未截图验收 | 目视 | 无 |
 | T39 | 手写信号量 | ❌ | 待核 `PanConnBudget` 是否已替代旧全局 `SemaphoreSlim(512)` | 换 `SemaphoreSlim` 或写明不变量 + 断言 | 并发压测 | 中 |
-| T40 | 空 catch 审计 | ❌ | 435 处 `catch { }` | 存储/账号路径必须记日志，其余分类保留 | 抽样 50 处 | 中 |
+| T40 | 空 catch 审计 | ◐ | 账号查重两处裸 catch 改为 `WriteAccountErrorLog`（静默失败=重复账号根因） | 其余 433 处按「有意为之的防御性 catch」保留；未逐类标注 | 抽样 | 中 |
 | T49 | 23018 语义 | ❌ | — | 真机抓包确认语义 | 两种场景各一次 | 低 |
 | T50 | 迅雷双轨 | ❌ | — | 网页轨默认关、双轨探活、失败回落 | 真机 A/B | 高 |
 

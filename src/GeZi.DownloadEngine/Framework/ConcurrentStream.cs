@@ -275,7 +275,8 @@ public class ConcurrentStream : TaskStateManagement, IDisposable
         }
         catch (Exception ex)
         {
-            SetException(ex);
+            // T05：写线程的异常就是「写盘失败」，类别单列，别让它和取消混在一起。
+            SetException(ex, StreamFaultKind.Write);
             _watcherCancelSource.Cancel(false);
         }
         finally
@@ -562,13 +563,24 @@ public class ConcurrentStream : TaskStateManagement, IDisposable
             _inputBuffer.ForceResume();
             try { await wait.ConfigureAwait(false); } catch { }
 
-            // 🚨 2026-12-03（T07）：放行 ≠ 成功。
+            // 🚨 2026-12-03（T07 / 2026-12-04 补 T05）：放行 ≠ 成功。
             //    超时说明写线程没能在 30 秒内把队列落盘；如果它已经因为 I/O 错误死了，
             //    这里必须把错误抛出去。否则调用方以为"写完且校验通过"，
             //    用户看到的是 100% + 文件坏 / 卡在"正在写入磁盘"。
             if (IsFaulted && Exception != null)
             {
-                throw new IOException("刷盘超时，且写线程已失败：" + Exception.Message, Exception);
+                throw new FlushTimeoutException(
+                    "刷盘超时，且写线程已失败（" + FaultKind + "）：" + Exception.Message, Exception);
+            }
+
+            // 收尾刷盘（force）超时本身就是失败：队列没排空就宣布成功，
+            // 等于把「文件末尾可能缺一段」藏起来。周期刷盘（非 force）仍然只告警 ——
+            // 它每 3 秒一次，慢盘上偶发超时不该把正常下载判死，收尾那一次会兜住。
+            if (force)
+            {
+                throw new FlushTimeoutException(
+                    "刷盘等待超过 " + FlushTimeoutMs + " ms，写队列仍未排空（累计强制放行 "
+                    + forced + " 次）。已下载部分与续传点已保留，重试可接着下。");
             }
         }
         else

@@ -275,7 +275,9 @@ namespace GeZi
                                 }
                             }
                         }
-                        catch { }
+                        // 2026-12-04（T40）：原来这里是裸 catch，查重失败会静默退化成
+                        // 「同名不同号」——正是历史上冒出重复账号的根因之一。必须留日志。
+                        catch (Exception ex) { WriteAccountErrorLog(panKind, key, "查重(指纹)", ex); }
                     }
 
                     Directory.CreateDirectory(KindDirPath(panKind));
@@ -316,7 +318,7 @@ namespace GeZi
                             }
                         }
                     }
-                    catch { }
+                    catch (Exception ex) { WriteAccountErrorLog(panKind, key, "查重(设备号)", ex); }
 
                     // 🚨🚨 2026-11-07 修「阿里/迅雷冒出好多个相同账号」的第二条根因：
                     //   StableCookieFingerprint 在老凭证里提取不到设备号时会退回
