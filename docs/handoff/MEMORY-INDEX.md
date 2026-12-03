@@ -36,16 +36,39 @@
 
 ## 被证实已过期 / 互相矛盾的条目（不要照抄）
 
-| 记忆里的说法 | 现在的事实 | 出处 |
-|---|---|---|
-| 「写盘只有一种：共写 same-file」 | 顺序写与共写并存，`SharedFile` 枚举**保留但架空** | 4 号 vs 62 号 |
-| 「顺序写默认启用」 | 后续整个模式被停用（恒共写），枚举与实现保留不删 | 落盘层-阶段4 vs 64 §16 |
-| 「零 NuGet / 纯本地 DLL」 | 2026-10-14 放开；WebView2 已是唯一 NuGet 依赖 | 旧 AGENTS vs 现 csproj |
-| 「部署 45 文件 / 31 文件 / 11 文件」 | 口径随版本变化，不要拿来做校验基线 | 12 / 15 / 10-18 日报 |
-| 「收尾降并发 `UpdateEndgameCap` 已生效」 | 调用点已被整段注释关闭 | 64 §29 vs §32 |
-| 「设置页单列 `MaxWidth=760`」 | 最终是两列 + 无 MaxWidth | 39/40 vs 45/48/53 |
-| 「账号昵称头像必须走 Python 桥」 | 已改 P/Invoke OpenSSL（`PanAccountBridge`） | 旧 AGENTS §1717 |
-| 「仓库 gezi-quark-downloader」 | 已改名 `GeZi-downloader`，旧名 301 | 84/85 |
+> 2026-12-04（T58）按代码逐条重核：以下 11 条是**记忆与代码直接冲突**（照记忆动手会改坏），
+> 不是措辞问题。定位一律写「类名.方法名」，不写行号（行号会漂）。
+
+| # | 记忆里的说法（原位置） | 现在的事实（以代码为准） | 严重度 |
+|---|---|---|---|
+| D1 | `MEMORY-DETAIL.md:43`「写盘只走独立分片边合并，`SharedFile` 架空保留枚举值」 | **完全反转**：`DiskMedia.StorageModeForPath` 恒返回 `Shared`；顺序写（`SequentialFileStorage`/`FragmentMergeStorage`）实现保留、产品不调用 | 🔴 照记忆改会换掉落盘方式 |
+| D2 | `12-…`/`10-…`「`MaxRealConcurrency = 512`（唯一权威）」 | `ChunkSplitter.MaxRealConcurrency` = **4096** | 🔴 照记忆改会砍到 1/8 并发 |
+| D3 | `MEMORY-DETAIL.md:72`「已在 `NetworkConfig.Apply(512)` 设掉」 | `App.xaml.cs` 调 `Apply(ThreadAllocator.DefaultBudget)`，`DefaultBudget` = 4096；数值与调用形态都过期 | 🔴 同上 |
+| D4 | `11-…:150`「`StorageMode` 是 int，默认 1，`WriteMode` 已物理删除」 | `Settings.StorageModeText` 是**字符串**序列化面（兼容老枚举名），`StorageMode` 默认 **2** | 🟡 结论不倒，记载不精确 |
+| D5 | `83-…:74`「`GitHubReleaseChecker.RepoName` 保持 `gezi-quark-downloader`」 | 常量已是 `GeZi-downloader`（84 号记忆同一天就改了）——记忆内部自相矛盾 | 🔴 照 83 改会指回旧仓库 |
+| D6 | `83-…:33`「`UpdatePromptWindow` 只有旧关于窗调用」 | 主流程 `MainWindow.Misc.ShowUpdatePrompt` 与 `AboutWindow` 两处都调；该句描述的是修复前 | 🟡 单读该行会得出反结论 |
+| D7 | `83-…:36`「旧关于窗已废弃」 | 仍可达（`MainWindow.Misc` 里 `new AboutWindow`），只是不再是主入口 | 🟡 「废弃」≠「不可达」 |
+| D8 | `65-…:233`「UC 与夸克同协议族，哈希不可信」 | `DownloadSizing.TrustsExpectedHash` 只对 Quark(0) 返回 false，UC(1) 返回 true——代码与纠正后的结论一致 | 🟢 防误读 |
+| D9 | `76-…:36`「`MainWindow.Favorites.cs` 554 行」 | 实际 836 行 | 🟢 只影响规模直觉 |
+| D10 | `11-…:85`「网页登录昵称恒为『迅雷用户』」 | 短信登录路线已取 `login.nickName`；只有网页扫码仍拿不到 | 🟢 措辞过时 |
+| D11 | `8-…:25`「`ApplyDarkTitleBar` 无其它调用点」 | `DialogChrome` 有活跃调用，是深色标题栏的唯一修复点 | 🔴 照记忆删会毁深色弹窗标题栏 |
+
+### 另外：行号已大面积漂移（12 条）
+
+`memory-audit` 抽样 72 条里 12 条属「结论对、行号/数值/路径变」。典型：
+
+| 记忆写法 | 现在 |
+|---|---|
+| `src/GeZi.Core/Api/XunleiLogin.cs:449` | 路径已迁到 `src/GeZi.Providers/Xunlei/XunleiLogin.cs`，行号 +4 |
+| 各处 `文件:行` 引用 | 换版本后整体位移 |
+| 「部署 45 / 31 / 11 文件」 | 口径随版本变，不能当校验基线 |
+| 「零 NuGet」 | WebView2 是唯一 NuGet 依赖（2026-10-14 起） |
+| 「收尾降并发 `UpdateEndgameCap` 已生效」 | 调用点已被整段注释关闭 |
+| 「设置页单列 `MaxWidth=760`」 | 最终两列 + 无 MaxWidth |
+| 「账号昵称头像必须走 Python 桥」 | 已改 P/Invoke OpenSSL（`PanAccountBridge`） |
+
+**规矩（写进 REDLINES 之外的记忆纪律）**：引用代码一律「类名.方法名」或「文件名 + 符号」，
+写完当轮 grep 一次确认存在；只写行号的记忆视为过期。
 
 ## 索引的维护
 

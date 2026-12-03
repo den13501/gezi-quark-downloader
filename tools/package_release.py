@@ -318,6 +318,20 @@ def main() -> int:
         log("       先重新构建（dotnet build GeZi.slnx -c Release -t:Rebuild），再打包。")
         return 1
 
+    # 2026-12-04（T62）：参数门禁 —— 改了并发/超时/阈值却没有对应自检改动时给出告警。
+    # 只告警不拦：真正拦下来会把「先改参数、下一轮补断言」这种正常节奏也堵死；
+    # CI 里用 `python tools/param_gate.py --strict` 自己升级成硬门禁。
+    try:
+        import subprocess as _sp
+        gate = _sp.run([sys.executable, os.path.join(repo_root, "tools", "param_gate.py"), "--quiet"],
+                       capture_output=True, text=True)
+        if gate.returncode != 0:
+            log("WARN 参数门禁：本次相对上个 tag 改了参数但没有自检改动。")
+            for line in (gate.stdout or "").splitlines()[:8]:
+                log("        " + line)
+    except Exception as exc:  # 门禁自己出错不能拖垮打包
+        log("WARN 参数门禁未执行：" + str(exc))
+
     # 🚨 硬校验：exe.config 里每一条 bindingRedirect，对应的 DLL 都必须在包里。
     #
     # 2026-11-21 的教训：h2 传输层（WinHttpHandler + 4 个 System.* 依赖）默认开启，
