@@ -13,12 +13,12 @@
 | 状态 | 条数 |
 |---|---:|
 | ✅ 完成 | 24 |
-| ◐ 部分 | 6 |
-| ❌ 未做 | 32 |
+| ◐ 部分 | 8 |
+| ❌ 未做 | 30 |
 | — 撤销/并入 | 6（T13/T22/T41/T42/T46/T47） |
 | 合计 | 68 行（T01–T69，其中 T25 并入 T12 不单列） |
 
-**待办 = 32 未做 + 6 部分 = 38 条。**
+**待办 = 30 未做 + 8 部分 = 38 条。**
 
 ## 二、P0 致命（12 条）
 
@@ -53,8 +53,8 @@
 | T22 | 撤销（脱敏已修） | — | `LogRedactor` 已修 | — | — | — |
 | T23 | Skip 文案 | ◐ | 快速校验文案改用 `coverage.Message` | UI 区分 Pass/Skip；<1MB 强制全量哈希 | 无哈希网盘下载 | 低 |
 | T24 | 清理未完成任务 | ❌ | — | 先列清单写日志；删除走回收站 | 制造残留后重启 | 低 |
-| T26 | UI 线程 Sleep | ❌ | 仍 5 处 `Thread.Sleep`（Browse 1711、Download 2692、Clipboard 285、ShellLaunch 254、FragmentMerge 253） | 换 `await Task.Delay` | 断网重试界面不卡 | 低 |
-| T27 | 存储保存 | ❌ | `Save` 无返回值，空 catch 仍在 | `Result` 返回 + 记日志 + 抽 `SafeSave` | 目录只读时保存 | 中 |
+| T26 | UI 线程 Sleep | ◐ | 审计完成：Browse/Download 在 `Task.Run`/后台线程，FragmentMerge 是合并线程，Clipboard 上限 120ms；只有 Clipboard 在 UI 线程 | 是否异步化待定（改动调用链） | 断网重试界面不卡 | 低 |
+| T27 | 存储保存 | ◐ | `HistoryStore.Save` 改 bool 返回 + 失败写 `LogStore`（原来写盘失败完全静默，重启丢任务） | `AdvisorStore`/`FavoriteStore` 同类收口；未抽公共 SafeSave | 目录只读时保存 | 中 |
 | T28 | async void | ❌ | 33 处 `async void` | 分批 3–5 处改 `async Task` + try | 每个事件断网触发一次 | 中 |
 | T29 | manifest 版本 | ✅ | `app.manifest` → 4.4.5.0 | — | 产物版本信息 | 无 |
 | T30 | 手册版本 | ✅ | `使用手册.md` → v4.4.5 | — | 目视 | 无 |

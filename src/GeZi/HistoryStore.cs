@@ -252,7 +252,15 @@ namespace GeZi
             }
         }
 
-        private static void Save(State s)
+        /// <summary>
+        /// 保存状态。返回 false = 没写进磁盘（已记日志）。
+        /// <para>
+        /// 🚨 2026-12-04（T27）：原来这里是裸 catch，写盘失败完全静默 ——
+        /// 用户关掉软件再打开，任务列表和续传记录就凭空消失，日志里一个字都没有。
+        /// 现在失败必须留痕，并把结果返回给调用方。
+        /// </para>
+        /// </summary>
+        private static bool Save(State s)
         {
             string tmp = null;
             Action restore = null;
@@ -275,9 +283,11 @@ namespace GeZi
                 else
                     File.Move(tmp, path);
             }
-            catch
+            catch (Exception ex)
             {
                 try { if (!string.IsNullOrEmpty(tmp)) File.Delete(tmp); } catch { }
+                try { LogStore.Append("[state] 保存失败: " + ex.GetType().Name + " " + ex.Message); } catch { }
+                return false;
             }
             finally
             {
@@ -286,6 +296,7 @@ namespace GeZi
                     try { restore(); } catch { }
                 }
             }
+            return true;
         }
 
         // ---------------- 敏感字段加解密 ----------------
