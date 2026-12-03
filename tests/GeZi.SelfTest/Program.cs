@@ -123,6 +123,7 @@ namespace GeZi.SelfTest
         Run("link_snapshot", TestLinkSnapshot);
         Run("resume_guard", TestResumeGuard);
         Run("link_age_preswitch", TestLinkAgePreswitch);
+        Run("pack_redact", TestPackRedactor);
         Run("resume_safety_margin", TestResumeSafetyMargin);
         Run("hot_link_switch", TestHotLinkSwitch);
         Run("chunk_external_reconnect", TestChunkExternalReconnect);
@@ -350,6 +351,50 @@ namespace GeZi.SelfTest
                 Check("diag.memory_gc", infoText.IndexOf("GC 回收次数", StringComparison.Ordinal) >= 0);
                 Check("diag.memory_threadpool", infoText.IndexOf("线程池: 活跃 worker", StringComparison.Ordinal) >= 0);
                 Check("diag.memory_webview2", infoText.IndexOf("WebView2 子进程", StringComparison.Ordinal) >= 0);
+
+                // 2026-12-04（T48）：一屏摘要 + 校验清单，且写进包前必须深度脱敏。
+                string manifest = "";
+                string summary = "";
+                var mf = z.GetEntry("manifest.json");
+                var sm = z.GetEntry("summary.txt");
+                Check("diag.summary_entry", sm != null, "诊断包缺少 summary.txt");
+                Check("diag.manifest_entry", mf != null, "诊断包缺少 manifest.json");
+                if (mf != null)
+                    using (var r = new StreamReader(mf.Open())) manifest = r.ReadToEnd();
+                if (sm != null)
+                    using (var r = new StreamReader(sm.Open())) summary = r.ReadToEnd();
+
+                Check("diag.manifest_sha",
+                    manifest.IndexOf("\"sha256\"", StringComparison.Ordinal) >= 0
+                    && manifest.IndexOf("\"info.txt\"", StringComparison.Ordinal) >= 0,
+                    "manifest 里没有各文件的 sha256");
+                Check("diag.summary_key",
+                    summary.IndexOf("GeZi", StringComparison.Ordinal) >= 0
+                    && summary.IndexOf("包内文件", StringComparison.Ordinal) >= 0,
+                    "summary 缺应用名或文件清单");
+
+                // 反向用例：故意把盘符路径 / 邮箱 / IP 塞进日志，包里不能出现原文。
+                string zip2 = Path.Combine(_tmp, "diag_redact.zip");
+                DiagnosticsPack.Create(zip2, "GeZi", "test",
+                    "打开失败: E:\\CUSTOM\\a.rar 连接 112.80.1.2 超时 dove@example.com",
+                    new List<KeyValuePair<string, string>>
+                    {
+                        new KeyValuePair<string, string>("下载目录", "E:\\CUSTOM\\Downloads"),
+                    });
+                using (var z2 = ZipFile.OpenRead(zip2))
+                {
+                    string log2 = "";
+                    var le = z2.GetEntry("runtime.log");
+                    if (le != null)
+                        using (var r = new StreamReader(le.Open())) log2 = r.ReadToEnd();
+                    Check("diag.redacted_path", log2.IndexOf("CUSTOM", StringComparison.Ordinal) < 0,
+                        "包内日志泄露了路径：" + log2);
+                    Check("diag.redacted_ip", log2.IndexOf("112.80.1.2", StringComparison.Ordinal) < 0,
+                        "包内日志泄露了 IP：" + log2);
+                    Check("diag.redacted_email", log2.IndexOf("dove@example.com", StringComparison.Ordinal) < 0,
+                        "包内日志泄露了邮箱：" + log2);
+                }
+                try { File.Delete(zip2); } catch { }
             }
         }
 
@@ -4435,6 +4480,49 @@ namespace GeZi.SelfTest
             long mHdd = GeZi.DownloadEngine.Resume.ResumeGuard.ResumeSafetyMargin(64L * 1024 * 1024, 300);
             Check("resume_margin.hdd_spread", mHdd > 64L * 1024 && mHdd % 4096 == 0,
                 "机械盘 64MB 批摊到 300 片仍应高于下限，实际 " + mHdd);
+        }
+
+
+
+
+        private static void TestPackRedactor()
+        {
+            // 2026-12-04（T48）：诊断包深度脱敏，一条正向 + 全部反向用例。
+            string path = GeZi.Core.Support.PackRedactor.Redact(@"打开失败: E:\CUSTOM\某个目录\game.part1.rar");
+            Check("pack_redact.path_masked",
+                path.IndexOf("CUSTOM", StringComparison.Ordinal) < 0
+                && path.IndexOf(@"E:\", StringComparison.Ordinal) >= 0
+                && path.IndexOf("game.part1.rar", StringComparison.Ordinal) >= 0,
+                "路径中间层必须打码，盘符与文件名要保留：" + path);
+
+            string mail = GeZi.Core.Support.PackRedactor.Redact("联系 dove@example.com");
+            Check("pack_redact.email_masked",
+                mail.IndexOf("dove", StringComparison.Ordinal) < 0
+                && mail.IndexOf("example.com", StringComparison.Ordinal) >= 0,
+                "邮箱只该抹本地部分：" + mail);
+
+            string phone = GeZi.Core.Support.PackRedactor.Redact("手机 13812345678");
+            Check("pack_redact.phone_masked",
+                phone.IndexOf("13812345678", StringComparison.Ordinal) < 0, "手机号没打码：" + phone);
+
+            string ip = GeZi.Core.Support.PackRedactor.Redact("连接 112.80.1.2:443 超时");
+            Check("pack_redact.ip_masked",
+                ip.IndexOf("112.80.1.2", StringComparison.Ordinal) < 0, "公网 IP 没打码：" + ip);
+
+            string ver = GeZi.Core.Support.PackRedactor.Redact("版本 4.4.5.0 与内网 10.0.0.1");
+            Check("pack_redact.version_not_ip",
+                ver.IndexOf("4.4.5.0", StringComparison.Ordinal) >= 0
+                && ver.IndexOf("10.0.0.1", StringComparison.Ordinal) >= 0,
+                "版本号/内网段被误伤：" + ver);
+
+            string unc = GeZi.Core.Support.PackRedactor.Redact(@"\\nas-server\share\dir\file.txt");
+            Check("pack_redact.unc_masked",
+                unc.IndexOf("nas-server", StringComparison.Ordinal) < 0, "UNC 服务器名没打码：" + unc);
+
+            string once = GeZi.Core.Support.PackRedactor.Redact(
+                @"E:\a\b\c.rar dove@example.com 13812345678 112.80.1.2");
+            string twice = GeZi.Core.Support.PackRedactor.Redact(once);
+            Check("pack_redact.idempotent", once == twice, "脱敏必须幂等");
         }
 
 

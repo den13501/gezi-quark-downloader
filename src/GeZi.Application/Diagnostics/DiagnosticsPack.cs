@@ -63,12 +63,45 @@ namespace GeZi.Services
                 using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
                 {
-                    WriteText(zip, "info.txt", BuildInfo(appName, appVersion, extraInfo));
-                    WriteText(zip, "runtime.log", string.IsNullOrEmpty(runtimeLog) ? "(无运行日志)" : runtimeLog);
+                    // 2026-12-04（T48）：所有文本在**写进包之前**统一走深度脱敏。
+                    // 调用方已经脱敏过一次，这里是最后一道防线：路径中间层、邮箱、
+                    // 手机号、IPv4 一律抹掉，诊断包才敢让用户贴到 issue 里。
+                    var entries = new List<KeyValuePair<string, string>>
+                    {
+                        new KeyValuePair<string, string>("info.txt", BuildInfo(appName, appVersion, extraInfo)),
+                        new KeyValuePair<string, string>("runtime.log",
+                            string.IsNullOrEmpty(runtimeLog) ? "(无运行日志)" : runtimeLog),
+                    };
+                    entries.Add(new KeyValuePair<string, string>("summary.txt",
+                        BuildSummary(appName, appVersion, extraInfo, entries)));
+
+                    var manifest = new StringBuilder();
+                    manifest.Append("{\"app\":\"").Append(JsonEscape(appName ?? "GeZi")).Append("\",");
+                    manifest.Append("\"version\":\"").Append(JsonEscape(appVersion ?? "")).Append("\",");
+                    manifest.Append("\"createdUtc\":\"").Append(
+                        DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture)).Append("\",");
+                    manifest.Append("\"entries\":[");
+
+                    bool firstEntry = true;
+                    foreach (var kv in entries)
+                    {
+                        string text = PackRedactor.Redact(kv.Value ?? "");
+                        WriteText(zip, kv.Key, text);
+                        if (!firstEntry) manifest.Append(",");
+                        firstEntry = false;
+                        manifest.Append("{\"name\":\"").Append(JsonEscape(kv.Key)).Append("\",");
+                        manifest.Append("\"bytes\":").Append(Encoding.UTF8.GetByteCount(text)).Append(",");
+                        manifest.Append("\"sha256\":\"").Append(Sha256Hex(text)).Append("\"}");
+                    }
+                    manifest.Append("]}");
+
+                    WriteText(zip, "manifest.json", manifest.ToString());
                     WriteText(zip, "README.txt",
                         "GeZi 诊断包" + Environment.NewLine +
-                        "本包包含：环境信息、设置摘要、运行日志。" + Environment.NewLine +
-                        "本包不包含：账号 Cookie、登录票据、下载直链、分享口令。" + Environment.NewLine);
+                        "本包包含：summary.txt（一屏摘要）、info.txt（环境与设置）、runtime.log（运行日志）、" +
+                        "manifest.json（每个文件的 SHA-256，用于校验是否被改过）。" + Environment.NewLine +
+                        "本包不包含：账号 Cookie、登录票据、下载直链、分享口令；" +
+                        "路径中间层、邮箱、手机号、IP 已脱敏。" + Environment.NewLine);
                 }
 
                 if (File.Exists(full))
@@ -81,6 +114,72 @@ namespace GeZi.Services
                 try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
                 throw;
             }
+        }
+
+
+        /// <summary>
+        /// 一屏摘要：打开 zip 先看这一份，不用在 info.txt 里翻。
+        /// </summary>
+        private static string BuildSummary(string appName, string appVersion,
+            IEnumerable<KeyValuePair<string, string>> extraInfo,
+            List<KeyValuePair<string, string>> entries)
+        {
+            var sb = new StringBuilder();
+            sb.Append(appName ?? "GeZi").Append(' ').Append(appVersion ?? "").Append('\n');
+            sb.Append("生成: ").Append(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)).Append('\n');
+            sb.Append("OS: ").Append(Environment.OSVersion).Append(" · 64 位系统 ").Append(Environment.Is64BitOperatingSystem)
+              .Append(" · 核心 ").Append(Environment.ProcessorCount).Append('\n');
+            sb.Append('\n').Append("--- 关键项 ---\n");
+            if (extraInfo != null)
+            {
+                foreach (var kv in extraInfo)
+                {
+                    if (kv.Key.StartsWith("下载目录", StringComparison.Ordinal)
+                        || kv.Key.StartsWith("落盘方式", StringComparison.Ordinal)
+                        || kv.Key.StartsWith("并发连接数", StringComparison.Ordinal)
+                        || kv.Key.StartsWith("全局连接预算", StringComparison.Ordinal)
+                        || kv.Key.StartsWith("当前网盘", StringComparison.Ordinal))
+                    {
+                        sb.Append(kv.Key).Append(": ").Append(kv.Value ?? "").Append('\n');
+                    }
+                }
+            }
+            sb.Append('\n').Append("--- 包内文件 ---\n");
+            foreach (var kv in entries)
+                sb.Append(kv.Key).Append('\n');
+            sb.Append("manifest.json").Append('\n');
+            return sb.ToString();
+        }
+
+        private static string Sha256Hex(string text)
+        {
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(text ?? ""));
+                var sb = new StringBuilder(hash.Length * 2);
+                foreach (byte b in hash) sb.Append(b.ToString("x2", CultureInfo.InvariantCulture));
+                return sb.ToString();
+            }
+        }
+
+        /// <summary>最小 JSON 字符串转义（只处理会破坏结构的字符）。</summary>
+        private static string JsonEscape(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            var sb = new StringBuilder(s.Length + 8);
+            foreach (char c in s)
+            {
+                switch (c)
+                {
+                    case '\\': sb.Append("\\\\"); break;
+                    case '"': sb.Append("\\\""); break;
+                    case '\n': sb.Append("\\n"); break;
+                    case '\r': sb.Append("\\r"); break;
+                    case '\t': sb.Append("\\t"); break;
+                    default: sb.Append(c); break;
+                }
+            }
+            return sb.ToString();
         }
 
         private static void WriteText(ZipArchive zip, string entryName, string content)
