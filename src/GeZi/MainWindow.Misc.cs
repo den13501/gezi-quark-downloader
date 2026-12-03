@@ -702,6 +702,7 @@ namespace GeZi
         // 旧的 AboutWindow 弹窗已废弃，但它里面的「赞赏码 / 检查更新 / 链接」功能必须保留。
 
         private const string AboutRepoUrl = "https://github.com/den13501/gezi-quark-downloader";
+        private const string AboutUpstreamRepoUrl = "https://github.com/huaotem-bot/GeZi-downloader";
         private const string AboutBiliUrl = "https://b23.tv/gIoEfQM";
 
         /// <summary>把版本号填进关于页（页面加载时调用一次）。</summary>
@@ -876,7 +877,7 @@ namespace GeZi
             }
         }
 
-        /// <summary>关于页「开源地址」（2026-11-03 按用户要求把「GitHub 开源地址」精简为「开源地址」）。</summary>
+        /// <summary>关于页「繁中版仓库」（2026-11-03 按用户要求把「GitHub 开源地址」精简，2026-12-03 分流繁中版與上游原專案）。</summary>
         private void OnAboutGithub(object sender, RoutedEventArgs e)
         {
             if (!ShellLaunch.OpenUrl(AboutRepoUrl))
@@ -884,6 +885,18 @@ namespace GeZi
                 Log(UiText.Get("String.Code.MainWindow.Misc.07e2d77a75") + AboutRepoUrl);
                 AppDialog.Show(this,
                     UiText.Get("String.Code.MainWindow.Misc.1ad104658a") + AboutRepoUrl,
+                    UiText.Get("String.Code.MainWindow.Misc.7c81a46ea2"), MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+        }
+
+        /// <summary>关于页「上游原项目」：开启原作者 Yi Yuan 的上游仓库。</summary>
+        private void OnAboutUpstreamGithub(object sender, RoutedEventArgs e)
+        {
+            if (!ShellLaunch.OpenUrl(AboutUpstreamRepoUrl))
+            {
+                Log(UiText.Get("String.Code.MainWindow.Misc.07e2d77a75") + AboutUpstreamRepoUrl);
+                AppDialog.Show(this,
+                    UiText.Get("String.Code.MainWindow.Misc.1ad104658a") + AboutUpstreamRepoUrl,
                     UiText.Get("String.Code.MainWindow.Misc.7c81a46ea2"), MessageBoxButton.OK, MessageBoxImage.Information);
             }
         }

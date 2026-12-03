@@ -3090,7 +3090,7 @@
 
                                 <Border Grid.Column="1" Style="{StaticResource SettingsCard}" Padding="16,14" Margin="0,0,12,0">
                                     <StackPanel>
-                                        <TextBlock Text="{DynamicResource String.MainWindow.TextBlock.Text.698bea51}" FontSize="11.5"
+                                        <TextBlock Text="{DynamicResource String.MainWindow.TextBlock.Text.OriginalAuthor}" FontSize="11.5"
                                                    Foreground="{DynamicResource TextTertiaryBrush}"/>
                                         <TextBlock Text="Yi Yuan" FontSize="15" FontWeight="SemiBold"
                                                    Margin="0,5,0,0" TextTrimming="CharacterEllipsis"
@@ -3372,7 +3372,11 @@
 
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="20,0,0,0"
                                                 VerticalAlignment="Center">
-                                        <Button Content="{DynamicResource String.MainWindow.Button.Content.f30116f8}" Click="OnAboutGithub"
+                                        <Button Content="{DynamicResource String.MainWindow.Button.Content.ForkRepo}" Click="OnAboutGithub"
+                                                ToolTip="{DynamicResource String.MainWindow.Button.ToolTip.ForkRepo}"
+                                                Style="{StaticResource SecondaryButton}" Margin="0,0,8,0"/>
+                                        <Button Content="{DynamicResource String.MainWindow.Button.Content.UpstreamRepo}" Click="OnAboutUpstreamGithub"
+                                                ToolTip="{DynamicResource String.MainWindow.Button.ToolTip.UpstreamRepo}"
                                                 Style="{StaticResource SecondaryButton}" Margin="0,0,8,0"/>
                                         <Button Content="{DynamicResource String.MainWindow.Button.Content.b7e160ed}" Click="OnAboutBilibili"
                                                 Style="{StaticResource SecondaryButton}"/>
