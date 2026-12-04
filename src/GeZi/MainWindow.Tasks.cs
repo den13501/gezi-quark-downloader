@@ -1986,8 +1986,16 @@ namespace GeZi
                 if (!string.IsNullOrEmpty(accountKey))
                 {
                     string now = ComputeAccountTag((int)kind);
+                    // 🚨🚨 2026-12-04（T63）：只有「同类可靠身份」才允许判死。
+                    //   原来只要字符串不相等就 return null → 下载请求拿不到 Cookie →
+                    //   服务端回 401/403 → 界面写「登录已失效，请重新登录」，
+                    //   而用户**根本没换过账号**。
+                    //   典型来源：老记录存的是 raw:/dev:（含轮换 token、或是登录方式级），
+                    //   现在算出来是 pus:/aid:；或夸克/UC 的 __pus 缺失时退回 raw 整串。
+                    //   这两类天然不相等，必须放过（宁可少判，不许误判——红线 14）。
                     if (!string.IsNullOrEmpty(now)
-                        && !string.Equals(now, accountKey, StringComparison.Ordinal))
+                        && !string.Equals(now, accountKey, StringComparison.Ordinal)
+                        && GeZi.Core.Support.AccountIdentity.Comparable(now, accountKey))
                         return null;
                 }
 
