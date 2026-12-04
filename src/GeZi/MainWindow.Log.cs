@@ -375,6 +375,51 @@ namespace GeZi
         }
 
 
+        /// <summary>
+        /// 引擎调试日志落盘的每秒上限。200 条/秒 ≈ 20KB/s 上限，
+        /// 对机械盘可忽略，又能保住「出事前最后几秒发生了什么」。
+        /// </summary>
+        private const int DebugLogPerSecond = 200;
+
+        private int _debugLogSecond;
+        private int _debugLogCount;
+        private int _debugLogDropped;
+
+        /// <summary>
+        /// 把引擎的 [调试] 级日志写进 GeZi.log（不进界面），并做硬限流。
+        /// 丢弃的条数在下一秒补一条汇总，避免「看起来什么都没发生」。
+        /// </summary>
+        private void AppendEngineDebugToDisk(string msg)
+        {
+            try
+            {
+                int now = Environment.TickCount / 1000;
+                if (Volatile.Read(ref _debugLogSecond) != now)
+                {
+                    Interlocked.Exchange(ref _debugLogSecond, now);
+                    Interlocked.Exchange(ref _debugLogCount, 0);
+                    int dropped = Interlocked.Exchange(ref _debugLogDropped, 0);
+                    if (dropped > 0)
+                    {
+                        LogStore.Append("[诊] （上一秒有 " + dropped + " 条引擎调试日志因限流 "
+                            + DebugLogPerSecond + " 条/秒被丢弃）");
+                    }
+                }
+
+                if (Interlocked.Increment(ref _debugLogCount) > DebugLogPerSecond)
+                {
+                    Interlocked.Increment(ref _debugLogDropped);
+                    return;
+                }
+
+                LogStore.Append(LogRedactor.Redact("[诊] " + msg));
+            }
+            catch
+            {
+                // 日志落盘失败绝不能影响下载
+            }
+        }
+
         /// <summary>来自下载工作线程的日志。入队线程安全，无需再切 UI 线程。</summary>
         private void LogFromWorker(string msg)
         {
@@ -386,9 +431,19 @@ namespace GeZi
             // 逐包级别的追踪没有诊断价值（要看也是看分片级的），直接丢弃。
             // ⚠️ 2026-11-06：级别标签已中文化，判据必须跟着改成 [调试]；
             //    同时保留 [debug] 兜底，兼容旧版引擎 DLL 打出来的老格式日志。
+            // 2026-12-04（诊断增强）：这两类**不进界面，但必须落盘**。
+            //   🚨 原来这里是直接 return —— 于是引擎的分片级/续传级调试日志
+            //   （续传命中扫描、连接租约、h2 档位、换链判定）在 GeZi.log 里**一行都没有**，
+            //   用户发来的诊断包永远缺最细的那一层，排查只能靠猜。
+            //   界面仍然不显示（那是用户的明确要求）：只写 GeZi.log + 诊断包。
+            //   ⚠️ 必须限流：bezzad 引擎每 4KB 缓冲打 3 条，256 连接下每秒上万条 ——
+            //      不限流会把 4MB 的日志文件几秒写满，反而把有用的行挤掉。
             if (msg != null && (msg.StartsWith("[调试]", StringComparison.Ordinal)
                                 || msg.StartsWith("[debug]", StringComparison.Ordinal)))
+            {
+                AppendEngineDebugToDisk(msg);
                 return;
+            }
 
             // 🚨 2026-11-07：重复抑制（只作用于引擎专业级日志，核心结果永不拦）。
             //   同一模板 8 秒内只出 1 条，窗口到期补一条「（同类 N 条已合并）」。
