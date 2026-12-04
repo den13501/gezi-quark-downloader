@@ -29,6 +29,8 @@
   <ItemGroup>
     <!-- 自测要拆开诊断包 zip 校验条目 -->
     <Reference Include="System.IO.Compression" />
+    <!-- 2026-12-04：断言 HttpRequestException 属于「传输层抖动」需要它 -->
+    <Reference Include="System.Net.Http" />
     <Reference Include="System.IO.Compression.FileSystem" />
   </ItemGroup>
 

@@ -1449,8 +1449,59 @@ namespace GeZi.Providers.Xunlei
             return SendOnceAsync(full, HttpMethod.Get, null, cancel);
         }
 
-        /// <summary>发一次请求（GET，或带 JSON body 的 POST）并判定结果。</summary>
+        /// <summary>
+        /// 发请求并判定结果：对 429 / 5xx / 网络抖动做有限退避重试。
+        /// <para>
+        /// 🚨 2026-12-04（四网盘对齐）：在这之前迅雷是四家里**唯一没有重试**的一家 ——
+        /// 夸克/UC 走 <c>QuarkSession.SendWithRetryAsync</c>（节流 + 5xx/429 退避），
+        /// 阿里在 <c>PostJsonAsync</c> 里有 429/BlockException 退避，
+        /// 而迅雷只要服务端回一次 503 或连接抖一下，就直接把异常甩给用户。
+        /// 用户反馈里「迅雷老报错」有相当一部分是这一类：本来等 1 秒就好。
+        /// </para>
+        /// <para>
+        /// ⚠️ 401/403 不重试：那是凭据问题，重试只会把用户多晾几秒；
+        /// captcha 相关的结果也不在这里重试（由 <see cref="SendWithCaptchaAsync"/> 换盾）。
+        /// </para>
+        /// </summary>
         private async Task<SendOutcome> SendOnceAsync(string full, HttpMethod method, string jsonBody,
+            CancellationToken cancel)
+        {
+            const int MaxAttempts = 3;
+
+            for (int attempt = 1; ; attempt++)
+            {
+                cancel.ThrowIfCancellationRequested();
+                try
+                {
+                    return await SendRawAsync(full, method, jsonBody, cancel).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (QuarkApiException ex)
+                {
+                    int status = ex.HttpStatus ?? 0;
+                    if (!GeZi.Core.Support.RetryPolicy.IsRetryableHttpStatus(status) || attempt >= MaxAttempts)
+                        throw;
+
+                    Report(string.Format("迅雷接口 HTTP {0}，第 {1}/{2} 次失败，退避后重试", status, attempt, MaxAttempts));
+                    await GeZi.Core.Support.RetryPolicy.BackoffAsync(attempt, cancel).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (GeZi.Core.Support.RetryPolicy.IsTransportIo(ex))
+                {
+                    if (attempt >= MaxAttempts)
+                        throw;
+
+                    Report(string.Format("迅雷接口网络异常（{0}），第 {1}/{2} 次失败，退避后重试",
+                        ex.GetType().Name, attempt, MaxAttempts));
+                    await GeZi.Core.Support.RetryPolicy.BackoffAsync(attempt, cancel).ConfigureAwait(false);
+                }
+            }
+        }
+
+        /// <summary>真正发一次请求（不含重试）。</summary>
+        private async Task<SendOutcome> SendRawAsync(string full, HttpMethod method, string jsonBody,
             CancellationToken cancel)
         {
             using (var req = new HttpRequestMessage(method, full))

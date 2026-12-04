@@ -2247,6 +2247,32 @@ namespace GeZi.SelfTest
                 "提前 EOF 归因成网络断开后必须可重试");
 
             // ============ 值不值得重试 ============
+            // ============ 四网盘共用的 HTTP 重试判据（2026-12-04）============
+            // 迅雷原来是四家里唯一没有重试的：429/503 直接甩给用户。
+            // 判据集中到 RetryPolicy 一份之后，这里锁住「哪些必须重试、哪些绝不能」。
+            Check("retry.http_429_retryable",
+                GeZi.Core.Support.RetryPolicy.IsRetryableHttpStatus(429),
+                "429 限流必须退避重试");
+            Check("retry.http_5xx_retryable",
+                GeZi.Core.Support.RetryPolicy.IsRetryableHttpStatus(500)
+                && GeZi.Core.Support.RetryPolicy.IsRetryableHttpStatus(503),
+                "5xx 服务端临时故障必须退避重试");
+            Check("retry.http_408_retryable",
+                GeZi.Core.Support.RetryPolicy.IsRetryableHttpStatus(408),
+                "408 请求超时必须退避重试");
+            Check("retry.http_401_not_retryable",
+                !GeZi.Core.Support.RetryPolicy.IsRetryableHttpStatus(401)
+                && !GeZi.Core.Support.RetryPolicy.IsRetryableHttpStatus(403)
+                && !GeZi.Core.Support.RetryPolicy.IsRetryableHttpStatus(404),
+                "401/403/404 不是「稍后重试」能解决的（凭据/路径问题），不能重试");
+
+            // HttpClient 的连接层失败抛 HttpRequestException，消息里没有中文关键字 ——
+            // 原来四家都认不出来，于是 DNS/连接重置被当成终局错误。
+            Check("retry.http_request_exception_is_transport",
+                GeZi.Core.Support.RetryPolicy.IsTransportIo(
+                    new System.Net.Http.HttpRequestException("An error occurred while sending the request.")),
+                "HttpRequestException 必须判为网络抖动（否则阿里/迅雷不会重试）");
+
             Check("retry.empty_message_retryable",
                 GeZi.Core.Support.RetryPolicy.IsRetryableFailure(""),
                 "没给原因时按可重试处理（保守）");

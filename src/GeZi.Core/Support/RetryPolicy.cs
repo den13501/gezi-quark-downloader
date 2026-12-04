@@ -15,6 +15,8 @@ using System;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace GeZi.Core.Support
 {
@@ -58,6 +60,10 @@ namespace GeZi.Core.Support
             {
                 if (cur is WebException) return true;
                 if (cur is SocketException) return true;
+                // 2026-12-04：HttpClient 在连接层失败（DNS 失败、连接被重置、TLS 握手失败）
+                // 抛的是 HttpRequestException，消息里没有任何中文关键字 —— 迅雷/阿里
+                // 原来看不出这是网络抖动，直接把它甩给用户。
+                if (cur is System.Net.Http.HttpRequestException) return true;
             }
 
             // 再看消息关键字。ConnectStream 的 IOException 只能靠这条路认出来。
@@ -109,6 +115,34 @@ namespace GeZi.Core.Support
         /// </para>
         /// <para>判据基于引擎给用户看的**人话**消息（<c>FusionDownloader.DescribeFailure</c> 的产物）。</para>
         /// </summary>
+        /// <summary>
+        /// HTTP 状态码值不值得退避重试：429（限流）+ 5xx（服务端临时故障）+ 408（超时）。
+        /// <para>
+        /// 🚨 2026-12-04：判据原来在夸克、阿里、UC 三处各写一份（<c>IsRetryableStatus</c>），
+        /// 迅雷那一家**根本没有** —— 429/503 直接抛给用户，这就是「迅雷老报错」的
+        /// 一部分。集中到这里一份，四家共用，新增网盘也只能用这一份。
+        /// </para>
+        /// </summary>
+        public static bool IsRetryableHttpStatus(int status)
+        {
+            return status == 408 || status == 429 || (status >= 500 && status < 600);
+        }
+
+        /// <summary>
+        /// 退避等待：0.8s、1.8s、4s…（封顶 10 秒）+ ±30% 抖动。
+        /// <para>
+        /// 抖动的目的不是好看：多任务/多分片同时撞上限流时，固定节奏会让它们在
+        /// 同一毫秒一起重试，形成二次尖峰，然后再次被限流。
+        /// </para>
+        /// </summary>
+        public static async Task BackoffAsync(int attempt, CancellationToken cancel)
+        {
+            if (attempt < 1) attempt = 1;
+            int ms = (int)Math.Min(800 * Math.Pow(2.2, attempt - 1), 10000);
+            ms = (int)(ms * (0.7 + 0.6 * new Random(Guid.NewGuid().GetHashCode()).NextDouble()));
+            await Task.Delay(ms, cancel).ConfigureAwait(false);
+        }
+
         public static bool IsRetryableFailure(string message)
         {
             if (string.IsNullOrEmpty(message))

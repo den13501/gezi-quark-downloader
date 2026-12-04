@@ -1710,6 +1710,8 @@ namespace GeZi.Providers.Aliyun
 
             for (int attempt = 1; ; attempt++)
             {
+                try
+                {
                 using (var req = new HttpRequestMessage(HttpMethod.Post, url))
                 {
                     req.Content = new StringContent(payload, Encoding.UTF8, "application/json");
@@ -1814,6 +1816,27 @@ namespace GeZi.Providers.Aliyun
                             throw new QuarkApiException("阿里云盘接口返回无法解析：" + Truncate(text, 200));
                         return obj;
                     }
+                }
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (QuarkApiException)
+                {
+                    throw;
+                }
+                catch (Exception ex) when (GeZi.Core.Support.RetryPolicy.IsTransportIo(ex))
+                {
+                    // 2026-12-04（四网盘对齐）：原来只对 429/5xx **状态码**退避，
+                    // 连接层抖动（DNS、连接被重置、TLS 失败）直接抛给用户 ——
+                    // 那是「阿里今天又出问题了」里最容易被忽略的一类：等 1 秒就好。
+                    if (attempt >= maxAttempts)
+                        throw;
+
+                    Report(string.Format("阿里接口网络异常（{0}），第 {1}/{2} 次失败，退避后重试",
+                        ex.GetType().Name, attempt, maxAttempts));
+                    await GeZi.Core.Support.RetryPolicy.BackoffAsync(attempt, cancel).ConfigureAwait(false);
                 }
             }
         }
