@@ -42,7 +42,7 @@ IPanProvider（统一契约，只抽"取直链"这一条链路）
 | 夸克 | `POST /1/clouddrive/file/download`（`pwd_id` + `stoken` + `fids_token`） | Cookie（`__puus`） |
 | UC | `POST /1/clouddrive/file/download`（同夸克） | Cookie（`__puus`）+ **CSRF token** |
 | 阿里 | `POST /v2/file/get_share_link_download_url`（`x-share-token` 头） | `refresh_token` |
-| 迅雷 | `GET /drive/v1/files/{id}` → `web_content_link` | `pan_token` + **`x-captcha-token`** |
+| 迅雷 | **部分文件**可免转存：分享列表条目自带 `web_content_link` / `link.url` 时直接用；其余必须 `files:restore` 转存后 `GET /drive/v1/files/{id}` → `web_content_link` | `pan_token` + **`x-captcha-token`** |
 
 ## 三、实测结论（重要）
 

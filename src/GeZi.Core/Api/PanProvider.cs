@@ -86,6 +86,20 @@ namespace GeZi.Core.Api
         /// </summary>
         public string Token { get; set; }
 
+        /// <summary>
+        /// 分享列表里**自带**的直链（可空）。
+        /// <para>
+        /// 🚨 2026-12-04（免转存）：迅雷分享对「分享方允许直链」的文件会在条目里直接给地址
+        /// （<c>web_content_link</c> / <c>medias[].link.url</c>）。这类文件根本不需要转存：
+        /// 不占用户网盘、也不用等 restore + 轮询。没有这个字段就只能统统转存，白等几秒还占空间。
+        /// </para>
+        /// <para>
+        /// 只有**确认是下载直链**时才填；预览页、转码播放地址一律不填（会是错的长度/内容）。
+        /// 留空表示「分享没给直链」，调用方照常走转存。
+        /// </para>
+        /// </summary>
+        public string DirectUrl { get; set; }
+
         /// <summary>服务端给的内容哈希（有就带上，用于下载完成后校验）。</summary>
         public string Md5 { get; set; }
         public string Sha1 { get; set; }

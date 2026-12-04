@@ -561,6 +561,40 @@ namespace GeZi.Providers.Xunlei
             }
 
             var result = new List<DownloadLink>();
+
+            // 🚨 2026-12-04（免转存）：迅雷分享列表里**部分文件自带直链** ——
+            //    分享方允许直链时，条目里有 web_content_link 或 link.url。
+            //    这类文件根本不需要转存：不占用户网盘、也不用等 restore + 轮询。
+            //    没带直链的普通文件仍走下面的转存流程（迅雷没有通用免转存接口，
+            //    这一点与夸克/UC/阿里不同，见 docs/MULTI-PAN.md）。
+            var pending = new List<PanFileEntry>(files.Count);
+            foreach (var f in files)
+            {
+                if (!string.IsNullOrEmpty(f.DirectUrl)
+                    && GeZi.Core.Support.LinkQuality.HasAdequateLifetime(f.DirectUrl))
+                {
+                    result.Add(new DownloadLink
+                    {
+                        Fid = f.Fid,
+                        DownloadUrl = f.DirectUrl,
+                        Name = f.Name,
+                        Size = f.Size,
+                        Md5 = f.Md5,
+                        Sha1 = f.Sha1,
+                        Sha256 = f.Sha256,
+                    });
+                }
+                else
+                {
+                    pending.Add(f);
+                }
+            }
+            if (pending.Count == 0)
+            {
+                // 全部命中分享直链：一次转存都不做，直接返回。
+                return result;
+            }
+
             var trash = new List<string>();     // 本次转存出来的文件 id（交给调用方延迟清理）
             string tempFolderId = null;
             string lastErr = null;
@@ -571,7 +605,7 @@ namespace GeZi.Providers.Xunlei
             {
                 tempFolderId = await EnsureTempFolderAsync(cancel).ConfigureAwait(false);
 
-                foreach (var f in files)
+                foreach (var f in pending)
                 {
                     try
                     {
@@ -1710,6 +1744,10 @@ namespace GeZi.Providers.Xunlei
                         || string.Equals(kind, "folder", StringComparison.OrdinalIgnoreCase),
                 Token = PanJson.AsString(PanJson.Get(d, "id")) ?? "",
                 Md5 = PanJson.AsString(PanJson.Get(d, "hash")),
+                // 2026-12-04（免转存）：分享条目里可能直接带直链。
+                // 只认这两个明确是「文件地址」的位置，媒体转码链不认。
+                DirectUrl = PanJson.AsString(PanJson.Get(d, "web_content_link"))
+                            ?? PanJson.AsString(PanJson.GetPath(d, "link", "url")),
             };
         }
 

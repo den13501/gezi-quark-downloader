@@ -183,9 +183,20 @@
 | 转存取链 | ✅ 兜底路径（`SaveShareAsync` + 轮询 task） | ✅ 免转存为主 | ✅ 建 `GeZi/子目录` → copy → 轮询；清理删**子目录** | ✅ 转存到固定复用目录（不删目录，避免堆积） |
 | 清理转存副本 | ✅ | ✅ | ✅ 删子目录（连内容） | ✅ 删文件，目录按固定名复用 |
 | 分享解析（列表） | ✅ 分页 `_total` + 子目录 | ✅ | ✅ | ✅ |
-| 分享取链（他人分享） | ✅ 带 `fids_token` + 三入口 + stoken 过期自动重解析 | ✅ 同 | ✅ 免转存 `get_share_link_download_url`，失败降级转存 | ✅ 转存 → 读文件详情 |
+| 分享取链（他人分享） | ✅ 带 `fids_token` + 三入口 + stoken 过期自动重解析 | ✅ 同 | ✅ 免转存 `get_share_link_download_url`，失败降级转存 | ⚠ **本轮改成部分免转存**：分享条目自带 `web_content_link`/`link.url` 时直接用（不占网盘、不等 restore）；普通文件仍须转存 |
 | 手动「保存到我的网盘」 | ✅ `SaveShareAsync` | ❌ 无 | ❌ 无 | ❌ 无 |
 | 游客（未登录）行为 | ✅ 本轮 T19 挡板 | ✅ | ✅ | ✅ |
 
 **本轮结论**：四家下载链路功能齐全，没有发现「取不到直链」的代码级断点。
 两条用户报的症状（他人分享取不到链、解析分享出错）需要现场日志（401/403/23018/retry 行或诊断包）才能定位，不能靠猜。
+
+### 免转存复核（2026-12-04，含线上资料核对）
+
+| 网盘 | 是否真免转存 | 依据 |
+|---|---|---|
+| 夸克 | ✅ | `POST /1/clouddrive/file/download`（pwd_id + stoken + fids_token），代码三入口 + 有效期闸 |
+| UC | ✅ | 同夸克（`pc-api.uc.cn`）；线上资料确认游客会话即可取链，登录更快 |
+| 阿里 | ✅ | `POST /v2/file/get_share_link_download_url`（x-share-token），失败降级转存 |
+| 迅雷 | ⚠ 部分 | 分享列表**自带直链**的文件可免转存（本轮实现，与 Gopeed 迅雷扩展行为一致：「prefers the direct file URLs returned directly by the share API」）；普通文件必须 restore 转存 |
+
+**另一条线上佐证（能解释「有些人取不到直链」）**：夸克/UC 对**大于 10MiB** 的文件，非会员账号的直链能力受限（netdisk-fast-download 文档：超过阈值先查会员档位，非 SVIP/VIP 才退回 H5 文件地址）。若用户遇到的正是大文件 + 普通会员档，属于服务端限制，不是程序 bug。
