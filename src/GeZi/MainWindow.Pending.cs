@@ -1831,7 +1831,10 @@ namespace GeZi
                                 });
                                 continue;
                             }
-                            var links = await client.GetDownloadAsync(new List<string> { p.Fid });
+                            // 2026-12-04：把 45 秒预算真正传进去（以前没有 ct 参数，夸克会话
+                            // 又是无限超时，这条预算形同虚设 —— 单条任务最坏要等几分钟）。
+                            var links = await client.GetDownloadAsync(
+                                new List<string> { p.Fid }, false, linkCts.Token);
                             var hit = links?.FirstOrDefault(l => !string.IsNullOrEmpty(l.DownloadUrl));
                             url = hit?.DownloadUrl;
 

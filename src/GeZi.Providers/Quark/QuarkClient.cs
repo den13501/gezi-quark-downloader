@@ -186,7 +186,8 @@ namespace GeZi.Providers.Quark
         /// 避免偶发风控/抖动导致的假性失效被误判为登录过期。
         /// </summary>
         private async Task<object> RequestAsync(HttpMethod method, string url,
-            IDictionary<string, string> query = null, object body = null, int timeoutSeconds = 30)
+            IDictionary<string, string> query = null, object body = null, int timeoutSeconds = 30,
+            CancellationToken cancel = default(CancellationToken))
         {
             int authRetry = 0;
             const int maxAuthRetry = 1;
@@ -194,7 +195,8 @@ namespace GeZi.Providers.Quark
             {
                 try
                 {
-                    return await RequestCoreAsync(method, url, query, body, timeoutSeconds).ConfigureAwait(false);
+                    return await RequestCoreAsync(method, url, query, body, timeoutSeconds, cancel)
+                        .ConfigureAwait(false);
                 }
                 catch (QuarkApiException ex) when (
                     (ex.HttpStatus == 401 || ex.HttpStatus == 412) && authRetry < maxAuthRetry)
@@ -313,7 +315,8 @@ namespace GeZi.Providers.Quark
 
         /// <summary>纯底层请求，不处理鉴权重试。</summary>
         private async Task<object> RequestCoreAsync(HttpMethod method, string url,
-            IDictionary<string, string> query = null, object body = null, int timeoutSeconds = 30)
+            IDictionary<string, string> query = null, object body = null, int timeoutSeconds = 30,
+            CancellationToken cancel = default(CancellationToken))
         {
             if (query != null && query.Count > 0)
             {
@@ -331,14 +334,21 @@ namespace GeZi.Providers.Quark
                 url = sb.ToString();
             }
 
+            // 2026-12-04：调用方的 ct 与内部超时**合流**。
+            // 续传取链那条路本来就带着 45 秒预算，但 GetDownloadAsync 以前没有 ct 参数，
+            // 预算形同虚设：夸克会话的 HttpClient 是 Timeout.InfiniteTimeSpan，
+            // 只剩每个请求 30 秒 + 3 个入口 + 每入口 3 次重试 —— 单条任务最坏要等几分钟，
+            // 界面一直「正在续传」。合流之后调用方的预算才真正生效。
             using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds)))
+            using (var linked = CancellationTokenSource.CreateLinkedTokenSource(cts.Token, cancel))
             {
+                var token = linked.Token;
                 try
                 {
                     // UC 的 API 主机被按 TLS 指纹过滤，只能走 OpenSSL 通道（见 NeedsOpenSsl）
                     if (NeedsOpenSsl(url))
                         return await RequestViaOpenSslAsync(method, url, body, timeoutSeconds,
-                            cts.Token).ConfigureAwait(false);
+                            token).ConfigureAwait(false);
 
                     // 会话层负责：补全标准浏览器请求头、节流、对 5xx/408/429 指数退避重试
                     using (var resp = await _session.SendWithRetryAsync(() =>
@@ -352,7 +362,7 @@ namespace GeZi.Providers.Quark
                             req.Content = new StringContent(json, Encoding.UTF8, "application/json");
                         }
                         return req;
-                    }, 3, cts.Token).ConfigureAwait(false))
+                    }, 3, token).ConfigureAwait(false))
                     {
                         string raw = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
                         try
@@ -376,6 +386,10 @@ namespace GeZi.Providers.Quark
                 {
                     // 🚨 只报路径，不报完整 URL：部分接口把 stoken / pwd_id 放在查询串里，
                     // 而这句会进运行日志（用户会导出诊断包发出来）。
+                    // 2026-12-04：调用方撤销（续传 45 秒预算 / 用户终止）与单请求超时分开报，
+                    // 否则日志里全是「请求超时(30s)」，看不出其实是上层已经放弃这条。
+                    if (cancel.IsCancellationRequested)
+                        throw new QuarkApiException("请求已取消（上层超时或终止）: " + SafeUrlPath(url));
                     throw new QuarkApiException("请求超时(" + timeoutSeconds + "s): " + SafeUrlPath(url));
                 }
                 catch (Exception ex)
@@ -993,12 +1007,13 @@ namespace GeZi.Providers.Quark
         /// 才谈得上「多节点叠加」。
         /// </para>
         /// </param>
-        public async Task<List<DownloadLink>> GetDownloadAsync(IList<string> fids, bool collectAll = false)
+        public async Task<List<DownloadLink>> GetDownloadAsync(IList<string> fids, bool collectAll = false,
+            CancellationToken cancel = default(CancellationToken))
         {
             // T19：未登录/游客直接挡掉 —— 发一个注定失败的请求只会得到 401，
             // 上层还得从 401 反推「其实没登录」，不如在这里就说清楚。
             RequireLogin("获取自有文件直链");
-            if (collectAll) return await GetDownloadCollectAllAsync(fids).ConfigureAwait(false);
+            if (collectAll) return await GetDownloadCollectAllAsync(fids, cancel).ConfigureAwait(false);
 
             var attempts = new[]
             {
@@ -1021,7 +1036,7 @@ namespace GeZi.Providers.Quark
                 {
                     var res = await RequestAsync(HttpMethod.Post,
                         _apiBase + "/1/clouddrive/file/download", q,
-                        new { fids = fids }).ConfigureAwait(false);
+                        new { fids = fids }, 30, cancel).ConfigureAwait(false);
                     Check(res, "获取直链");
                     var list = ParseDownloadData(Get(AsDict(res), "data"));
                     if (IsUsable(list))
@@ -1058,7 +1073,8 @@ namespace GeZi.Providers.Quark
             throw new QuarkApiException(lastErr ?? "获取直链失败");
         }
 
-        public async Task<List<DownloadLink>> GetDownloadCollectAllAsync(IList<string> fids)
+        public async Task<List<DownloadLink>> GetDownloadCollectAllAsync(IList<string> fids,
+            CancellationToken cancel = default(CancellationToken))
         {
             var all = new List<DownloadLink>();
             var seenHost = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1076,7 +1092,7 @@ namespace GeZi.Providers.Quark
                 {
                     var res = await RequestAsync(HttpMethod.Post,
                         _apiBase + "/1/clouddrive/file/download", q,
-                        new { fids = fids }).ConfigureAwait(false);
+                        new { fids = fids }, 30, cancel).ConfigureAwait(false);
                     Check(res, "获取直链");
                     lastRes = res;
                     var list = ParseDownloadData(Get(AsDict(res), "data"));
