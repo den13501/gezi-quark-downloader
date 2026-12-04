@@ -188,6 +188,11 @@ namespace GeZi
                 || msg.StartsWith("[诊断]", StringComparison.Ordinal)
                 || msg.StartsWith("[信息] 续传命中", StringComparison.Ordinal)
                 || msg.StartsWith("[信息] 收尾", StringComparison.Ordinal)
+                // 2026-12-04：诊断探针的三类行（卡顿/慢操作/资源）只进 log 与诊断包。
+                // 界面要留干净：它们本身没问题，只是排查用的观察值。
+                || msg.StartsWith("[卡顿]", StringComparison.Ordinal)
+                || msg.StartsWith("[慢操作]", StringComparison.Ordinal)
+                || msg.StartsWith("[资源]", StringComparison.Ordinal)
                 || msg.IndexOf("连接租约", StringComparison.Ordinal) >= 0;
         }
 
@@ -845,6 +850,42 @@ namespace GeZi
                     info.Add(new KeyValuePair<string, string>(
                         PanUrlParser.DisplayNameOf(k), state));
                 }
+
+                // 2026-12-04：现场快照。用户报「卡/慢/内存高」时，光有日志文本看不出当时的状态，
+                // 这里补三样：资源曲线的一行、最近的慢操作、以及**值得看的任务现场**
+                // （下载中却没速度、有错误、卡在暂停/取消的任务，最多 30 条）。
+                info.Add(new KeyValuePair<string, string>("资源快照", DiagProbe.DescribeResources()));
+                string slow = DiagProbe.DescribeRecentSlowOps();
+                info.Add(new KeyValuePair<string, string>("最近慢操作",
+                    string.IsNullOrEmpty(slow) ? "(无)" : slow.TrimStart('；')));
+
+                try
+                {
+                    int index = 0;
+                    foreach (var t in _tasks)
+                    {
+                        if (index >= 30) break;
+                        if (t == null) continue;
+
+                        bool interesting =
+                            !string.IsNullOrEmpty(t.Error)
+                            || (t.State == JobState.Downloading && t.Speed < 1)
+                            || t.State == JobState.Paused
+                            || t.State == JobState.Cancelling;
+                        if (!interesting) continue;
+
+                        index++;
+                        info.Add(new KeyValuePair<string, string>(
+                            "任务现场 " + index.ToString("00"),
+                            string.Format("{0} | {1} | {2} | {3}/{4} | {5}/s | 连接 {6} | {7}",
+                                t.Name, t.PanGroup, t.State,
+                                Util.FormatSize(t.Done), Util.FormatSize(t.Total),
+                                Util.FormatSize((long)t.Speed),
+                                t.ActiveConnections,
+                                string.IsNullOrEmpty(t.Error) ? "(无错误)" : t.Error)));
+                    }
+                }
+                catch { }
 
                 string path = DiagnosticsPack.Create(dlg.FileName, "鸽子下载 GeZi", version, logText, info);
                 LogDetail("诊断包已导出: " + path);

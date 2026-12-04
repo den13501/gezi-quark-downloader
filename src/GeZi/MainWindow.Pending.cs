@@ -137,6 +137,13 @@ namespace GeZi
         /// </remarks>
         private void SyncPending()
         {
+            // 2026-12-04：包一层计时。它是 UI 线程上最重的一段（遍历任务 + 读写 state.json），
+            // 超过 150ms 会记 [慢操作]，卡顿时看门狗会把它带进 [卡顿] 那一行里。
+            DiagProbe.Measure("SyncPending", SyncPendingCore);
+        }
+
+        private void SyncPendingCore()
+        {
             try
             {
                 // 🚨 先算「状态分布」轻量指纹，没变就直接返回。

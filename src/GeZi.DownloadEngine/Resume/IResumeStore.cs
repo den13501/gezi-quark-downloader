@@ -103,6 +103,20 @@ public sealed class ResumeState
     public DateTime SavedAtUtc { get; set; } = DateTime.UtcNow;
 
     /// <summary>
+    /// 2026-12-04 新增：保存这一刻的现场摘要（分片数、已下载/总长、刷盘字节…）。
+    /// <para>
+    /// 只写进文件、只给人看：<b>不参与</b> <see cref="IsUsable"/> 判定，
+    /// 也不影响续传逻辑。加它的原因很实际 —— 用户报「续传没接上」时，
+    /// 光看分片表只能数出「有没有连续」，看不出「上次到底存到哪、是不是只存了一半」。
+    /// </para>
+    /// <para>
+    /// 格式是 <c>key=value;key=value</c>，不含换行（写成一个 <c>diag</c> 行）。
+    /// 旧版本读到不认识的行会直接跳过，所以不需要升版本号。
+    /// </para>
+    /// </summary>
+    public string Diagnostics { get; set; } = "";
+
+    /// <summary>
     /// 保存前**吃掉分片表里的空洞**（2026-11-01，续传可靠性方案 B）。
     /// <para>
     /// 🚨 为什么需要：<see cref="IsUsable"/> 要求分片表**严格连续**，一处空洞就让整份作废。

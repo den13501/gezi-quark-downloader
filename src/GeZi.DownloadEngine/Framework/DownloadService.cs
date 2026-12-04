@@ -2140,6 +2140,9 @@ public class DownloadService : AbstractDownloadService
             return;
         }
 
+        // 2026-12-04：顺便累计「这一份快照一共记了多少字节」，写进续传文件的 diag 行。
+        // 用户报「续传没接上」时，一眼能看出上次到底存到哪 —— 而不是只能数分片表连不连续。
+        long doneBytes = 0;
         for (int i = 0; i < sorted.Length; i++)
         {
             Chunk c = sorted[i];
@@ -2154,6 +2157,7 @@ public class DownloadService : AbstractDownloadService
             }
 
             state.Chunks[i] = new ResumeChunk { Start = c.Start, End = c.End, Position = position };
+            doneBytes += position;
         }
 
         // 🚨 2026-11-01（方案 B）：先尝试**吃掉小空洞**再判可用性。
@@ -2207,6 +2211,18 @@ public class DownloadService : AbstractDownloadService
             }
         }
 
+        // 现场摘要：只写进文件、只给人看（不参与可用性判定），
+        // 用来回答「上次的快照到底停在哪、是不是只存了一半」。
+        state.Diagnostics = string.Format(
+            System.Globalization.CultureInfo.InvariantCulture,
+            "chunks={0};done={1}MB;total={2}MB;flushed={3};flushOk={4};mode={5}",
+            state.Chunks.Length,
+            doneBytes >> 20,
+            state.TotalBytes >> 20,
+            flushed,
+            flushOk ? "1" : "0",
+            storage != null ? storage.Name : "none");
+
         try
         {
             await Options.ResumeStore.SaveAsync(_resumeKey, state, cancel).ConfigureAwait(false);
@@ -2215,9 +2231,10 @@ public class DownloadService : AbstractDownloadService
         {
             // 收尾阶段传 CancellationToken.None，正常不会走到这里
         }
-        catch
+        catch (Exception ex)
         {
-            // 状态存不下不影响下载本身
+            // 状态存不下不影响下载本身，但必须留痕 —— 否则「续传丢失」无法归因。
+            _logger?.LogWarning("续传快照保存失败（本次进度没能落盘）：" + ex.GetType().Name + " " + ex.Message);
         }
         }
         finally

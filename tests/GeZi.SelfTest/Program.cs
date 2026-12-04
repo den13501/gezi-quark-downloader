@@ -125,6 +125,7 @@ namespace GeZi.SelfTest
         Run("account_identity", TestAccountIdentity);
         Run("link_snapshot", TestLinkSnapshot);
         Run("resume_guard", TestResumeGuard);
+        Run("resume_file_integrity", TestResumeFileIntegrity);
         Run("link_age_preswitch", TestLinkAgePreswitch);
         Run("pack_redact", TestPackRedactor);
         Run("h2_connections", TestH2Connections);
@@ -5440,6 +5441,76 @@ namespace GeZi.SelfTest
                 "段数不足必须判否");
         }
 
+
+        /// <summary>
+        /// 续传文件的完整性（2026-12-04 新增 crc/diag 行后必须验证的三件事）：
+        /// <list type="number">
+        /// <item>正常存 → 读，diag 与 validator 原样回来；</item>
+        /// <item>内容被改一个字节 → 必须整份作废（否则会按错偏移续传，产出「长度对、内容坏」）；</item>
+        /// <item>旧格式（没有 crc 行）→ 照样能读，向后兼容不能丢。</item>
+        /// </list>
+        /// </summary>
+        private static void TestResumeFileIntegrity()
+        {
+            string key = Path.Combine(_tmp, "resume_integrity.bin");
+            string path = FileResumeStore.StatePathOf(key);
+            try
+            {
+                try { if (File.Exists(path)) File.Delete(path); } catch { }
+
+                var saved = new ResumeState
+                {
+                    TotalBytes = 300,
+                    Validator = "etag-1",
+                    SourceKey = "300|1|fid",
+                    Diagnostics = "chunks=2;done=250MB",
+                    SavedAtUtc = DateTime.UtcNow,
+                    Chunks = new[]
+                    {
+                        new ResumeChunk { Start = 0, End = 99, Position = 100 },
+                        new ResumeChunk { Start = 100, End = 299, Position = 150 },
+                    },
+                };
+
+                FileResumeStore.Instance.SaveAsync(key, saved, CancellationToken.None)
+                    .GetAwaiter().GetResult();
+
+                var loaded = FileResumeStore.Instance.LoadAsync(key, CancellationToken.None)
+                    .GetAwaiter().GetResult();
+                Check("resume.crc_roundtrip", loaded != null && loaded.Chunks.Length == 2,
+                    loaded == null ? "正常文件被拒" : ("chunks=" + loaded.Chunks.Length));
+                Check("resume.diag_roundtrip",
+                    loaded != null && loaded.Diagnostics == "chunks=2;done=250MB",
+                    "diag=" + (loaded == null ? "<null>" : ("[" + loaded.Diagnostics + "]")));
+
+                // ② 改一个字节（150 → 151）：内容仍然合法、表仍然「看起来对」，
+                //    只有 crc 能分辨 —— 这正是坏块/半截写入的真实形态。
+                string text = File.ReadAllText(path, System.Text.Encoding.UTF8);
+                string tampered = text.Replace("chunk 100 299 150", "chunk 100 299 151");
+                Check("resume.tamper_prepared", tampered != text, "测试自身没改到内容");
+                File.WriteAllText(path, tampered, new System.Text.UTF8Encoding(false));
+                var bad = FileResumeStore.Instance.LoadAsync(key, CancellationToken.None)
+                    .GetAwaiter().GetResult();
+                Check("resume.crc_rejects_tamper", bad == null, "坏内容被当成可用续传");
+
+                // ③ 去掉 crc 行 = 旧格式，必须能读（老用户升级后不能丢进度）。
+                var noCrc = new System.Text.StringBuilder();
+                foreach (string line in tampered.Split('\n'))
+                {
+                    if (line.StartsWith("crc ", StringComparison.Ordinal))
+                        continue;
+                    noCrc.Append(line).Append('\n');
+                }
+                File.WriteAllText(path, noCrc.ToString(), new System.Text.UTF8Encoding(false));
+                var legacy = FileResumeStore.Instance.LoadAsync(key, CancellationToken.None)
+                    .GetAwaiter().GetResult();
+                Check("resume.legacy_without_crc", legacy != null, "没有 crc 行的旧文件被拒");
+            }
+            finally
+            {
+                try { File.Delete(path); } catch { }
+            }
+        }
 
         private static void TestResumeSourceKey()
         {

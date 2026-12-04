@@ -708,6 +708,11 @@ namespace GeZi
         public MainWindow()
         {
             InitializeComponent();
+
+            // 2026-12-04：现场诊断探针（UI 卡顿/慢操作/资源曲线）。
+            // 必须在 InitializeComponent 之后启动：它要拿 UI 线程的 Dispatcher。
+            DiagProbe.Sink = LogDetail;
+            DiagProbe.Start(Dispatcher);
             FileList.ItemsSource = _files;
             // 当前目录的筛选视图（名称包含关键字才显示）。空关键字 = 全部显示。
             _filesView = System.Windows.Data.CollectionViewSource.GetDefaultView(_files);
@@ -889,6 +894,18 @@ namespace GeZi
             FavoriteStore.LogSink = msg =>
             {
                 try { Log(msg); } catch { }
+            };
+            // 2026-12-04：续传文件的读写失败原来全是裸 catch ——
+            // 「续传凭空消失」在日志里没有任何痕迹。走 LogDetail（详细视图 + 落盘），
+            // 不往简单视图里刷：绝大多数会话里它是空的。
+            GeZi.DownloadEngine.Resume.FileResumeStore.LogSink = msg =>
+            {
+                try { LogDetail(msg); } catch { }
+            };
+            // 夸克/UC 的重试与限流排队：为什么「今天这家特别慢」，这几行能直接回答。
+            GeZi.Providers.Quark.QuarkSession.DiagSink = msg =>
+            {
+                try { LogDetail(msg); } catch { }
             };
 
             // 迅雷取码器与「内嵌登录」窗口共用 profile-xunlei（deviceid 必须一致，

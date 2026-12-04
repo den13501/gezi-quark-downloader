@@ -75,6 +75,31 @@ namespace GeZi.Providers.Quark
         /// </summary>
         public PanKind Kind { get; private set; }
 
+        /// <summary>
+        /// 诊断出口：重试与长时间节流（由上层挂到日志面板，只进 GeZi.log 与诊断包）。
+        /// <para>
+        /// 🚨 2026-12-04：在这之前，「取链失败/变慢」在日志里只有**最终**那条异常，
+        /// 中间重试了几次、被限流等了多久、服务端回的是 429 还是 502 —— 一无所知。
+        /// 用户报「某个网盘今天特别慢」时，唯一能做的猜测是换链；有了这几行，
+        /// 直接能看出是服务端在限流，还是本地在排队。
+        /// </para>
+        /// </summary>
+        public static Action<string> DiagSink { get; set; }
+
+        private void Diag(string msg)
+        {
+            try
+            {
+                Action<string> sink = DiagSink;
+                if (sink != null)
+                    sink("[网络] " + (Kind == PanKind.Uc ? "UC " : "夸克 ") + msg);
+            }
+            catch
+            {
+                // 诊断通道坏了不能影响请求
+            }
+        }
+
         public QuarkSession(string cookie = null, DecompressionMethods decompression = DecompressionMethods.None)
             : this(cookie, decompression, PanKind.Quark)
         {
@@ -460,6 +485,12 @@ namespace GeZi.Providers.Quark
                     wait = (int)Math.Ceiling(-_tokens * interval * jitter);
                 }
             }
+            if (wait > 1000)
+            {
+                // 只有「明显排队」才记：正常 paced 请求是几十毫秒，记下来只会淹掉日志。
+                Diag("请求排队 " + wait + "ms（本地节流，说明并发已把令牌桶打空）");
+            }
+
             if (wait > 0)
                 await Task.Delay(wait, cancel).ConfigureAwait(false);
         }
@@ -489,6 +520,8 @@ namespace GeZi.Providers.Quark
                     if (IsRetryableStatus((int)resp.StatusCode) && attempt < maxAttempts - 1)
                     {
                         onRetry?.Invoke((int)resp.StatusCode);
+                        Diag("HTTP " + (int)resp.StatusCode + "，第 " + (attempt + 1) + "/"
+                            + maxAttempts + " 次失败，退避后重试 " + SafeHostOf(req));
                         resp.Dispose();
                         req.Dispose();
                         await BackoffAsync(attempt, cancel).ConfigureAwait(false);
@@ -546,6 +579,8 @@ namespace GeZi.Providers.Quark
                     if ((status <= 0 || IsRetryableStatus(status)) && attempt < maxAttempts - 1)
                     {
                         onRetry?.Invoke(status);
+                        Diag((status <= 0 ? "连接层没拿到响应" : ("HTTP " + status))
+                            + "，第 " + (attempt + 1) + "/" + maxAttempts + " 次失败，退避后重试");
                         await BackoffAsync(attempt, cancel).ConfigureAwait(false);
                         continue;
                     }
@@ -566,6 +601,20 @@ namespace GeZi.Providers.Quark
                 }
             }
             throw new HttpRequestException("请求失败(已重试 " + maxAttempts + " 次): " + (last?.Message ?? "未知错误"), last);
+        }
+
+        /// <summary>只保留 host+path：查询串里可能有 stoken/pwd_id，不能进日志。</summary>
+        private static string SafeHostOf(HttpRequestMessage req)
+        {
+            try
+            {
+                Uri uri = req != null ? req.RequestUri : null;
+                return uri == null ? "" : (uri.Host + uri.AbsolutePath);
+            }
+            catch
+            {
+                return "";
+            }
         }
 
         private static bool IsRetryableStatus(int code)
