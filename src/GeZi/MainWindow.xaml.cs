@@ -351,10 +351,16 @@ namespace GeZi
         /// <summary>
         /// 当前账号是不是"夸克系"（夸克 / UC）—— 决定自有网盘走
         /// <see cref="_client"/> 还是 <see cref="_ownProvider"/>。
+        /// <para>
+        /// 2026-12-04：判据改用 <see cref="GeZi.Core.Support.LinkRoutePolicy.IsProviderKind"/>。
+        /// 这个「UC 算夸克系」的事实曾经在四份取链实现里各写一遍，其中一份写成
+        /// <c>PanKind != 0</c>，把 UC 送去 <c>UcDriveClient</c> 取链，请求 CDN 必然 403。
+        /// 现在只认一处定义，别的实现调它。
+        /// </para>
         /// </summary>
         private bool OwnIsQuarkLike
         {
-            get { return _activeKind == PanKind.Quark || _activeKind == PanKind.Uc; }
+            get { return !GeZi.Core.Support.LinkRoutePolicy.IsProviderKind(_activeKind); }
         }
 
 
@@ -591,7 +597,7 @@ namespace GeZi
         /// </summary>
         private bool UsesProvider
         {
-            get { return _panKind == PanKind.Aliyun || _panKind == PanKind.Xunlei; }
+            get { return LinkRoutePolicy.IsProviderKind(_panKind); }
         }
 
 

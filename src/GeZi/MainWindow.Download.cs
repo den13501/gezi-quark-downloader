@@ -2196,46 +2196,52 @@ namespace GeZi
         private async Task<List<DownloadLink>> FetchBatchAsync(List<LinkTarget> batch, bool fromShare,
             bool transit = false)
         {
-            // 转存到中转文件夹后的取链：文件属于**当前分享那一家**的账号（夸克或 UC），
-            // 必须用 TransitClient。用 _client 会在「登录迅雷、下 UC 分享」时拿错客户端。
-            if (transit)
+            // 2026-12-04：「走哪条取链路」只有一份判据（LinkRoutePolicy），
+            // 原来这段 if 链里散着 `fromShare && ShareMode && UsesProvider` 这类组合，
+            // 与续传换链那份实现的判据已经分叉过一次（UC 被判成「其他网盘」→ CDN 403）。
+            switch (LinkRoutePolicy.Decide(transit, fromShare, ShareMode, _panKind, _activeKind))
             {
-                QuarkClient cli = TransitClient;
-                if (cli == null)
-                    throw new InvalidOperationException("转存目标网盘客户端未就绪，无法取直链。");
-                var transitFids = new List<string>(batch.Count);
-                foreach (var t in batch)
-                    transitFids.Add(t.Fid);
-                return await cli.GetDownloadAsync(transitFids).ConfigureAwait(true);
-            }
-
-            // 非夸克网盘：分享模式走 provider 的免转存取链；
-            // 自有网盘（阿里/迅雷）走 _ownProvider —— 两者都由下面的助手分派，
-            // 所以这里必须先按"是不是分享"分开，否则解析过分享后回到
-            // 「我的网盘」下文件会走错分支。
-            if (fromShare && ShareMode && UsesProvider)
-                return await FetchOtherPanLinksAsync(batch).ConfigureAwait(true);
-
-            if (fromShare)
-            {
-                return await ShareClient.GetShareDownloadAsync(
-                    batch.Select(t => t.Fid).ToList(),
-                    batch.Select(t => t.Token ?? "").ToList(),
-                    _pwdId, _stoken).ConfigureAwait(true);
-            }
-
-            var files = new List<PanFileEntry>(batch.Count);
-            foreach (var t in batch)
-            {
-                files.Add(new PanFileEntry
+                case LinkFetchRoute.Transit:
                 {
-                    Fid = t.Fid,
-                    Token = t.Token ?? "",
-                    Name = t.Name ?? "",
-                });
+                    // 转存到中转文件夹后的取链：文件属于**当前分享那一家**的账号（夸克或 UC），
+                    // 必须用 TransitClient。用 _client 会在「登录迅雷、下 UC 分享」时拿错客户端。
+                    QuarkClient cli = TransitClient;
+                    if (cli == null)
+                        throw new InvalidOperationException("转存目标网盘客户端未就绪，无法取直链。");
+                    var transitFids = new List<string>(batch.Count);
+                    foreach (var t in batch)
+                        transitFids.Add(t.Fid);
+                    return await cli.GetDownloadAsync(transitFids).ConfigureAwait(true);
+                }
+
+                case LinkFetchRoute.PanProviderShare:
+                    // 阿里/迅雷分享：provider 的免转存取链。
+                    return await FetchOtherPanLinksAsync(batch).ConfigureAwait(true);
+
+                case LinkFetchRoute.QuarkShare:
+                    return await ShareClient.GetShareDownloadAsync(
+                        batch.Select(t => t.Fid).ToList(),
+                        batch.Select(t => t.Token ?? "").ToList(),
+                        _pwdId, _stoken).ConfigureAwait(true);
+
+                default:
+                {
+                    // 自有网盘：夸克/UC 走全局活客户端，阿里/迅雷走 provider
+                    // （区别由 OwnLinksAsync 内部按同一份判据分派）。
+                    var files = new List<PanFileEntry>(batch.Count);
+                    foreach (var t in batch)
+                    {
+                        files.Add(new PanFileEntry
+                        {
+                            Fid = t.Fid,
+                            Token = t.Token ?? "",
+                            Name = t.Name ?? "",
+                        });
+                    }
+                    var links = await OwnLinksAsync(files).ConfigureAwait(true);
+                    return links == null ? new List<DownloadLink>() : new List<DownloadLink>(links);
+                }
             }
-            var links = await OwnLinksAsync(files).ConfigureAwait(true);
-            return links == null ? new List<DownloadLink>() : new List<DownloadLink>(links);
         }
 
 

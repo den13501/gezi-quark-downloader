@@ -1712,7 +1712,7 @@ namespace GeZi
                             }
                         }
                         else if (src == PendingSource.OwnDrive
-                            && (p.PanKindValue == 2 || p.PanKindValue == 3))
+                            && LinkRoutePolicy.ChannelOf(p.PanKindValue) == LinkChannel.Provider)
                         {
                             // 阿里 / 迅雷的**自有网盘**任务：走 provider 的 GetOwnDownloadLinksAsync。
                             //
@@ -2230,22 +2230,27 @@ namespace GeZi
                 //   ⇒ 只有**阿里/迅雷**才走 provider；UC 必须和夸克一样走 QuarkClient。
                 //   ⚠️ 这条在 AGENTS.md 里写过（「UC 不是其他网盘，判据必须用 UsesProvider」），
                 //      我当时没查记忆，又踩了一遍。
-                if (!p.FromShare && (p.PanKind == 2 || p.PanKind == 3))
+                // 2026-12-04：换链走哪条路由 LinkRoutePolicy 一处裁决。
+                // 原来是三个嵌套 if 配魔数（2/3/0），与取链主路径那份实现的判据
+                // 已经分叉过一次 —— UC 被判成「其他网盘」，取到的链请求 CDN 必然 403。
+                var route = LinkRoutePolicy.DecideRefresh(p.FromShare, p.PanKind);
+
+                if (route == LinkRefreshRoute.ProviderOwn)
                 {
                     return await RefreshOwnLinkForPendingAsync(
                         (PanKind)p.PanKind, p.Fid, p.Token, ct).ConfigureAwait(false);
                 }
 
-                if (p.FromShare)
+                if (route == LinkRefreshRoute.PanProviderShare)
                 {
                     // 非夸克网盘：用对应 provider 重新取链（凭证在设置里，任务只记 PanKind）。
                     // 不走夸克那套 GetShareLinkWithReResolveAsync —— 那会拿夸克客户端
                     // 去请求别的网盘，必然失败。
-                    if (p.PanKind != 0)
-                    {
-                        return await RefreshOtherPanLinkForPendingAsync(p, ct).ConfigureAwait(false);
-                    }
+                    return await RefreshOtherPanLinkForPendingAsync(p, ct).ConfigureAwait(false);
+                }
 
+                if (route == LinkRefreshRoute.QuarkShare)
+                {
                     // 与续传入队同理：旧 stoken 过期就自动重解析分享换新凭证。
                     // 写回 p.Stoken/p.Token —— job.Pending 是引用：本次换链立即用上新值，
                     // 之后落盘的 PendingTask（保存时从 pi 序列化）也是新值。
@@ -2281,7 +2286,7 @@ namespace GeZi
                 //   ⇒ 续传必须复用**同一个活客户端**，和手动下载完全一致。
                 //   只有当全局客户端的网盘类型对不上时（例如登录夸克去续 UC 任务），
                 //   才退而新建一个——但那种情况下我们至少要先确认没有更好的选择。
-                if (p.PanKind == 0 || p.PanKind == 1)
+                if (route == LinkRefreshRoute.QuarkOwn)
                 {
                     var kind2 = (PanKind)p.PanKind;
 

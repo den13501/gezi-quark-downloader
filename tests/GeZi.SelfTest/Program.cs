@@ -132,6 +132,7 @@ namespace GeZi.SelfTest
         Run("link_cache_scope", TestLinkCacheScope);
         Run("auto_retry_policy", TestAutoRetryPolicy);
         Run("share_probe_classify", TestShareProbeClassify);
+        Run("link_route_policy", TestLinkRoutePolicy);
         Run("link_age_preswitch", TestLinkAgePreswitch);
         Run("pack_redact", TestPackRedactor);
         Run("h2_connections", TestH2Connections);
@@ -5577,6 +5578,71 @@ namespace GeZi.SelfTest
                 GeZi.Core.Support.ShareProbeClassifier.FromApiException(vague, "夸克").Status
                     == ShareProbeStatus.Unknown,
                 "说不清的错误不许断言失效（宁可「暂时判断不了」）");
+        }
+
+        /// <summary>
+        /// 取链路线判据（2026-12-04）。这个判据曾经在四份取链实现里各写一遍，
+        /// 其中一份写成 `PanKind != 0`，把 UC 判成「其他网盘」→ 拿去 UcDriveClient
+        /// 取链 → 请求 CDN 必然 403。现在只有 LinkRoutePolicy 一处定义。
+        /// </summary>
+        private static void TestLinkRoutePolicy()
+        {
+            Check("route.uc_is_quark_like",
+                LinkRoutePolicy.ChannelOf(PanKind.Uc) == LinkChannel.QuarkLike,
+                "UC 与夸克同源，必须走 QuarkClient，不能算「其他网盘」");
+            Check("route.quark_is_quark_like",
+                LinkRoutePolicy.ChannelOf(PanKind.Quark) == LinkChannel.QuarkLike,
+                "夸克自己当然是夸克系");
+            Check("route.aliyun_is_provider",
+                LinkRoutePolicy.ChannelOf(PanKind.Aliyun) == LinkChannel.Provider,
+                "阿里走 provider");
+            Check("route.xunlei_is_provider",
+                LinkRoutePolicy.ChannelOf(PanKind.Xunlei) == LinkChannel.Provider,
+                "迅雷走 provider");
+            Check("route.int_overload_matches_enum",
+                LinkRoutePolicy.ChannelOf(1) == LinkChannel.QuarkLike
+                && LinkRoutePolicy.ChannelOf(3) == LinkChannel.Provider,
+                "任务里存的是 int，两种入参必须同结论");
+
+            Check("route.transit_wins",
+                LinkRoutePolicy.Decide(transit: true, fromShare: true, shareMode: true,
+                    shareKind: PanKind.Xunlei, ownKind: PanKind.Quark) == LinkFetchRoute.Transit,
+                "转存来的文件属于分享那一家，必须先走 TransitClient");
+            Check("route.share_provider",
+                LinkRoutePolicy.Decide(false, true, true, PanKind.Xunlei, PanKind.Quark)
+                    == LinkFetchRoute.PanProviderShare,
+                "阿里/迅雷分享免转存");
+            Check("route.share_mode_off_is_quark_share",
+                LinkRoutePolicy.Decide(false, true, false, PanKind.Xunlei, PanKind.Quark)
+                    == LinkFetchRoute.QuarkShare,
+                "解析过分享又切回「我的网盘」时不再走分享免转存（与改造前一致）");
+            Check("route.uc_share_is_quark_share",
+                LinkRoutePolicy.Decide(false, true, true, PanKind.Uc, PanKind.Uc)
+                    == LinkFetchRoute.QuarkShare,
+                "UC 分享走 ShareClient");
+            Check("route.own_provider",
+                LinkRoutePolicy.Decide(false, false, false, PanKind.Quark, PanKind.Aliyun)
+                    == LinkFetchRoute.ProviderOwn,
+                "阿里自有网盘走 provider");
+            Check("route.own_quark",
+                LinkRoutePolicy.Decide(false, false, false, PanKind.Aliyun, PanKind.Quark)
+                    == LinkFetchRoute.QuarkOwn,
+                "夸克自有网盘走全局活客户端");
+
+            Check("route.refresh_uc_own_is_quark",
+                LinkRoutePolicy.DecideRefresh(fromShare: false, jobKindValue: (int)PanKind.Uc)
+                    == LinkRefreshRoute.QuarkOwn,
+                "2026-11-02 那次回归：UC 自有网盘续传必须走 QuarkOwn");
+            Check("route.refresh_xunlei_own_is_provider",
+                LinkRoutePolicy.DecideRefresh(false, (int)PanKind.Xunlei) == LinkRefreshRoute.ProviderOwn,
+                "迅雷自有网盘续传走 provider");
+            Check("route.refresh_uc_share_is_quark_share",
+                LinkRoutePolicy.DecideRefresh(true, (int)PanKind.Uc) == LinkRefreshRoute.QuarkShare,
+                "UC 分享续传走 ShareClient");
+            Check("route.refresh_aliyun_share_is_provider_share",
+                LinkRoutePolicy.DecideRefresh(true, (int)PanKind.Aliyun)
+                    == LinkRefreshRoute.PanProviderShare,
+                "阿里分享续传走 provider 分享取链");
         }
 
         private static void TestAutoRetryPolicy()
