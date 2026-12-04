@@ -106,7 +106,7 @@ internal class ThrottledStream : Stream
     /// <inheritdoc />
     public override int Read(byte[] buffer, int offset, int count)
     {
-        Throttle(count).Wait();
+        ThrottleBlocking(count);
         return _baseStream.Read(buffer, offset, count);
     }
 
@@ -120,7 +120,7 @@ internal class ThrottledStream : Stream
     /// <inheritdoc />
     public override void Write(byte[] buffer, int offset, int count)
     {
-        Throttle(count).Wait();
+        ThrottleBlocking(count);
         _baseStream.Write(buffer, offset, count);
     }
 
@@ -162,6 +162,39 @@ internal class ThrottledStream : Stream
         if (time > 0)
         {
             await Task.Delay(time).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// 同步路径的节流（T12，2026-12-04）。
+    ///
+    /// <para>
+    /// 原来的同步 <c>Read</c>/<c>Write</c> 是 <c>Throttle(count).Wait()</c>：
+    /// 在一个可能带 <c>SynchronizationContext</c> 的线程上阻塞等 Task，是典型的
+    /// sync-over-async 死锁面。现在同步路径**真正阻塞**（<c>Thread.Sleep</c>），
+    /// 只有全局限速器那一步必须等异步令牌桶，用 <c>GetAwaiter().GetResult()</c>
+    /// （不在上下文里排队）而不是 <c>Wait()</c>。
+    /// </para>
+    /// <para>
+    /// ⚠️ 同步路径只给兼容调用方用；引擎自己走异步路径，不受影响。
+    /// </para>
+    /// </summary>
+    private void ThrottleBlocking(int transmissionVolume)
+    {
+        if (transmissionVolume <= 0) return;
+
+        if (_globalLimiter != null)
+        {
+            _globalLimiter.AcquireAsync(transmissionVolume, CancellationToken.None)
+                .GetAwaiter().GetResult();
+            return;
+        }
+
+        if (BandwidthLimit > 0)
+        {
+            _bandwidth.CalculateSpeed(transmissionVolume);
+            int waitMs = _bandwidth.PopSpeedRetrieveTime();
+            if (waitMs > 0) Thread.Sleep(waitMs);
         }
     }
 
