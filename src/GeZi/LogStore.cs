@@ -47,6 +47,15 @@ namespace GeZi
         private static StreamWriter _writer;
         private static string _writerPath;
 
+        /// <summary>最后一次写入的时刻（UTC），给空闲放句柄用。</summary>
+        private static DateTime _lastWriteUtc;
+
+        /// <summary>空闲多久就放下句柄。见 <see cref="EnsureWriterLocked"/> 的说明。</summary>
+        private static readonly TimeSpan IdleReleaseAfter = TimeSpan.FromSeconds(2);
+
+        /// <summary>空闲放句柄的巡检定时器（首次打开句柄时创建）。</summary>
+        private static System.Threading.Timer _idleTimer;
+
         /// <summary>关掉写句柄。滚动/归档/清空/删除之前**必须**先调，否则文件被自己占着。</summary>
         private static void CloseWriterLocked()
         {
@@ -60,6 +69,37 @@ namespace GeZi
             _writerPath = null;
         }
 
+        /// <summary>
+        /// 巡检：闲下来就把句柄放掉，让别的程序能打开日志。
+        /// <para>定时器只在第一次打开句柄时创建，进程生命周期内一直存在；回调里全是 try/catch，
+        /// 抛异常会进未处理异常路径 —— 写日志的模块自己不能成为故障源。</para>
+        /// </summary>
+        private static void EnsureIdleTimerLocked()
+        {
+            if (_idleTimer != null) return;
+            try
+            {
+                _idleTimer = new System.Threading.Timer(_ => ReleaseIfIdle(), null,
+                    TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+            }
+            catch { /* 创建不出来就算了：句柄一直攥着，功能不变，只是别人读不到 */ }
+        }
+
+        /// <summary>真正放句柄的地方（定时器回调）。</summary>
+        private static void ReleaseIfIdle()
+        {
+            try
+            {
+                lock (Gate)
+                {
+                    if (_writer == null) return;
+                    if (DateTime.UtcNow - _lastWriteUtc < IdleReleaseAfter) return;
+                    CloseWriterLocked();
+                }
+            }
+            catch { /* 定时器回调不能抛：放句柄失败下轮再试 */ }
+        }
+
         /// <summary>确保写句柄指向 <paramref name="path"/>；失败返回 false（这一行丢掉）。</summary>
         private static bool EnsureWriterLocked(string path)
         {
@@ -69,11 +109,21 @@ namespace GeZi
             CloseWriterLocked();
             try
             {
-                // FileShare.ReadWrite：诊断包导出/用户用记事本打开时也能继续写
+                // FileShare.ReadWrite：别的进程只要也愿意共享写，就能在软件运行时读到日志
+                // （诊断包导出、以及大多数编辑器的「另存为」路径）。
+                //
+                // ⚠️ 但 Windows 的共享检查是双向的：只肯共享「读」的读者（记事本用
+                // FileShare.Read 打开、File.ReadAllText）会因为我们**持有写句柄**而被拒。
+                // 2026-12-04 实测确认过这三种行为：共享读写读 OK、File.ReadAllText 失败、
+                // 删除/改名失败。所以句柄不能一直攥着 —— 见下面的空闲释放：
+                // 忙时（下载刷日志）句柄常驻拿到 76 倍提速，闲下来 2 秒后自动放掉，
+                // 用户随时能用记事本打开当天日志。
                 _writerStream = new FileStream(path, FileMode.Append, FileAccess.Write,
                                                FileShare.ReadWrite);
                 _writer = new StreamWriter(_writerStream, new UTF8Encoding(false));
                 _writerPath = path;
+                _lastWriteUtc = DateTime.UtcNow;
+                EnsureIdleTimerLocked();
                 return true;
             }
             catch
@@ -141,6 +191,7 @@ namespace GeZi
                         _writer.Write(Environment.NewLine);
                         // StreamWriter.Flush 会连底层 FileStream 一起刷到内核 —— 不靠关句柄保命
                         _writer.Flush();
+                        _lastWriteUtc = DateTime.UtcNow;
                     }
                     catch
                     {
