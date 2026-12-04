@@ -83,7 +83,7 @@
 
 ### 1. 日志三入口收敛成 `ILogSink`
 
-**现状**：三条入口 + 两处特例，全在 `src/GeZi/MainWindow.Log.cs`（1366 行）：
+**现状**：三条入口 + 两处特例。注意所有路径最终都汇到 `EnqueueLog`，而它在 **`src/GeZi/MainWindow.Download.cs:98`**（不在 Log.cs 里）；其余逻辑在 `src/GeZi/MainWindow.Log.cs`（1366 行）：
 - `Log(msg)`（118 行）：45 秒去重窗口（`_logDupSince`/`_logDupCount`，2048 key 上限）、白名单 `LogDupExempt`；
 - `LogDetail(msg)`（217 行）：专业级；
 - `LogFromWorker(msg)`（424 行）：worker 线程入口，跳过 UI 去重、直接 `AppendEngineDebugToDisk`；
@@ -121,7 +121,7 @@
 
 ### 3. `_settings` 直读改快照注入
 
-**现状**：`_settings.X` 共 **395 处**直读，分布：`MainWindow.Account.cs` 108、`Settings.cs` 56、`xaml.cs` 32、`Tasks.cs` 26、`Download.cs` 26、`Pending.cs` 23、`XunleiRenew.cs` 18、`Log.cs` 17、`Browse.cs` 13、`Misc.cs` 11、`History.cs` 9、`Tray.cs` 8。
+**现状**：`_settings.X` 共 **365 处引用（267 读 + 98 写）**，`AppSettings` 55 个属性里 46 个被真正读；分布：`MainWindow.Account.cs` 108、`Settings.cs` 56、`xaml.cs` 32、`Tasks.cs` 26、`Download.cs` 26、`Pending.cs` 23、`XunleiRenew.cs` 18、`Log.cs` 17、`Browse.cs` 13、`Misc.cs` 11、`History.cs` 9、`Tray.cs` 8。
 
 **问题**：`Settings` 是可变对象，跨线程读可能读到半更新状态；而且「当前生效值」和「配置里的值」不是一回事（例如 `Who`、`Cookie`、`Threads` 运行期会变）。
 
@@ -133,9 +133,9 @@
 
 **风险**：快照过期 = 用户改了设置不生效，这是最容易被骂的一类 bug。所以只快照「保存后必然重建」的字段，且保存路径唯一。
 
-### 4. 四份取链实现的重复逻辑合并
+### 4. 五段取链实现的重复逻辑合并
 
-**现状**（判据已收敛到 `LinkRoutePolicy`，2026-12-04 已做；剩下的是**机制**重复）：
+**现状**（判据已收敛到 `LinkRoutePolicy`，2026-12-04 已做；剩下的是**机制**重复。审计确认是**五段**实现，不是四段）：
 - `OwnLinksAsync`（`MainWindow.Download.cs:66`）：一次取链，无重试无缓存；
 - `FetchUrlsWithRetryAsync`（`:2040`）：5 轮退避 `[0,800,1600,3000,5000]`、4 路并发、20 个一批、剩余 ≤30 逐个兜底、`LinkCache` 命中/写回；
 - `FetchBatchAsync`（`:2196`）：按路线分派；
@@ -143,7 +143,7 @@
 - `RefreshLinkAsyncForPending`（`MainWindow.Pending.cs:2220`）：45 秒超时、活客户端优先、`EnsureLiveQuarkClientAsync` 兜底、借来的实例不 Dispose；
 - 续传入队分支（`MainWindow.Pending.cs:1700-1800`）：又是一套。
 
-**重复的机制**：重试轮次与间隔（两套不同的值）、超时（45s / 无）、缓存读写（只有一份有）、失败归因文案（三套）、并发控制（4 路 / 无）。
+**重复的机制**：重试轮次与间隔（两套不同的值）、超时（45s / 无）、缓存读写（只有一份有）、失败归因文案（三套）、并发控制（4 路 / 无）。审计逐格比对后给出 **8 处行为分叉**，其中 3 处会直接导致 401/403 或任务卡死（其中「45 秒预算不生效」已在本轮修掉）。
 
 **改法**：抽 `LinkFetchPipeline`（`GeZi.Core.Support` 或 `GeZi.Services`）：
 - 入参：`Func<IReadOnlyList<LinkTarget>, CancellationToken, Task<IReadOnlyList<DownloadLink>>> fetcher` + 策略（重试序列、并发度、缓存开关、超时）；
@@ -269,3 +269,60 @@
 3. 夸克/UC 免转存接口（`get_share_link_download_url`）对哪些文件有效 —— 没有抓包证据。
 4. `HistoryStore` 的保存频率到底有多高 —— 没有真机计时，只有代码推断。
 5. 空 catch 的 421 处里，`Dispose/OnClosed` 类占多少 —— 上面写的 33 是按 Top 方法数估的，不是精确统计。
+
+---
+
+## 六、审计智能体回填（2026-12-04）
+
+这一节是 5 个只读审计智能体（日志入口、五段取链、续传拆分、`_settings`、大类拆分）的结论摘要。每条都被我回代码抽查过；与上文冲突时**以本节为准**，因为本节带更细的行号。
+
+### 6.1 日志三入口（智能体 23）
+
+**结论**：三条入口其实已经是同一根管子的三个包装 —— 所有路径最终都汇到 `EnqueueLog`（`MainWindow.Download.cs:98`）。所以收敛**不需要碰 394 个调用点**，只需要把 `EnqueueLog` 里的隐式策略拆成 Core 里的纯函数 + 一个有状态的 `LogHub`，三个入口退化成「构造日志记录的适配器」。
+
+**它还查出 5 条旁路**（这些才是「日志为什么对不上」的根源）：
+
+| 旁路 | 位置 | 后果 |
+|---|---|---|
+| `App.LogSink` 未处理异常 | `MainWindow.xaml.cs:857` → `EnqueueLog` | 绕过 `Log()` 的去重 |
+| `AppendEngineDebugToDisk` | `MainWindow.Log.cs:392-421` | 直写 `LogStore`，不进 `_logAll`（诊断包里看不到引擎调试行） |
+| 7 个静态 `Action<string>` 出口 | `MainWindow.xaml.cs:935-967` | 全部落到 `Log`/`LogDetail`（这条没问题） |
+| `DiagProbe.Sink` | `MainWindow.xaml.cs:752` → `LogDetail` | 卡顿/慢操作/资源 |
+| 存储类直写 `LogStore`（**无脱敏**） | `AdvisorStore.cs:135`、`FavoriteStore.cs:198`、`HistoryStore.cs:289`、`App.xaml.cs:136`、`H2Bench.cs:62/92/93` | 绕开脱敏与级别前缀；目前只在失败路径触发 |
+
+**两个去重窗口不一样**：`Log` 是 45 秒，`LogFromWorker` 是 8 秒（`Log.cs:148` vs `:80`），而且 key 上限 2048 只有 `Log` 路径有 —— 收敛时必须显式决定「worker 侧要不要也加 2048」。
+
+### 6.2 五段取链（智能体 24）
+
+**结论**：五段实现里真正因协议不同**不能**合并的只有两件事 ——「一次请求装几个 fid」和「分享凭证要不要重解析」；其余重试、退避、超时、缓存、失败归因、并发、空结果判定都是同一件事的 3~5 份拷贝，已经分叉出 **8 处不同行为**，其中 3 处是真问题。
+
+**已修**：「45 秒预算不生效」—— `ResumePendingBatchAsync` 里的 CTS 传不进 `GetDownloadAsync`，而夸克会话 HttpClient 是 `Timeout.InfiniteTimeSpan`（`QuarkSession.cs:133`）。本轮已把 ct 一路传到请求层并合流（提交 `f7a95c3`）。
+
+**待修（清单）**：
+1. `FetchBatchAsync` 没有 ct 参数（`Download.cs:2196`），批量取链不受调用方取消控制；
+2. `RefreshLinkAsyncForPending`（`Pending.cs:2210-2345`）完全没有超时，而且把取消吞掉（`P:2344`）；
+3. 两套退避序列不同值（`Download.cs:2050` 的 `[0,800,1600,3000,5000]` vs provider 内部 3 次重试）；
+4. 失败归因文案三套，同一个「没拿到 download_url」有三个说法。
+
+### 6.3 `_settings` 快照（智能体 26）
+
+**结论**：46 个字段被真正读、267 个读点，但**能进快照的只有 14 个**（全部是「只有设置页会改、且下载中已被设置锁锁死」的配置项）；另外 32 个是凭证/身份/冷却计数，快照一定会让界面和请求拿到旧值。
+
+**四类绝对不能快照**：
+- 凭证 12 个（`Cookie`/`UcCookie`/`AliyunRefreshToken`/`AliyunAccessToken`/`XunleiPanToken`/`XunleiRefreshToken`/`XunleiWebRefreshToken`/`XunleiCaptchaToken`/`AliyunDevicePrivateKey`/`AliyunDeviceId`/`XunleiDeviceId`/`XunleiWebDeviceId`）—— 3 小时（`__puus`）或 2 小时（迅雷 pan_token）就轮换，快照会让请求 401；
+- 身份 8 个（`Who`/`AvatarUrl`/`WhoAccountKey`/`CurrentAccountKey`/`ActivePanKind`/`LastBrowsePanKind`/`AliyunUserId`/`XunleiWebSub`）；
+- 冷却计数 3 个（`XunleiRefreshFailStreak`/`AliyunRenewFailedTicks`/`XunleiRenewFailedTicks`）—— 快照会让「别再试了」失效；
+- 启动期 1 个（`OutDirFallbackFrom`）。
+
+**四个捕获点，少一个就「改了不生效」**：启动（`xaml.cs:1036` 之后）、`ApplySettings` 末尾（`Settings.cs:954`）、`OnMaxTotalSpeedChanged`（`Settings.cs:733`，**它不走 ApplySettings**）、`OnSpeedTierChanged`（`Settings.cs:630`，**也不走**，而且会就地夹 4 个 per-pan 值）。
+
+**它顺带查出的真 bug（已修）**：`OnMaxTotalSpeedChanged` 只改内存不落盘 —— 见提交 `e2b940c`。
+
+### 6.4 对我上文数字的更正
+
+| 上文写的 | 实际 |
+|---|---|
+| `_settings` 395 处直读 | 365 处引用（267 读 + 98 写），46 个字段被读 |
+| 四份取链实现 | 五段（还有 `OwnLinksForKindAsync`，`Download.cs:2581`） |
+| 日志入口都在 `MainWindow.Log.cs` | 汇聚点在 `MainWindow.Download.cs:98` 的 `EnqueueLog` |
+| `SpeedTier` 天花板 2048/4096 | 实际 512/1024/3000（已改注释，提交 `e2b940c`） |
