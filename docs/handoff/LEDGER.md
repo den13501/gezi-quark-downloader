@@ -213,6 +213,9 @@
 | `ChunkDownloader` 退订 | 分片下载结束时 `-=` `PropertyChanged` | 原来只在构造里 `+=`，4096 片 = 4096 个委托，每 2 秒全量广播 + 字符串分配 + 钉住已释放连接 |
 | `AtomicFile` 收口 | `AdvisorStore`/`FavoriteStore` 共用，失败写 `LogStore` | 消重 + 落盘失败不再静默 |
 | 包内清单与时间戳自检 | `verify_zip_package`，失败删包并非 0 退出 | 装错包是最难发现的一类问题 |
+| `ConcurrentStream` 合并缓冲池化 | 固定 4MB 复用片（Watcher 独占线程反复用），`CopyRunSlice` 切片拷贝，Dispose 置空 | 原来每批 `new byte[segLen]`（≤16MB）全进 LOH，9.5GB 约 600 次大分配，每次都可能是阻塞式完整 GC |
+| UC 的 OpenSSL 通道补节流/退避 | `QuarkSession.SendWithRetryAsync<T>` 重载：发送与状态码由调用方给，语义与 HttpClient 通道一致；`<=0` 也算可重试 | UC 域名 100% 走 OpenSSL 桥，绕开了令牌桶和 5xx/429 退避 —— 「限流靠令牌桶」这个前提对 UC 一直是假的 |
+| 转存副本按 id 对账清理 | 迅雷 `handedOffIds` 逐个对账；阿里把 `storedFolder` 提到 try 外、catch 里补清理；清理统一 `CancellationToken.None` | 原来「有一个成功就算全部交接」，其余副本永不删；取消时用已置位的 token 去删，等于没删 |
 
 ### 待做（按收益/风险排序）
 
@@ -228,12 +231,9 @@
 | 集成测试宿主（T57 UI 部分） | 只有 `pan-probe` 无 UI 探针 | 高（唯一防回归手段） | 中 | L |
 | 交接文档进 CI 校验 | `docs/handoff` 是唯一权威但没人校验它与代码一致 | 低 | 低 | S |
 | `SaveResumeSnapshotAsync` 增量保存 | 每 3 秒遍历全部分片并排序，几千片时开销明显 | 中 | 中 | M |
-| **UC 请求绕过节流与 5xx 退避** | `QuarkSession.ThrottleAsync` 只在 `SendWithRetryAsync` 里调；`UcDriveClient`/`QuarkClient` 在 `NeedsOpenSsl` 时直接走 `RequestViaOpenSslAsync`（无节流、无重试），UC 域名 100% 命中 → 「限流靠令牌桶」这个前提对 UC 是假的 | 高 | 中 | S |
-| **迅雷转存清理漏洞** | 只要有一个文件取链成功就 `handedOff=true`，其余已转存文件永不被删；取消时还用已被取消的 token 去删、异常被吞 | 高 | 低 | S |
 | **阿里每文件建临时目录 + 15×1s 轮询** | 单文件 ≥6 请求、最坏 15 秒；20 文件一批最坏 5 分钟 | 高 | 中 | L |
 | **阿里/迅雷自有取链是 N+1** | 两个 `GetOwnDownloadLinksAsync` 都是 foreach 逐文件一发，夸克/UC 同一批只发 1 个 | 高 | 低 | M |
 | **`AllChunksDone()` 每次全表扫** | 收尾期每个空转 worker 每轮都调，3000 worker × 4096 片 ≈ 每秒数千万次元素访问，正好压在最慢的收尾段 | 高 | 低 | S |
-| **`ConcurrentStream` 合并缓冲每次 new 16~64MB** | 直接进 LOH，9.5GB 约 150 次，每次都可能触发阻塞式 GC | 高 | 中 | S |
 | **`HistoryStore` 每次变化整份读写** | 每帧 `SyncPending` 都要整份读+DPAPI 解密+加密写，2000 文件批次 O(N²)，全在 UI 线程 | 高 | 低 | M |
 | **`LogStore.Append` 每行三次分配 + 一次 stat** | 每行 `new FileStream`+`new StreamWriter`+`new UTF8Encoding`，再加 `new FileInfo().Length`；下载 worker 线程同步抢全局锁 | 高 | 低 | S |
 | **`ResumePendingBatchAsync` 489 行** | 凭证解析 / 分享 ID 回溯 / 三种取链分支 / 线程重分配 / UI 编组全在一个方法里，只能真机组合验证 | 高 | 中 | L |
@@ -245,6 +245,6 @@
 |---|---|---|
 | **卡死，但下载还在进行** | ① `Dispose().Clear().Wait()` 同步上下文死锁（**已修**）；② UI 线程被持久化 IO 拖住：`HistoryStore` 每次待续变化整份读+DPAPI 解密+加密写，2000 文件批次 O(N²)（**未修**，M）；③ `LogStore.Append` 每行 `new FileInfo().Length` 一次 stat + `new FileStream`/`StreamWriter`/`UTF8Encoding` 三次分配，且**全局锁**与下载 worker 抢（**本轮降频**：每 200 行才 stat） | 死锁已修；日志 stat 降频；`HistoryStore` 内存缓存列入待做 |
 | **开启软件后网络卡顿** | 启动瞬间四家**串行**校验（每家 1.5~3 秒，夸克/UC 走 OpenSSL 桥更慢），与首屏渲染、更新检查、自动续传同时抢网络/CPU | **本轮**：校验延后 2.5 秒再跑，错开启动高峰 |
-| **内存占用过高** | ① `LinkCache` 只写不清理（**已修**：4096 上限）；② 日志去重字典只增不减（**已修**：2048 上限）；③ `ChunkDownloader` 订阅 `PropertyChanged` 从不退订，4096 片=4096 个委托并钉住已释放连接（**已修**）；④ UI 日志队列无上限，生产快于消费时无界堆积（**本轮修**：20000 条上限）；⑤ `ConcurrentStream` 合并缓冲每次 new 16~64MB 直接进 LOH（**未修**，S） | 4 项已修，LOH 缓冲池化待做 |
+| **内存占用过高** | ① `LinkCache` 只写不清理（**已修**：4096 上限）；② 日志去重字典只增不减（**已修**：2048 上限）；③ `ChunkDownloader` 订阅 `PropertyChanged` 从不退订，4096 片=4096 个委托并钉住已释放连接（**已修**）；④ UI 日志队列无上限，生产快于消费时无界堆积（**本轮修**：20000 条上限）；⑤ `ConcurrentStream` 合并缓冲每次 new 16~64MB 直接进 LOH（**已修**：4MB 复用片） | 5 项已修 |
 
 **验证方式**：以上均为「编译 + 自检」+ 静态证据链；三项症状的真机复现（长任务时的内存/句柄曲线、启动后 30 秒的网络占用）仍需现场数据确认。
