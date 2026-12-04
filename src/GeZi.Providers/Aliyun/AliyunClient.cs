@@ -900,6 +900,9 @@ namespace GeZi.Providers.Aliyun
 
             foreach (var f in files)
             {
+                // 转存出来的目录 id（本文件私有）。声明在 try 之外，catch 里才能清掉
+                // 「转存成功、但后面抛异常」留下的副本（2026-12-04，与迅雷那处同一类泄漏）。
+                string storedFolder = null;
                 try
                 {
                     // 🚨 顺序（2026-10-25 用户实测后调整）：**先转存，再免转存**。
@@ -911,7 +914,6 @@ namespace GeZi.Providers.Aliyun
                     //
                     //    现在的策略与夸克/UC 对齐：默认真转存到自己网盘再取直链（稳定），
                     //    只有转存失败（容量不足 / 无写权限 / 接口异常）才退回免转存。
-                    string storedFolder = null;
                     string url = null;
                     // 免转存分支的原始响应，后面拼错误文案 / 兜底字段还要用（作用域要覆盖整个 try）。
                     object res = null;
@@ -1009,6 +1011,18 @@ namespace GeZi.Providers.Aliyun
                 }
                 catch (Exception ex)
                 {
+                    // 本文件没产出 DownloadLink，转存副本就没有任何人接手 —— 当场删掉。
+                    // 用 None 而不是 cancel：取消时 cancel 已置位，拿它去删只会立刻抛取消，
+                    // 而这份副本恰恰是取消时最该清的（否则永久留在用户网盘里）。
+                    if (!string.IsNullOrEmpty(storedFolder))
+                    {
+                        try
+                        {
+                            await CleanupStoredAsync(new List<string> { storedFolder },
+                                CancellationToken.None).ConfigureAwait(false);
+                        }
+                        catch { }
+                    }
                     lastErr = string.Format("「{0}」取直链失败：{1}", f.Name, ex.Message);
                 }
             }

@@ -595,11 +595,11 @@ namespace GeZi.Providers.Xunlei
                 return result;
             }
 
-            var trash = new List<string>();     // 本次转存出来的文件 id（交给调用方延迟清理）
+            var trash = new List<string>();     // 本次转存出来的文件 id（清理时逐个对账）
             string tempFolderId = null;
             string lastErr = null;
-            // 是否已把 trash 的所有权交给调用方。为 false 时 finally 才当场删。
-            bool handedOff = false;
+            // 已经通过 DownloadLink.StoredId 交给调用方的 id —— 只有这些该留着给下载用。
+            var handedOffIds = new HashSet<string>(StringComparer.Ordinal);
 
             try
             {
@@ -639,7 +639,7 @@ namespace GeZi.Providers.Xunlei
                             // 这个 id 从此刻起归调用方管：下载结束由它调 CleanupStoredAsync 删。
                             StoredId = storedId,
                         });
-                        handedOff = true;
+                        handedOffIds.Add(storedId);
                     }
                     catch (OperationCanceledException)
                     {
@@ -653,20 +653,30 @@ namespace GeZi.Providers.Xunlei
             }
             finally
             {
-                // 🚨 只有「一个直链都没拿到」时才当场清理：那种情况没有任何东西要下载，
-                //    留着就是纯垃圾。只要有结果，trash 已经通过 DownloadLink.StoredId
-                //    交给调用方，由它在下载任务终态时统一清理。
+                // 🚨 2026-12-04 修的真泄漏：原来这里的条件是一轮里「有没有任何一个直链成功」
+                //    （bool handedOff）。于是「第一个文件拿到链、第二个文件取链失败」时，
+                //    第二个文件的转存副本**永远不会被删** —— 每失败一个文件，
+                //    用户的迅雷网盘里就多留一份完整副本，多文件分享里尤其明显。
+                //    现在按 id 逐个对账：只有出现在 DownloadLink.StoredId 里的才归调用方，
+                //    其余当场删。
                 //
-                //    ⚠️ 别改回「取完链就删」：直链走 CDN 回源，源文件一删，
-                //    在途分片全部回源失败 → 服务端 503 洪泛 + 速度掉到 1 MB/s 以下。
-                //
-                //    临时文件夹（tempFolderId）**不删**：它按固定名字复用，是并发下载
-                //    共用的中转目录；删了会踩到别的正在下载的任务。
-                if (!handedOff && trash.Count > 0)
+                //    ⚠️ 1. 别改回「取完链就删」：直链走 CDN 回源，源文件一删，
+                //          在途分片全部回源失败 → 服务端 503 洪泛 + 速度掉到 1 MB/s 以下。
+                //    ⚠️ 2. 临时文件夹（tempFolderId）**不删**：它按固定名字复用，
+                //          是并发下载共用的中转目录；删了会踩到别的正在下载的任务。
+                //    ⚠️ 3. 清理用 None 而不是 cancel：用户取消时 cancel 已置位，
+                //          拿它去删等于立刻抛取消 —— 而这些副本恰恰是取消时最该清掉的。
+                var orphans = new List<string>();
+                foreach (string id in trash)
+                {
+                    if (!handedOffIds.Contains(id))
+                        orphans.Add(id);
+                }
+                if (orphans.Count > 0)
                 {
                     try
                     {
-                        await BatchDeleteAsync(trash, cancel).ConfigureAwait(false);
+                        await BatchDeleteAsync(orphans, CancellationToken.None).ConfigureAwait(false);
                     }
                     catch { }
                 }
