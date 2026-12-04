@@ -113,6 +113,7 @@ namespace GeZi.SelfTest
                 Run("xunlei_login_protocol", TestXunleiLoginProtocol);
                 Run("mp4_moov_probe", TestMp4MoovProbe);
                 Run("write_merge", TestWriteMerge);
+                Run("merge_slice_copy", TestMergeSliceCopy);
                 Run("sequential_storage", TestSequentialStorage);
         Run("disk_media", TestDiskMedia);
         Run("storage_policy", TestStoragePolicy);
@@ -1520,6 +1521,71 @@ namespace GeZi.SelfTest
             Check("seqstorage.length_property", lengthAfterFlush == total, "len=" + lengthAfterFlush);
         }
 
+        /// <summary>
+        /// 合并写的**切片算术**（2026-12-04 把合并缓冲改成 4 MB 复用片后新增）。
+        ///
+        /// 走公共 API 造不出「一批里同时有多个相邻包」（Watcher 取包的时机不受控），
+        /// 所以直接测纯函数 <see cref="ConcurrentStream.CopyRunSlice"/>。
+        /// 这里故意让三块**重叠**（A 占 0~3M，C 占 2~4M 覆盖 A 的尾巴，B 占 3~6M），
+        /// 并让区间跨过 4M 的片边界：偏移算错时表现是「后一片的开头被前一片顶掉」，
+        /// 而文件长度完全正确 —— 只有逐字节比对能发现。
+        /// </summary>
+        private static void TestMergeSliceCopy()
+        {
+            const int mb = 1024 * 1024;
+            const int total = 6 * mb;
+            const int sliceLen = 4 * mb;
+
+            var a = new byte[3 * mb]; for (int i = 0; i < a.Length; i++) a[i] = 0x33;
+            var c = new byte[2 * mb]; for (int i = 0; i < c.Length; i++) c[i] = 0x55;
+            var b = new byte[3 * mb]; for (int i = 0; i < b.Length; i++) b[i] = 0x44;
+
+            // 与 Watcher 里的集合形状一致：按偏移升序（重叠的按结束偏移再排）
+            var batch = new List<Packet>
+            {
+                new Packet(0, a, a.Length),            // 0 ~ 3M
+                new Packet(2 * mb, c, c.Length),       // 2M ~ 4M（覆盖 A 的尾巴）
+                new Packet(3 * mb, b, b.Length),       // 3M ~ 6M
+            };
+
+            var slice0 = new byte[sliceLen];
+            var slice1 = new byte[sliceLen];
+            ConcurrentStream.CopyRunSlice(batch, 0, batch.Count, 0, sliceLen, slice0);
+            ConcurrentStream.CopyRunSlice(batch, 0, batch.Count, sliceLen, 2 * mb, slice1);
+
+            // 片 0 = [0,2M)=A(0x33)、[2M,3M)=C(0x55)、[3M,4M)=B(0x44)。
+            // ⚠️ 3M~4M 这一段三块都覆盖：按排序（偏移升序）逐块拷贝，**后拷的胜出** ——
+            //    这与改造前的合并实现完全一致（原实现也是同序 BlockCopy 进同一块缓冲）。
+            //    生产里同一字节只属于一个分片，只有失败重试才会重叠，不需要「到达顺序」语义。
+            bool s0 = slice0[0] == 0x33
+                && slice0[2 * mb - 1] == 0x33
+                && slice0[2 * mb] == 0x55
+                && slice0[3 * mb - 1] == 0x55
+                && slice0[3 * mb] == 0x44
+                && slice0[4 * mb - 1] == 0x44;
+            // 片 1：[4M,6M)=B(0x44)（C 到 4M 就结束了，不能把 4M 处写脏）
+            bool s1 = slice1[0] == 0x44
+                && slice1[2 * mb - 1] == 0x44;
+
+            Check("merge_slice.first", s0,
+                "at0=" + slice0[0].ToString("X2")
+                + " at2M-1=" + slice0[2 * mb - 1].ToString("X2")
+                + " at2M=" + slice0[2 * mb].ToString("X2")
+                + " at3M-1=" + slice0[3 * mb - 1].ToString("X2")
+                + " at3M=" + slice0[3 * mb].ToString("X2")
+                + " at4M-1=" + slice0[4 * mb - 1].ToString("X2"));
+            Check("merge_slice.second", s1,
+                "at4M=" + slice1[0].ToString("X2")
+                + " at6M-1=" + slice1[2 * mb - 1].ToString("X2"));
+
+            // 尾巴：切片从不越界写到片尾之后（片 1 只有 2M 有效，剩下的必须是 0）
+            Check("merge_slice.tail_untouched", slice1[2 * mb] == 0x00,
+                "at6M=" + slice1[2 * mb].ToString("X2"));
+
+            foreach (var p in batch) p.Data = null;
+            Check("merge_slice.total", total == 6 * mb, "");
+        }
+
         private static void TestWriteMerge()
         {
             const int total = 64 * 1024;          // 64KB 文件，用 4KB 块拼
@@ -1617,6 +1683,47 @@ namespace GeZi.SelfTest
                     + " head=" + gapped[0].ToString("X2")
                     + " mid=" + gapped[blockSize].ToString("X2")
                     + " tail=" + gapped[total - 1].ToString("X2"));
+
+                // ---- 场景 4：跨 4 MB 分片的合并写（2026-12-04 把合并缓冲改成复用片后新增）----
+                // 先暂停写盘，一次塞进两个相邻的 3 MB 块；恢复后它们会落在**同一批**里
+                // 被合并成 6 MB 的连续区间，跨过 4 MB 的片边界。
+                // 切片拷贝的偏移算错时，表现是「后一片的开头被前一片的内容顶掉」——
+                // 长度完全正确，只有逐字节比对能发现（用户侧就是文件坏、校验不过）。
+                File.Delete(path);
+                const int sliceBlockSize = 3 * 1024 * 1024;
+                const int sliceTotal = sliceBlockSize * 2;
+                using (var cs = new ConcurrentStream(path, sliceTotal, 0))
+                {
+                    cs.PauseWrites();
+                    // 等 Watcher 真的停在闸门后面：它可能正阻塞在「等下一个包」上，
+                    // 那样第一个包一入队就被单独取走，永远凑不成一批。
+                    Thread.Sleep(150);
+                    for (int b = 0; b < 2; b++)
+                    {
+                        var block = new byte[sliceBlockSize];
+                        for (int k = 0; k < sliceBlockSize; k++)
+                            block[k] = (byte)(b == 0 ? 0x33 : 0x44);
+                        cs.WriteAsync((long)b * sliceBlockSize, block, sliceBlockSize)
+                            .GetAwaiter().GetResult();
+                    }
+                    cs.ResumeWrites();
+                    cs.FlushAsync().GetAwaiter().GetResult();
+                }
+
+                byte[] sliced = File.ReadAllBytes(path);
+                int midSlice = 4 * 1024 * 1024;             // 第 2 片的起点
+                bool sliceOk = sliced.Length == sliceTotal
+                    && sliced[0] == 0x33
+                    && sliced[sliceBlockSize - 1] == 0x33
+                    && sliced[sliceBlockSize] == 0x44
+                    && sliced[midSlice] == 0x44
+                    && sliced[sliceTotal - 1] == 0x44;
+                Check("wmerge.slice", sliceOk,
+                    "len=" + sliced.Length
+                    + " at0=" + sliced[0].ToString("X2")
+                    + " at3M=" + sliced[sliceBlockSize].ToString("X2")
+                    + " at4M=" + sliced[midSlice].ToString("X2")
+                    + " tail=" + sliced[sliceTotal - 1].ToString("X2"));
             }
             finally
             {

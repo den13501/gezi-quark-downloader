@@ -435,25 +435,83 @@ public class ConcurrentStream : TaskStateManagement, IDisposable
             }
             else
             {
-                // 把 j-i 块拼成一段连续内存，一次写出去
-                int segLen = (int)(segEnd - segStart);
-                var merged = new byte[segLen];
-                for (int k = i; k < j; k++)
-                {
-                    Packet p = batch[k];
-                    int offsetInSegment = (int)(p.Position - segStart);
-                    Buffer.BlockCopy(p.Data, 0, merged, offsetInSegment, p.Length);
-                }
-
+                // 把 j-i 块拼成连续区间，按片写出。
+                //
+                // 🚨 2026-12-04（内存优化的主项）：原来这里是 `new byte[segLen]`，
+                //    segLen 最大等于一批的字节上限（16 MB），每批都分配一次 ——
+                //    数组超过 85 KB 就进 LOH，一个 9.5 GB 的下载要分配近 600 次，
+                //    每次都可能触发阻塞式完整 GC（大对象压实），
+                //    用户看到的就是「内存尖峰 + 越下越慢」，典型是机械盘上 64 MB 缓冲。
+                //    改成固定 4 MB 的复用片：Watcher 是独占的 LongRunning 线程、
+                //    也是本方法的唯一调用方，所以一块缓冲可以在这个流上反复用，
+                //    LOH 分配从「每批一次」降到「每流最多一次」，
+                //    同时每 4 MB 才 Seek 一次，合并写减少寻道的收益完全保留。
+                long segLen = segEnd - segStart;
                 Logger?.LogDebug(
                     $"ConcurrentStream: 合并写入 {j - i} 块 / {segLen} 字节 @ {segStart}");
-                await WriteSegmentAsync(segStart, merged, 0, segLen).ConfigureAwait(false);
+
+                for (long sliceStart = segStart; sliceStart < segEnd; sliceStart += MergeWriteSliceBytes)
+                {
+                    int sliceLen = (int)Math.Min(MergeWriteSliceBytes, segEnd - sliceStart);
+                    byte[] slice = RentMergeSlice(sliceLen);
+                    CopyRunSlice(batch, i, j, sliceStart, sliceLen, slice);
+                    await WriteSegmentAsync(sliceStart, slice, 0, sliceLen).ConfigureAwait(false);
+                }
             }
 
             for (int k = i; k < j; k++)
                 batch[k].Dispose();
 
             i = j;
+        }
+    }
+
+    /// <summary>合并写出的单片上限（见 <see cref="WriteBatchOnFile"/> 里关于 LOH 的说明）。</summary>
+    private const int MergeWriteSliceBytes = 4 * 1024 * 1024;
+
+    /// <summary>复用片的分配粒度：小合并不必每次都占满 4 MB。</summary>
+    private const int MergeWriteSliceStep = 256 * 1024;
+
+    /// <summary>
+    /// 合并写出的复用缓冲。只有 Watcher 线程（<see cref="WriteBatchOnFile"/> 的唯一调用方）
+    /// 读写它，所以不需要锁；<see cref="Dispose"/> 时置空，让 4 MB 尽早还给 GC。
+    /// </summary>
+    private byte[] _mergeSliceBuffer;
+
+    private byte[] RentMergeSlice(int size)
+    {
+        if (_mergeSliceBuffer == null || _mergeSliceBuffer.Length < size)
+        {
+            int want = Math.Min(MergeWriteSliceBytes,
+                (size + MergeWriteSliceStep - 1) / MergeWriteSliceStep * MergeWriteSliceStep);
+            _mergeSliceBuffer = new byte[Math.Max(want, MergeWriteSliceStep)];
+        }
+        return _mergeSliceBuffer;
+    }
+
+    /// <summary>
+    /// 把 batch[from..to) 落在 [sliceStart, sliceStart+sliceLen) 里的字节拷进 <paramref name="dest"/>。
+    /// <para>
+    /// 这一段在集合阶段已经保证首尾相接/重叠、覆盖连续（见 <see cref="WriteBatchOnFile"/>），
+    /// 所以每片都被拼满；块之间的重叠由后写的块覆盖前面的（与顺序写语义一致）。
+    /// </para>
+    /// </summary>
+    internal static void CopyRunSlice(List<Packet> batch, int from, int to,
+        long sliceStart, int sliceLen, byte[] dest)
+    {
+        long sliceEnd = sliceStart + sliceLen;
+        for (int k = from; k < to; k++)
+        {
+            Packet p = batch[k];
+            long pStart = p.Position;
+            long pEnd = p.EndOffset;
+            if (pEnd <= sliceStart || pStart >= sliceEnd)
+                continue;
+
+            long copyStart = Math.Max(pStart, sliceStart);
+            long copyEnd = Math.Min(pEnd, sliceEnd);
+            Buffer.BlockCopy(p.Data, (int)(copyStart - pStart), dest,
+                (int)(copyStart - sliceStart), (int)(copyEnd - copyStart));
         }
     }
 
@@ -643,6 +701,9 @@ public class ConcurrentStream : TaskStateManagement, IDisposable
             }
 
             _inputBuffer.Dispose();
+
+            // 4 MB 复用片不再需要：留在字段里就是一块一直压着的大对象。
+            _mergeSliceBuffer = null;
         }
     }
 }
