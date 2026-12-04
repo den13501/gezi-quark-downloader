@@ -405,7 +405,7 @@ public class DownloadService : AbstractDownloadService
 
             // 收尾：停保存器 → 最终保存 → 校验内容 → 清续传
             await StopResumeSaverAsync().ConfigureAwait(false);
-            await SaveResumeSnapshotAsync(CancellationToken.None).ConfigureAwait(false);
+            await SaveResumeSnapshotAsync(CancellationToken.None, finalSave: true).ConfigureAwait(false);
 
             // 🚨 校验之前必须先把落盘层的队列排空（2026-10-24 修的真 bug）。
             // 共写模式（SharedFileStorage → ConcurrentStream）把 packet 交给后台 Watcher 线程异步写，
@@ -573,7 +573,7 @@ public class DownloadService : AbstractDownloadService
             {
                 // 必须补一次最终快照：周期保存器默认 3 秒一轮，短任务被取消时可能一次都没跑过，
                 // 只停保存器而不落盘 = 取消后完全没有续传信息（实测 24MB / 0.3 秒的下载就命中）。
-                await SaveResumeSnapshotAsync(CancellationToken.None).ConfigureAwait(false);
+                await SaveResumeSnapshotAsync(CancellationToken.None, finalSave: true).ConfigureAwait(false);
             }
             // 🚨 2026-11-22：这次「取消」不是用户点的，是停滞看门狗发起的。
             //   报「已取消」界面会显示成「已暂停」，用户看不出发生了什么；改成报失败
@@ -607,7 +607,7 @@ public class DownloadService : AbstractDownloadService
             }
             else
             {
-                await SaveResumeSnapshotAsync(CancellationToken.None).ConfigureAwait(false);
+                await SaveResumeSnapshotAsync(CancellationToken.None, finalSave: true).ConfigureAwait(false);
             }
 
             await SendDownloadCompletionSignal(DownloadStatus.Failed, exp).ConfigureAwait(false);
@@ -2012,7 +2012,7 @@ public class DownloadService : AbstractDownloadService
     /// 把当前分片进度落盘。分片表必须连续覆盖整个文件才保存 —— 动态抢占会把原片切小、
     /// 新片插进中间，所以要先按 Start 排序再校验；不连续就宁可不存，也不能存一份坏表。
     /// </summary>
-    private async Task SaveResumeSnapshotAsync(CancellationToken cancel)
+    private async Task SaveResumeSnapshotAsync(CancellationToken cancel, bool finalSave = false)
     {
         // 🚨 2026-11-07：用户「删除并移除」后，周期保存器 / 收尾补写都不许再落盘，
         //    否则与删除线程抢同一个 .geziresume，文件被反复写回来。
@@ -2025,6 +2025,17 @@ public class DownloadService : AbstractDownloadService
 
         if (string.IsNullOrEmpty(_resumeKey))
         {
+            return;
+        }
+
+        // 🚨 2026-12-04（T10 第二关）：暂停期间不做周期保存。
+        //    暂停会刹住写盘闸门，FlushAsync 直接返回；而 worker 在「读到一半」的那个包
+        //    仍可能入队并推进 Position，此刻记下来的位置就比磁盘上真实写出的字节多 ——
+        //    「记录说下了、文件没写」。暂停期间没有新数据，上一份快照仍然有效，跳过即可。
+        //    收尾保存（完成/取消/失败）不受影响：CancelAsync 已经先 Resume()，闸门是开的。
+        if (!ResumeSnapshotPolicy.ShouldSave(IsPaused, finalSave))
+        {
+            _logger?.LogDebug("续传快照：暂停期间跳过周期保存（写盘闸门关闭，记录的位置会比磁盘多）");
             return;
         }
 
@@ -2048,6 +2059,7 @@ public class DownloadService : AbstractDownloadService
         //    否则可能读到「原片已改短、新片还没登记」的中间态 —— 那正好是一个空洞，
         //    会让整份续传被 IsUsable() 判废（实测每次都恰好缺 512KiB）。
         Chunk[] sorted;
+        long[] capturedPositions;
         lock (_chunkTableLock)
         {
             var all = new List<Chunk>(chunks.Length + _splitChunks.Count);
@@ -2061,6 +2073,17 @@ public class DownloadService : AbstractDownloadService
             }
 
             sorted = all.OrderBy(c => c.Start).ToArray();
+
+            // 🚨 2026-12-04（T10 第二关）：位置必须在**刷盘之前**拍。
+            //    共写模式的 WriteAsync 只是把包塞进写队列就返回，Chunk.Position 记的是
+            //    「已入队」而不是「已落盘」。若先刷盘再读 Position，刷盘期间 worker 推进的
+            //    那部分会被记进快照，下次启动就跳过一段没写过的区间，产出「长度对、内容坏」。
+            //    先拍后刷，则拍摄时刻已入队的字节一定能被随后的 FlushAsync 排空落盘。
+            capturedPositions = new long[sorted.Length];
+            for (int i = 0; i < sorted.Length; i++)
+            {
+                capturedPositions[i] = Interlocked.Read(ref sorted[i].PositionRaw);
+            }
         }
         if (sorted.Length == 0)
         {
@@ -2084,7 +2107,9 @@ public class DownloadService : AbstractDownloadService
         //
         // 先把窗口里「能连续写出的部分」尽量刷掉：FlushAsync 只刷起点正好接上的块，遇到空洞立即返回，
         // 不会死等。不刷的话取消时续传点会被裁到接近 0，等于白下。
+        // 🚨 注意顺序：上面已经拍完 capturedPositions，这里才刷盘。
         IChunkStorage storage = Package?.Storage;
+        bool flushOk = true;
         if (storage != null)
         {
             try
@@ -2093,7 +2118,9 @@ public class DownloadService : AbstractDownloadService
             }
             catch
             {
-                // 刷盘失败不影响「记录一个保守的续传点」
+                // 顺序写还有 storage.Length 这个「已确认落盘」的连续前缀可裁剪；
+                // 共写没有 —— 见下面的处理。
+                flushOk = false;
             }
         }
 
@@ -2104,31 +2131,22 @@ public class DownloadService : AbstractDownloadService
             flushed = storage.Length;
         }
 
+        // 🚨 共写模式刷盘失败：此时 capturedPositions 是否真的落盘无法证明
+        //    （写线程可能已经报错退出、队列里还有没写出的包）。宁可这一轮不保存、
+        //    留上一份快照，也不能记下「没写过的字节」——那会直接产出坏文件。
+        if (!flushOk && flushed < 0)
+        {
+            _logger?.LogWarning("续传快照：刷盘失败，本轮不保存（避免记录尚未落盘的字节）");
+            return;
+        }
+
         for (int i = 0; i < sorted.Length; i++)
         {
             Chunk c = sorted[i];
             long length = c.End - c.Start + 1;
-            long position = Interlocked.Read(ref c.PositionRaw);
-
-            if (position < 0)
-            {
-                position = 0;
-            }
-
-            if (flushed >= 0)
-            {
-                // 文件偏移 = Start + Position - RangeLow，只有落在连续刷盘范围内的部分才算数
-                long allowed = flushed + rangeLow - c.Start;
-                if (allowed < 0)
-                {
-                    allowed = 0;
-                }
-
-                if (position > allowed)
-                {
-                    position = allowed;
-                }
-            }
+            // 用**刷盘之前**拍下的位置：它只包含已入队的字节，随后的 FlushAsync 保证它们落盘。
+            long position = ResumeSnapshotPolicy.ClampToFlushed(
+                capturedPositions[i], c.Start, rangeLow, flushed);
 
             if (position > length)
             {
