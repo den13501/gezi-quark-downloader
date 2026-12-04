@@ -49,6 +49,9 @@ public sealed class SequentialFileStorage : IChunkStorage
     private readonly string _path;
     private readonly long _maxWindowBytes;
 
+    /// <summary>计划总长；0 表示未知（此时不做「写入是否越界」的断言）。</summary>
+    private readonly long _totalBytes;
+
     private long _flushed;
     private long _pendingBytes;
     private bool _disposed;
@@ -72,6 +75,7 @@ public sealed class SequentialFileStorage : IChunkStorage
     {
         _path = filename;
         _maxWindowBytes = maxWindowBytes > 0 ? maxWindowBytes : DefaultWindowBytes;
+        _totalBytes = totalBytes > 0 ? totalBytes : 0;
 
         if (string.IsNullOrWhiteSpace(filename))
         {
@@ -165,6 +169,10 @@ public sealed class SequentialFileStorage : IChunkStorage
     public async Task WriteAsync(long position, byte[] bytes, int length, bool fireAndForget = true)
     {
         if (length <= 0) return;
+
+        // 开发期不变量（T39）：写入偏移必须在 [0, 总长) 之内。
+        // Release 版这一行不存在（[Conditional("DEBUG")]），零开销。
+        StorageInvariants.EnsureWriteInRange("SequentialFileStorage.WriteAsync", position, length, _totalBytes);
 
         // 立即复制：调用方（ChunkDownloader）会复用 buffer。
         // 2026-11-21：拷贝改从 ByteArrayPool 借，刷盘后归还 —— 顺序写是机械盘路径，

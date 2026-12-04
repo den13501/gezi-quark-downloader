@@ -23,6 +23,9 @@ namespace GeZi.DownloadEngine.Storage;
 public sealed class SharedFileStorage : IChunkStorage
 {
     private readonly ConcurrentStream _inner;
+
+    /// <summary>计划总长；0 表示未知（此时不做「写入是否越界」的断言）。</summary>
+    private long _totalBytes;
     private readonly object _gate = new object();
     private bool _disposed;
 
@@ -30,6 +33,7 @@ public sealed class SharedFileStorage : IChunkStorage
     public SharedFileStorage(long maxMemoryBufferBytes = 0, ILogger logger = null)
     {
         _inner = new ConcurrentStream(maxMemoryBufferBytes, logger);
+        _totalBytes = 0;
     }
 
     /// <summary>文件模式。</summary>
@@ -41,6 +45,7 @@ public sealed class SharedFileStorage : IChunkStorage
         int batchMaxCount = 0, long batchMaxBytes = 0)
     {
         _inner = new ConcurrentStream(filename, initSize, maxMemoryBufferBytes, logger);
+        _totalBytes = initSize > 0 ? initSize : 0;
         if (batchMaxCount > 0) _inner.BatchMaxCount = batchMaxCount;
         if (batchMaxBytes > 0) _inner.BatchMaxBytes = batchMaxBytes;
     }
@@ -52,7 +57,12 @@ public sealed class SharedFileStorage : IChunkStorage
     public long Length => _inner.Length;
 
     public Task WriteAsync(long position, byte[] bytes, int length, bool fireAndForget = true)
-        => _inner.WriteAsync(position, bytes, length, fireAndForget);
+    {
+        // 开发期不变量（T39）：写入偏移必须在 [0, 总长) 之内。
+        // Release 版这一行不存在（[Conditional("DEBUG")]），零开销。
+        StorageInvariants.EnsureWriteInRange("SharedFileStorage.WriteAsync", position, length, _totalBytes);
+        return _inner.WriteAsync(position, bytes, length, fireAndForget);
+    }
 
     /// <summary>
     /// 刷盘。<paramref name="force"/> = true 表示收尾/取消场景，

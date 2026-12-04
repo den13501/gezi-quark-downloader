@@ -257,10 +257,14 @@ namespace GeZi.DownloadEngine.Planning
                         v.Add((s, e));
                         s = e + 1;
                     }
+                    // 开发期不变量（T39）：头部变长切片是历史上最容易切漏尾部的分支，
+                    // 这里每次 DEBUG 跑都验一遍。Release 下这一行不存在（[Conditional("DEBUG")]）。
+                    ChunkPlanInvariants.EnsureValid("ChunkSplitter.Split(头部变长)", total, 0, v);
                     return v;
                 }
             }
 
+            ChunkPlanInvariants.EnsureValid("ChunkSplitter.Split", total, 0, parts);
             return parts;
         }
     }

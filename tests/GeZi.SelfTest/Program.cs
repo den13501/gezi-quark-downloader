@@ -133,6 +133,7 @@ namespace GeZi.SelfTest
         Run("pan_heal_policy", TestPanHealPolicy);
         Run("link_quality", TestLinkQuality);
         Run("link_refresh", TestLinkRefresh);
+        Run("plan_invariants", TestPlanInvariants);
         Run("adaptive_slow_threshold", TestAdaptiveSlowThreshold);
     Run("overall_slow_gate", TestOverallSlowGate);
     Run("slow_start_gate", TestSlowStartGate);
@@ -2495,6 +2496,91 @@ namespace GeZi.SelfTest
                 !FusionDownloader.NeedsLinkRefresh(now.AddSeconds(-10), now, 300, null),
                 "刚取到的链不该换");
         }
+
+        private static void TestPlanInvariants()
+        {
+            var cfg = new DownloadConfiguration { ChunkCount = 32, RangeLow = 0 };
+            long[] sizes =
+            {
+                1L * 1024 * 1024,
+                5L * 1024 * 1024,
+                88L * 1024 * 1024,
+                1024L * 1024 * 1024,
+                10L * 1024 * 1024 * 1024,
+            };
+
+            bool allValid = true;
+            string firstError = "";
+            foreach (long sz in sizes)
+            {
+                var adaptive = GeZi.DownloadEngine.Planning.AdaptiveChunkPlanner.Instance.Plan(sz, cfg);
+                string err = string.Join("；", GeZi.DownloadEngine.Planning.ChunkPlanInvariants.Validate(sz, 0, adaptive));
+                if (err.Length > 0) { allValid = false; if (firstError.Length == 0) firstError = "adaptive " + sz + ": " + err; }
+
+                var fixedPlan = GeZi.DownloadEngine.Planning.StaticChunkPlanner.Instance.Plan(sz, cfg);
+                err = string.Join("；", GeZi.DownloadEngine.Planning.ChunkPlanInvariants.Validate(sz, 0, fixedPlan));
+                if (err.Length > 0) { allValid = false; if (firstError.Length == 0) firstError = "static " + sz + ": " + err; }
+
+                var parts = GeZi.DownloadEngine.Planning.ChunkSplitter.Split(sz, 32);
+                err = string.Join("；", GeZi.DownloadEngine.Planning.ChunkPlanInvariants.Validate(sz, 0, parts));
+                if (err.Length > 0) { allValid = false; if (firstError.Length == 0) firstError = "splitter " + sz + ": " + err; }
+            }
+            Check("invariant.planners_valid", allValid,
+                "正常规划结果必须零违规（否则开发期断言会在正常下载上误报）" + (allValid ? "" : "：" + firstError));
+
+            // RangeLow != 0（区间下载）：覆盖的起点必须跟着偏移走
+            var ranged = GeZi.DownloadEngine.Planning.AdaptiveChunkPlanner.Instance.Plan(
+                1L * 1024 * 1024, new DownloadConfiguration { ChunkCount = 16, RangeLow = 4096 });
+            Check("invariant.rangelow_offset",
+                GeZi.DownloadEngine.Planning.ChunkPlanInvariants.Validate(1L * 1024 * 1024, 4096, ranged).Count == 0,
+                "RangeLow 非零时仍必须首尾相接覆盖 [RangeLow, RangeLow+total)");
+
+            // 坏表：重叠
+            var overlap = new List<(long Start, long End)> { (0, 999), (500, 1999) };
+            Check("invariant.overlap_detected",
+                string.Join("；", GeZi.DownloadEngine.Planning.ChunkPlanInvariants.Validate(2000, 0, overlap)).Contains("重叠"),
+                "区间重叠必须被抓到：" + string.Join("；", GeZi.DownloadEngine.Planning.ChunkPlanInvariants.Validate(2000, 0, overlap)));
+
+            // 坏表：空洞
+            var gap = new List<(long Start, long End)> { (0, 999), (2000, 2999) };
+            Check("invariant.gap_detected",
+                string.Join("；", GeZi.DownloadEngine.Planning.ChunkPlanInvariants.Validate(3000, 0, gap)).Contains("空洞"),
+                "缺一段区间必须被抓到：" + string.Join("；", GeZi.DownloadEngine.Planning.ChunkPlanInvariants.Validate(3000, 0, gap)));
+
+            // 坏表：总长对不上
+            var shortSum = new List<(long Start, long End)> { (0, 999) };
+            string sumErr = string.Join("；", GeZi.DownloadEngine.Planning.ChunkPlanInvariants.Validate(4096, 0, shortSum));
+            Check("invariant.sum_mismatch_detected",
+                sumErr.Contains("各片长度之和"),
+                "各片之和与总长不等必须被抓到：" + sumErr);
+
+            // 坏表：空
+            Check("invariant.empty_detected",
+                GeZi.DownloadEngine.Planning.ChunkPlanInvariants.Validate(4096, 0,
+                    new List<(long Start, long End)>()).Count > 0,
+                "有总长却切出空表必须被抓到");
+
+            // 落盘不变量：写入偏移
+            Check("invariant.write_in_range",
+                GeZi.DownloadEngine.Storage.StorageInvariants.ValidateWrite(0, 4096, 4096).Count == 0
+                && GeZi.DownloadEngine.Storage.StorageInvariants.ValidateWrite(4095, 1, 4096).Count == 0,
+                "文件内的写入必须是零违规（正常路径不能误报）");
+            Check("invariant.write_out_of_range",
+                GeZi.DownloadEngine.Storage.StorageInvariants.ValidateWrite(1, 4096, 4096).Count > 0,
+                "越过文件尾的写入必须被抓到");
+            Check("invariant.write_negative_offset",
+                GeZi.DownloadEngine.Storage.StorageInvariants.ValidateWrite(-1, 16, 0).Count > 0,
+                "负偏移必须被抓到");
+
+            // 落盘不变量：进度账
+            Check("invariant.progress_ok",
+                GeZi.DownloadEngine.Storage.StorageInvariants.ValidateProgress(4096, 0, 4096).Count == 0,
+                "正常进度账必须零违规");
+            Check("invariant.progress_overflow",
+                GeZi.DownloadEngine.Storage.StorageInvariants.ValidateProgress(4097, 0, 4096).Count > 0,
+                "已刷盘偏移越过总长必须被抓到");
+        }
+
 
 
         /// <summary>
