@@ -1203,6 +1203,35 @@ namespace GeZi
                     //   等于「账号删了还能继续用」；而且缓存 key 只有 fid，
                     //   同一文件换账号会直接命中旧链。删号是低频操作，整体清空最稳。
                     _linkCache.Clear();
+
+                    // 删号不影响已存在的续传任务，但那些任务属于刚删的账号：
+                    // 之后续传会因取不到凭据而失败。明确告诉用户会发生什么，
+                    // 而不是让他明天点续传时才发现。
+                    try
+                    {
+                        string deletedTag = AccountStore.StableCookieFingerprint(acc.Cookie);
+                        if (!string.IsNullOrEmpty(deletedTag))
+                        {
+                            int affected = 0;
+                            foreach (var pt in HistoryStore.GetPending())
+                            {
+                                if (pt != null
+                                    && string.Equals(pt.AccountTag, deletedTag, StringComparison.Ordinal))
+                                {
+                                    affected++;
+                                }
+                            }
+                            if (affected > 0)
+                            {
+                                Log("注意：有 " + affected + " 个续传任务属于刚删除的账号，"
+                                    + "重新登录该账号后才能继续（下载进度记录都还在）。");
+                            }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        LogDetail("统计删号影响的续传任务失败：" + ex.Message);
+                    }
                     // 删的是当前账号 → 把配置里的 Cookie 一起清掉，否则"账号还在"
                     if (isCurrent)
                     {

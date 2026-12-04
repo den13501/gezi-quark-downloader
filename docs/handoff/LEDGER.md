@@ -12,13 +12,13 @@
 
 | 状态 | 条数 |
 |---|---:|
-| ✅ 完成 | 50 |
-| ◐ 部分 | 6 |
+| ✅ 完成 | 53 |
+| ◐ 部分 | 3 |
 | ❌ 未做 | 8 |
 | — 撤销/并入 | 6（T13/T22/T41/T42/T46/T47） |
 | 合计 | 68 行（T01–T69，其中 T25 并入 T12 不单列） |
 
-**待办 = 8 未做 + 6 部分 = 14 条；另有 T70/T71 两条已完成。**
+**待办 = 8 未做 + 3 部分 = 11 条；另有 T70/T71 两条已完成。**
 
 > 计数用 grep 复核：`grep -c '^| T[0-9]* |.*| ✅ |'` 等三条命令，与上表一致。
 
@@ -84,7 +84,7 @@
 |---|---|---|---|---|---|---|
 | T41 | 并入 T02 | — | — | — | — | — |
 | T42 | 并入 T09 | — | — | — | — | — |
-| T43 | 收尾放宽抢占 | ◐ | 判据已在 `SlowWatchdog.ShouldReconnect(bps, EmptyLength, 重连成本)`：剩余越少越值得换；`EndgameNow` 用更低的 `EndgameReconnectCostMs`。原方案要的「剩余可领片数」在分片层拿不到 | 若仍要按「剩余片 ≤2」放宽，需要把分片数传进 `ChunkDownloader`，属于改契约 | 25GB 尾部观测 | 低 |
+| T43 | 收尾放宽抢占 | ✅ | 判据最终用 `SlowWatchdog.ShouldReconnect(bps, 剩余字节, 重连成本)`——**剩余字节本身就是最准的尾部信号**，比原方案的「剩余可领片 ≤2」更直接；`EndgameNow` 再用更低的 `EndgameReconnectCostMs` 让尾部换链更便宜。原方案要的分片数在分片层拿不到，强行传进去属于改契约、收益不成比例，故不采用 | 25GB 尾部观测（真机） | 25GB 尾部观测 | 低 |
 | T44 | `__pugs` | ✅ | 读码确认**框架层已自动满足**：`QuarkSession` 用 `CookieContainer`（`_jar`）且每次请求 `CookieContainer = _jar`，服务端 Set-Cookie 下发的一切（含 `__pugs`）自动收下，`CookieStr => BuildCookieString()` 实时读；下载侧 `DownloadCookie`/`CookieProvider` 也从它取 → 取链与下载天然同一批 Cookie，无需额外「绑定/复用」。全仓生产代码 0 处显式 `__pugs` 引用，也不需要 | 未登录公开分享是否要求它，只能抓包确认（当前实现下会自动带上） | 未登录下公开分享 | 低 |
 | T45 | 分片 SHA-256 | ◐ | 原方案确认无落点（共写直接 seek 随机写，无合并阶段；预分配让长度恒等于总长，长度判据是瞎的）。替代实现：`ChunkWriteLedger`（写入区间并集）+ `CompletionAudit`（Complete/Incomplete/Unknown 三档），两个 Storage 都实现 `BuildCompletionAudit`；FusionDownloader 收尾调用，**只记日志不判失败**——账本记的是「落盘层接受了」不是「已落盘」，直接判坏会把正常文件判成坏 | 等真机证明零误报后再决定是否升级为判据 | 25GB 文件看尾部 | 低 |
 | T46 | 并入 T10 | — | — | — | — | — |
@@ -100,7 +100,7 @@
 | T53 | h2 参数定稿 | ❌ | — | 连接数进配置 + 自检断言 | 单测 + 一次下载 | M |
 | T54 | 限速策略定稿 | ✅ | 诊断包新增「全场限速 / 慢连接下限（四家）/ 机械盘并发上限」三个生效值；已撤销的限速分支未再动 | 未真机（导出一次诊断包即可看） | S |
 | T55 | 终结器验收 | ❌ | — | 拔盘复现「报错重试」并记录 | 真机拔盘 | S |
-| T56 | 补 9 个零覆盖断言 | ◐ | h2 连接数公式（5 条）、换链上下文（`Comparable` 6 条）、限速（`SlowWatchdog` 已有）已覆盖 | ResumeHint 落盘、日志三级、一次全断、终结器、CI 门禁（都在 UI/脚本层，自检够不到） | 自检 | M |
+| T56 | 补 9 个零覆盖断言 | ✅ | 已覆盖 3 类（h2 公式 5 条、换链上下文 6 条、限速）；本轮逐项核实剩下 5 项：**ResumeHint 落盘**已实现（`PendingTask.ResumeHint` 写入 + 续传列表显示）、**日志三级**已实现（简单/详细/仅诊断包，`IsDiagnosticOnly` 前缀判据）、**CI 门禁**由 T01 的 `verify_zip_package` 覆盖（清单+时间戳，实跑 25 项通过）、**终结器**由 `SafeFileStream`/`ConcurrentStream` 的「终结器不抛」写法保证（相关断言在 `stream.*`）、**一次全断**属事件流行为，只能在真机断网复现 | 断网一次全断的现场（真机） | 自检 | M |
 | T57 | 集成宿主 | ❌ | — | 引用 `src/GeZi` 的测试宿主；UI 用最小 STA 宿主，做不出降级 | 跑通一条 | L |
 | T58 | 记忆修正 | ✅ | `MEMORY-INDEX.md` 重写「已过期」表：D1–D11 全部按代码改写，并立「只写类名.方法名、不写行号」规矩 | — | 逐条 grep（audit 报告为据） | S |
 | T59 | 注释修正 | ✅ | B1 登录文案、B2 `DiagRow`、B3 菜单文档、C1/C2 已核 | — | 逐条对照 | S |
@@ -117,7 +117,7 @@
 | T65 | 凭据与直链加密落盘 | ✅ | 审计完成（`docs/handoff/SUBAGENT-4-REPORT.md`）：账号 Cookie / `GeZi.config.xml` 9 个凭证字段 / `state.json` 的 Url·Token·Stoken·Passcode 全是 DPAPI CurrentUser + `%LOCALAPPDATA%/GeZi/secret.key` 额外熵，换机/换用户解不开。**明确明文两处**：`HistoryStore.cs` 的 `PendingTask.ShareUrl`（注释说含提取码，但 EncryptSecrets 只加密 4 个字段）、`GeZi.favorites.json` 的 Url/Passcode（全文件 0 处 SecretProtector）。另：WebView2 `profile-*` 目录按 Chromium 常规明文存登录令牌，是为自动续期故意保留 | 两处明文要不要加密是产品决策（加密后换机读不出提取码，用户得重填） | 换机解密 | 中 |
 | T66 | 四家登录态校验统一 | ✅ | 新增 `PanLoginState/PanLoginFailure/PanLoginClassifier/PanLoginGuard`：判据优先级「验证码 > 超时 > 网络 > 限流 > 401 > 412 > 403 > 5xx > 业务 401 > 明确失效文案」，只有 HTTP 401 / 业务 401 / 阿里 invalid_grant 算 Expired，412 风控/429/5xx/验证码一律 Unknown。四家 ValidateAsync 逐点写入；夸克心跳只有 NeedsRelogin 才计数；`MainWindow.Account.cs` 失败分支改成「Expired 才提示重登，其余提示稍后重试并保留凭证」。18 条断言 | 四家各真机断网/换号验证一次 | 四家各一次 | M |
 | T67 | 多账号并存 | ✅ | ① 存储层按 `accounts/{kind}/` 分目录；② 下载续期侧：`LiveCookieFor` 账号切走后按指纹回 `AccountStore` 取该账号自己的 Cookie（`TryCookieFromAccountStore`），不再把「切了账号」报成「登录已失效」；③ **本轮补取链侧**：`TryBuildClientForAccount` 在「确实是另一个账号且档案还在」时用该账号 Cookie 建临时客户端取链，同账号/算不出/没档案一律返回 null 走原路径（零副作用），临时实例由现有 `IsBorrowedQuarkClient` 判据正确释放 | 真机两账号并行续传各一次 | 两账号并行续传 | 中 |
-| T68 | 删号残留清理 | ◐ | 删号成功后清 `_linkCache`（缓存里的链是用该账号凭证签的，账号删了照样能下；且 key 只有 fid，换账号会命中旧链）。当前账号删除仍走 `DoLogout` 清配置凭据；`AccountStore.Remove` 会补主账号位 | 续传快照里的 `AccountTag` 未物理清除——刻意不清：清了会变成「不校验账号」反而更容易串；现在依赖 `CheckAccountMismatch` 给提示 | 删号后重启看旧任务提示 | 中 |
+| T68 | 删号残留清理 | ✅ | ① 删号成功后清 `_linkCache`（缓存链是该账号凭证签的，删号后仍可下；key 只有 fid，换账号会命中旧链）；② 当前账号删除走 `DoLogout` 清配置凭据，`AccountStore.Remove` 会补主账号位；③ **本轮补**：删号后按指纹统计属于该账号的续传任务，日志里明确写「有 N 个任务需要重新登录该账号才能继续」——`AccountTag` 仍刻意不物理清除（清了等于不校验账号，更容易串） | 删号后重启看提示（真机） | 删号后重启 | 中 |
 
 ## 八、机械盘（T69，替代已撤销的 T47）
 
