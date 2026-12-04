@@ -12,13 +12,13 @@
 
 | 状态 | 条数 |
 |---|---:|
-| ✅ 完成 | 25 |
-| ◐ 部分 | 10 |
-| ❌ 未做 | 27 |
+| ✅ 完成 | 27 |
+| ◐ 部分 | 12 |
+| ❌ 未做 | 23 |
 | — 撤销/并入 | 6（T13/T22/T41/T42/T46/T47） |
 | 合计 | 68 行（T01–T69，其中 T25 并入 T12 不单列） |
 
-**待办 = 27 未做 + 10 部分 = 37 条。**
+**待办 = 23 未做 + 12 部分 = 35 条。**
 
 ## 二、P0 致命（12 条）
 
@@ -35,7 +35,7 @@
 | T09 | 并发预算 | ❌ | 每任务 64 / 全局 256 只在讨论里 | `ConcurrencyBudget.For(memory,cpu,disk)` 纯函数 + 在飞信号量 | 纯函数用例 + 内存/线程曲线 | 中 |
 | T10 | ResumeGuard | ◐ | `DataFileMatchesResume`（数据/位图一致）已做，自检 4 条 | 快照存活、分片计划签名一致、失败可续三关 | 删文件/改线程数/杀进程 | 中 |
 | T11 | 同路径互删 | ✅ | `HasOtherLiveTaskForDest` + `KeepLocalFiles`，只摘行不动磁盘 | — | 两条同 Dest 任务 | 低 |
-| T12 | 同步等待 | ❌ | `DownloadPackage.Flush().Wait()`、`ThrottledStream.Wait()` 仍在 | 删同步入口或直通；只留 async | 编译 + 限速下载 | 中 |
+| T12 | 同步等待 | ◐ | `ThrottledStream` 同步 Read/Write 改真阻塞（本地 Thread.Sleep、全局 GetAwaiter().GetResult()）；`DownloadPackage.Flush()` 已标 Obsolete 未删 | 删/直通 `Flush()`、`AbstractDownloadService.Clear().Wait()` | 编译 + 一次限速下载 | 中 |
 
 ## 三、P1 现场高频（16 条）
 
@@ -49,7 +49,7 @@
 | T18 | 取链回 UI 线程 | ❌ | 取链回调仍可能跨线程 | 统一 `RunOnUi` 或捕获上下文的 `IProgress` | 取链时切页/刷新 | 中 |
 | T19 | guest 路由 | ❌ | — | `TransitClient` 必须登录态；guest 只做公开分享取链 | 登录迅雷下 UC 分享 | 中 |
 | T20 | 去重记 Skipped | ✅ | `JobState.Skipped`，不计失败、不亮重试、页签「失败/跳过」 | — | 同文件连点两次 | 低 |
-| T21 | 自己的分享 | ❌ | — | 比对分享 owner 与当前账号 id，相同直接取链 | 下自己的分享 | 低 |
+| T21 | 自己的分享 | ❌ | Provider 侧**没有解析 owner** 的字段（`QuarkClient` 全仓无 owner_id） | 需真机抓一次分享详情响应确认字段名，否则写了也只是猜 | 下自己的分享 | 低 |
 | T22 | 撤销（脱敏已修） | — | `LogRedactor` 已修 | — | — | — |
 | T23 | Skip 文案 | ◐ | 快速校验文案改用 `coverage.Message` | UI 区分 Pass/Skip；<1MB 强制全量哈希 | 无哈希网盘下载 | 低 |
 | T24 | 清理未完成任务 | ✅ | `MainWindow.Pending.SweepOrphanResumeFiles`：启动后后台扫当前下载目录**顶层**的孤儿 `.geziresume`（无对应任务 + 满 30 天）→ 先逐条写日志 → `RecycleBin.TryDelete` 移入回收站；已知任务在 UI 线程先快照 | 未真机（需造一个 30 天前的孤儿记录） | 低 |
@@ -67,11 +67,11 @@
 | T32 | 分片数口径 | ✅ | 快速校验分片数改用 `coverage.Message`，不再两处各算 | — | 同一次下载两行日志 | 低 |
 | T33 | 取链错误文案 | ✅ | 401/403/404/412 已有；新增 23018 文案（不武断定性）；原始 detail 由 `OnJobUpdate` 记进日志 | 每种错误真机各造一次 | 低 |
 | T34 | h2 池在途 | ❌ | — | 池参数从 T09 预算推导，按在途最少优先 | 日志 `inflightUsed` | 中 |
-| T35 | 迅雷续期终态 | ❌ | — | 连续 2 次 400 → 「必须重扫码」 | 失效 token | 低 |
+| T35 | 迅雷续期终态 | ✅ | `Settings.XunleiRefreshFailStreak` 持久化；只在 HTTP 400 / invalid_grant 计数，连续 2 次停止自动续期并提示重扫码；续期成功或登录有效归零 | 未真机（需一条被吊销的刷新令牌） | 低 |
 | T36 | WebView2 释放 | ❌ | 无 `Dispose` 调用 | 关窗 Dispose `CoreWebView2` + 清环境 | 开关登录窗 10 次看进程数 | 中 |
-| T37 | 网盘容量提示 | ❌ | — | 取链前 `GetCapacityAsync()`，不足时提示可走免转存 | 小容量账号 | 低 |
+| T37 | 网盘容量提示 | ✅ | `MainWindow.Download.NoticePanCapacityShortfall`：容量已查到且不够时日志+灵动岛提示「必要时自动走免转存」，不改路径、查不到就沉默 | 未真机（需小容量账号） | 低 |
 | T38 | 刷新图标 | ✅ | `TextSecondaryBrush` + 描边 1.5 | 未截图验收 | 目视 | 无 |
-| T39 | 手写信号量 | ❌ | 待核 `PanConnBudget` 是否已替代旧全局 `SemaphoreSlim(512)` | 换 `SemaphoreSlim` 或写明不变量 + 断言 | 并发压测 | 中 |
+| T39 | 手写信号量 | ◐ | 全仓已无手写信号量：引擎用 `SemaphoreSlim`（`AbstractDownloadService`、`ConcurrentPacketBuffer`），并发预算在 `PanConnBudget`/`DiskConnBudget` | 不变量断言（`chunk_queue` 已覆盖队列基本行为） | 并发压测 | 中 |
 | T40 | 空 catch 审计 | ◐ | 账号查重两处裸 catch 改为 `WriteAccountErrorLog`（静默失败=重复账号根因） | 其余 433 处按「有意为之的防御性 catch」保留；未逐类标注 | 抽样 | 中 |
 | T49 | 23018 语义 | ❌ | — | 真机抓包确认语义 | 两种场景各一次 | 低 |
 | T50 | 迅雷双轨 | ❌ | — | 网页轨默认关、双轨探活、失败回落 | 真机 A/B | 高 |
@@ -84,7 +84,7 @@
 | T42 | 并入 T09 | — | — | — | — | — |
 | T43 | 收尾放宽抢占 | ❌ | 判据仍是在飞数 | 「剩余可领片 ≤2 或剩余字节 ≤2×片长」→ 门槛 15s→3s；拿不到输入退回在飞≤3 | 25GB 文件看尾部连接数 | 低 |
 | T44 | `__pugs` | ❌ | — | Set-Cookie 捕获、与直链绑定、同批复用 | 未登录下公开分享 | 中 |
-| T45 | 分片 SHA-256 | ❌ | 无 `IncrementalHash` | 写入时增量算、合并前重算比对 | 人为改一个分片字节 | 低 |
+| T45 | 分片 SHA-256 | ❌ | 顺序写的合并路径已下架，原方案（合并前重算）在共写模式下无对应阶段 | 结论：共写模式没有可比的参照（provider 不给分片哈希），全量重读又会在大文件上多等几分钟；改为「有哈希的网盘走严格校验（已有）、无哈希的只能长度+抽样」 | — | 低 |
 | T46 | 并入 T10 | — | — | — | — | — |
 | T47 | 合并不删片 | — | 撤销：共写无合并阶段 | — | — | — |
 | T48 | 诊断包 | ✅ | `PackRedactor` 深脱敏 + `summary.txt`/`manifest.json`（逐文件 SHA-256）；自检 `pack_redact.*` 7 条 + `diag.redacted_*` 3 条 | — | 故意写 `E:\` 路径进日志（已断言不出现原文） | 低 |
