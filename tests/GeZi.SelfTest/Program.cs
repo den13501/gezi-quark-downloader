@@ -127,6 +127,7 @@ namespace GeZi.SelfTest
         Run("resume_guard", TestResumeGuard);
         Run("resume_file_integrity", TestResumeFileIntegrity);
         Run("link_fetch_fanout", TestLinkFetchFanout);
+        Run("aliyun_poll_backoff", TestAliyunPollBackoff);
         Run("link_age_preswitch", TestLinkAgePreswitch);
         Run("pack_redact", TestPackRedactor);
         Run("h2_connections", TestH2Connections);
@@ -5486,6 +5487,44 @@ namespace GeZi.SelfTest
         /// <item>并发度真的受限（否则 2000 个文件会同时打出 2000 个请求，直接触发风控）。</item>
         /// </list>
         /// </summary>
+        /// <summary>
+        /// 阿里转存的自适应轮询曲线（2026-12-04）。
+        /// 原来固定 1 秒 × 最多 15 次：实测转存通常 0.3~1 秒可见，于是平均白等半秒，
+        /// 20 个文件一批最坏 5 分钟。这条曲线一旦被改回固定值，那个耗时立刻回来。
+        /// </summary>
+        private static void TestAliyunPollBackoff()
+        {
+            int d = 120;
+            var seen = new List<int> { d };
+            for (int i = 0; i < 8; i++)
+            {
+                d = GeZi.Providers.Aliyun.AliyunClient.NextPollDelayMs(d);
+                seen.Add(d);
+            }
+
+            Check("aliyun_poll.curve",
+                seen[0] == 120 && seen[1] == 240 && seen[2] == 480 && seen[3] == 960
+                && seen[4] == 1000 && seen[7] == 1000,
+                string.Join("/", seen.ConvertAll(x => x.ToString())));
+            Check("aliyun_poll.cap", GeZi.Providers.Aliyun.AliyunClient.NextPollDelayMs(5000) == 1000,
+                "封顶必须是 1 秒（更慢会让用户以为卡死）");
+            Check("aliyun_poll.zero_safe", GeZi.Providers.Aliyun.AliyunClient.NextPollDelayMs(0) == 120,
+                "0/负值要回到起始档，不能死循环");
+
+            // 总等待预算：按这条曲线，15 秒窗口内至少能轮询 6 次（原来固定 1 秒只有 15 次机会，
+            // 但前 5 次全浪费在等待上）；这里只锁「不会比原来更慢」这个关键性质。
+            int elapsed = 0, attempts = 1;
+            d = 120;
+            while (elapsed < 15000)
+            {
+                elapsed += d;
+                d = GeZi.Providers.Aliyun.AliyunClient.NextPollDelayMs(d);
+                attempts++;
+            }
+            Check("aliyun_poll.attempts_in_window", attempts >= 15,
+                "15 秒窗口内的轮询次数=" + attempts + "（不能比原来的 15 次更少）");
+        }
+
         private static void TestLinkFetchFanout()
         {
             var files = new List<PanFileEntry>();

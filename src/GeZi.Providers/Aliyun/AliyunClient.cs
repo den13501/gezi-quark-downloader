@@ -118,6 +118,26 @@ namespace GeZi.Providers.Aliyun
         /// </summary>
         private string _lastSaveError = "";
 
+        /// <summary>
+        /// <c>GeZi</c> 中转根目录的 file_id 缓存（2026-12-04）。
+        /// <para>
+        /// 🚨 原来每个文件都要「列根目录找 GeZi」一次（找不到再建）—— 20 个文件就是
+        /// 20 次列表请求。而我们刚把取链改成 4 路并发，这些请求会一起打出去，
+        /// 正好撞在阿里的限流上：越优化越容易触发 429。
+        /// 缓存之后整批只解析一次；任何异常（目录被用户删掉、权限变化）都清空缓存，
+        /// 下一个文件重新解析，不会拿着死 id 反复失败。
+        /// </para>
+        /// </summary>
+        private string _rootFolderCacheName = "";
+
+        private string _rootFolderCacheId = "";
+
+        private void InvalidateRootFolderCache()
+        {
+            _rootFolderCacheName = "";
+            _rootFolderCacheId = "";
+        }
+
         /// <summary>最近一次转存失败的原因（空 = 没有失败记录）。</summary>
         public string LastSaveError
         {
@@ -1091,11 +1111,22 @@ namespace GeZi.Providers.Aliyun
         private async Task<string> EnsureRootFolderAsync(string name, CancellationToken cancel)
         {
             if (string.IsNullOrEmpty(name)) return null;
+
+            if (string.Equals(name, _rootFolderCacheName, StringComparison.Ordinal)
+                && !string.IsNullOrEmpty(_rootFolderCacheId))
+            {
+                return _rootFolderCacheId;
+            }
+
             try
             {
                 string found = await FindRootFolderAsync(name, cancel).ConfigureAwait(false);
                 if (!string.IsNullOrEmpty(found))
+                {
+                    _rootFolderCacheName = name;
+                    _rootFolderCacheId = found;
                     return found;
+                }
 
                 var mkBody = new Dictionary<string, object>
                 {
@@ -1109,10 +1140,20 @@ namespace GeZi.Providers.Aliyun
                     _accessToken, cancel, null, _deviceId, _deviceSignature).ConfigureAwait(false);
                 string fid = PanJson.AsString(PanJson.Get(mkRes, "file_id"));
                 if (!string.IsNullOrEmpty(fid))
+                {
+                    _rootFolderCacheName = name;
+                    _rootFolderCacheId = fid;
                     return fid;
+                }
 
                 // 创建失败可能是「同名已存在」（并发）→ 再找一次。
-                return await FindRootFolderAsync(name, cancel).ConfigureAwait(false);
+                string again = await FindRootFolderAsync(name, cancel).ConfigureAwait(false);
+                if (!string.IsNullOrEmpty(again))
+                {
+                    _rootFolderCacheName = name;
+                    _rootFolderCacheId = again;
+                }
+                return again;
             }
             catch (Exception ex)
             {
@@ -1157,6 +1198,19 @@ namespace GeZi.Providers.Aliyun
         }
 
         /// <returns>失败返回 <c>(null, null)</c> 或 <c>(null, folderId)</c>，不抛异常 —— 它只是兜底路径。</returns>
+        /// <summary>
+        /// 自适应轮询的下一档等待：120 → 240 → 480 → 960 → 1000（封顶）。
+        /// <para>
+        /// 抽成纯函数只为能被自检锁住：这条曲线决定「转存看起来快不快」，
+        /// 一旦有人改回固定 1 秒，20 个文件一批的耗时立刻从几秒回到几分钟。
+        /// </para>
+        /// </summary>
+        internal static int NextPollDelayMs(int current)
+        {
+            if (current <= 0) return 120;
+            return current < 1000 ? Math.Min(current * 2, 1000) : 1000;
+        }
+
         private async Task<(string url, string folderId)> SaveShareFileAsync(
             PanShareRef shareRef, PanFileEntry file, string shareToken, CancellationToken cancel)
         {
@@ -1235,12 +1289,22 @@ namespace GeZi.Providers.Aliyun
                     .ConfigureAwait(false);
                 string savedId = PanJson.AsString(PanJson.Get(cpRes, "file_id"));
 
-                // ③ 轮询：等文件真的出现在临时目录里（最多约 15 秒）
+                // ③ 轮询：等文件真的出现在临时目录里（总上限仍是 15 秒，行为不变）。
+                //
+                // 🚨 2026-12-04（优化，四网盘等价）：原来固定 1 秒一次、最多 15 次 ——
+                //    实测转存通常 0.3~1 秒就可见，于是平均白等半秒、最坏白等 15 秒；
+                //    一批 20 个文件最坏就是 5 分钟（用户看到的「阿里转存特别慢」）。
+                //    改成自适应：120ms 起、每次翻倍、封顶 1 秒 —— 快的第一次就命中，
+                //    慢的仍然能等到 15 秒，**超时语义完全不变**。
                 string finalId = null;
-                for (int attempt = 0; attempt < 15 && string.IsNullOrEmpty(finalId); attempt++)
+                int pollDelayMs = 120;
+                bool firstPoll = true;
+                var pollClock = System.Diagnostics.Stopwatch.StartNew();
+                while (string.IsNullOrEmpty(finalId) && pollClock.ElapsedMilliseconds < 15000)
                 {
-                    if (attempt > 0)
-                        await Task.Delay(1000, cancel).ConfigureAwait(false);
+                    if (!firstPoll)
+                        await Task.Delay(pollDelayMs, cancel).ConfigureAwait(false);
+                    firstPoll = false;
 
                     var entries = await ListOwnDirAsync(folderId, cancel).ConfigureAwait(false);
                     foreach (var e in entries)
@@ -1260,6 +1324,8 @@ namespace GeZi.Providers.Aliyun
                             break;
                         }
                     }
+
+                    pollDelayMs = NextPollDelayMs(pollDelayMs);
                 }
 
                 // 兜底：copy 没回 file_id 且名字对不上时，目录里唯一的文件就是它。
@@ -1301,6 +1367,9 @@ namespace GeZi.Providers.Aliyun
                 // 🚨 但异常文本**必须留痕**，否则界面只会显示一句误导性的
                 //    「没有取得直链（分享者可能关闭直链或游客额度限制）」。
                 _lastSaveError = "阿里转存异常：" + ex.Message;
+                // 缓存的 GeZi 目录 id 可能已经失效（被用户删掉/换了账号）：
+                // 清掉，让下一个文件重新解析，而不是拿死 id 继续失败。
+                InvalidateRootFolderCache();
                 return (null, folderId);
             }
         }
