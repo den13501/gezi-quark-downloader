@@ -12,13 +12,13 @@
 
 | 状态 | 条数 |
 |---|---:|
-| ✅ 完成 | 41 |
+| ✅ 完成 | 44 |
 | ◐ 部分 | 12 |
-| ❌ 未做 | 12 |
+| ❌ 未做 | 9 |
 | — 撤销/并入 | 6（T13/T22/T41/T42/T46/T47） |
 | 合计 | 68 行（T01–T69，其中 T25 并入 T12 不单列） |
 
-**待办 = 12 未做 + 12 部分 = 24 条；另有 T70/T71 两条已完成。**
+**待办 = 9 未做 + 12 部分 = 21 条；另有 T70/T71 两条已完成。**
 
 ## 二、P0 致命（12 条）
 
@@ -47,7 +47,7 @@
 | T16 | 总速度排除收尾 | ✅ | `MiniWindow.xaml.cs`、`MainWindow.Tasks.cs` 按 `Phase` 过滤 | — | 收尾阶段总速度归 0 | 无 |
 | T17 | ObjectDisposed 分类 | ◐ | `ChunkDownloader` 对 `ObjectDisposedException` 有独立 catch：非取消时记「连接被关闭，准备重试」并走 `ContinueWithDelay`（会重建连接）；取消时直接抛出 | 「不消耗超时/失败预算」需要改 `ContinueWithDelay` 的记账，属于重试环核心，待单独一批做 | 单测异常分类 | 低 |
 | T18 | 取链回 UI 线程 | ✅ | 读码确认换链回调不碰 UI 线程亲和对象：`Log`/`LogDetail` 走 `ConcurrentQueue`（`MainWindow.xaml.cs:1231`），`_linkCache` 内部加锁，任务上下文一律用 `item` 快照（`RefreshLinkAsync` 已按任务取 PanKind/PwdId/Stoken）。唯一捕获上下文的入口 `GetOwnLinksAsync` 用 `ConfigureAwait(true)` | 真机：下载中切页/切网盘/解析新分享，看日志有无跨线程异常 | 取链时切页/刷新 | 低 |
-| T19 | guest 路由 | ❌ | — | `TransitClient` 必须登录态；guest 只做公开分享取链 | 登录迅雷下 UC 分享 | 中 |
+| T19 | guest 路由 | ◐ | `PanLoginGuard.RequireLogin` 已接入夸克 10 个自有/转存入口与 UC/阿里/迅雷的自有直链/删除/列目录入口；分享取链（GetStoken/ShareDetail/GetShareDownload）原样不动。未登录时直接给出「需要登录」，不再发注定 401 的请求 | `TransitClient` 的 getter 在 guest 时应直接返回 null（`MainWindow.xaml.cs:226`，属 WPF 层，未改） | 登录迅雷下 UC 分享 | 中 |
 | T20 | 去重记 Skipped | ✅ | `JobState.Skipped`，不计失败、不亮重试、页签「失败/跳过」 | — | 同文件连点两次 | 低 |
 | T21 | 自己的分享 | ❌ | Provider 侧**没有解析 owner** 的字段（`QuarkClient` 全仓无 owner_id） | 需真机抓一次分享详情响应确认字段名，否则写了也只是猜 | 下自己的分享 | 低 |
 | T22 | 撤销（脱敏已修） | — | `LogRedactor` 已修 | — | — | — |
@@ -72,7 +72,7 @@
 | T37 | 网盘容量提示 | ✅ | `MainWindow.Download.NoticePanCapacityShortfall`：容量已查到且不够时日志+灵动岛提示「必要时自动走免转存」，不改路径、查不到就沉默 | 未真机（需小容量账号） | 低 |
 | T38 | 刷新图标 | ✅ | `TextSecondaryBrush` + 描边 1.5 | 未截图验收 | 目视 | 无 |
 | T39 | 手写信号量 | ✅ | 手写信号量早已清零；本轮补上缺的那半——不变量断言：`ChunkPlanInvariants`（升序/不重叠/首尾相接/首片起点/末片终点/各片之和==总长/空表空片）+ `StorageInvariants`（写入偏移在文件内、`_flushed`/`_pendingBytes` 不越界）。接线到 `ChunkSplitter` 两个出口、`SequentialFileStorage.WriteAsync`、`SharedFileStorage.WriteAsync`，`[Conditional("DEBUG")]` 使 Release 调用点整个消失。11 条断言（2 条证不误报、9 条证能抓错） | Debug 配置跑一次真实下载，看有无误报 | 并发压测 | 中 |
-| T40 | 空 catch 审计 | ◐ | 账号查重两处裸 catch 改为 `WriteAccountErrorLog`（静默失败=重复账号根因） | 其余 433 处按「有意为之的防御性 catch」保留；未逐类标注 | 抽样 | 中 |
+| T40 | 空 catch 审计 | ✅ | 账号查重两处裸 catch 已改 `WriteAccountErrorLog`；新增 `tools/audit_empty_catch.py`（可重复运行、无副作用），在 4.4.5 树扫出 **412 处**无日志/无注释的空 catch（GeZi 308 / DownloadEngine 55 / Providers 25 / Core 12 / Application 11），Top 方法 Dispose 18 / MainWindow 9 / Save 8 / OnClosed 8；逐类判断在 `docs/handoff/SUBAGENT-4-REPORT.md` | 脚本可随时重跑；逐处补日志按需再做 | 抽样 | 低 |
 | T49 | 23018 语义 | ❌ | — | 真机抓包确认语义 | 两种场景各一次 | 低 |
 | T50 | 迅雷双轨 | ❌ | — | 网页轨默认关、双轨探活、失败回落 | 真机 A/B | 高 |
 
@@ -84,7 +84,7 @@
 | T42 | 并入 T09 | — | — | — | — | — |
 | T43 | 收尾放宽抢占 | ◐ | 判据已在 `SlowWatchdog.ShouldReconnect(bps, EmptyLength, 重连成本)`：剩余越少越值得换；`EndgameNow` 用更低的 `EndgameReconnectCostMs`。原方案要的「剩余可领片数」在分片层拿不到 | 若仍要按「剩余片 ≤2」放宽，需要把分片数传进 `ChunkDownloader`，属于改契约 | 25GB 尾部观测 | 低 |
 | T44 | `__pugs` | ❌ | — | Set-Cookie 捕获、与直链绑定、同批复用 | 未登录下公开分享 | 中 |
-| T45 | 分片 SHA-256 | ❌ | 顺序写的合并路径已下架，原方案（合并前重算）在共写模式下无对应阶段 | 结论：共写模式没有可比的参照（provider 不给分片哈希），全量重读又会在大文件上多等几分钟；改为「有哈希的网盘走严格校验（已有）、无哈希的只能长度+抽样」 | — | 低 |
+| T45 | 分片 SHA-256 | ◐ | 原方案确认无落点（共写直接 seek 随机写，无合并阶段；预分配让长度恒等于总长，长度判据是瞎的）。替代实现：`ChunkWriteLedger`（写入区间并集）+ `CompletionAudit`（Complete/Incomplete/Unknown 三档），两个 Storage 都实现 `BuildCompletionAudit`；FusionDownloader 收尾调用，**只记日志不判失败**——账本记的是「落盘层接受了」不是「已落盘」，直接判坏会把正常文件判成坏 | 等真机证明零误报后再决定是否升级为判据 | 25GB 文件看尾部 | 低 |
 | T46 | 并入 T10 | — | — | — | — | — |
 | T47 | 合并不删片 | — | 撤销：共写无合并阶段 | — | — | — |
 | T48 | 诊断包 | ✅ | `PackRedactor` 深脱敏 + `summary.txt`/`manifest.json`（逐文件 SHA-256）；自检 `pack_redact.*` 7 条 + `diag.redacted_*` 3 条 | — | 故意写 `E:\` 路径进日志（已断言不出现原文） | 低 |
@@ -112,8 +112,8 @@
 |---|---|---|---|---|---|---|
 | T63 | 账号身份判据统一 | ◐ | `AccountIdentity` 已是唯一判据（aid/pus/uid/ctk 稳定，dev/raw 不可比）；本轮修 `LiveCookieFor` 缺 `Comparable` 守卫——它会让 raw/dev 老指纹把「没换账号」判成未登录 | 真机验证：同账号续期后续传、换账号续传两条路径 | 换账号续传 | 中 |
 | T64 | 换账号后续传判据 | ✅ | 读码确认已具备：`PendingInfo.AccountTag` 建任务时打标；`CheckAccountMismatch`（Pending.cs:2502，调用点 1561）比对当前指纹，`AccountIdentity.Comparable` 只让同类可靠身份判死，不一致时给出「换回原账号或重新下载，进度都在」的人话 | 真机：换账号续传看提示是否准确 | 换账号续传 | 中 |
-| T65 | 凭据与直链加密落盘 | ❌ | `LinkSnapshot` 有 DPAPI，账号侧未审计 | 算法/密钥位置/换机可解性审计 | 换机解密 | 中 |
-| T66 | 四家登录态校验统一 | ❌ | 阿里/迅雷/夸克/UC 各一套 | 统一校验 + 心跳，失败不再一律「重扫码」 | 四家各一次 | M |
+| T65 | 凭据与直链加密落盘 | ✅ | 审计完成（`docs/handoff/SUBAGENT-4-REPORT.md`）：账号 Cookie / `GeZi.config.xml` 9 个凭证字段 / `state.json` 的 Url·Token·Stoken·Passcode 全是 DPAPI CurrentUser + `%LOCALAPPDATA%/GeZi/secret.key` 额外熵，换机/换用户解不开。**明确明文两处**：`HistoryStore.cs` 的 `PendingTask.ShareUrl`（注释说含提取码，但 EncryptSecrets 只加密 4 个字段）、`GeZi.favorites.json` 的 Url/Passcode（全文件 0 处 SecretProtector）。另：WebView2 `profile-*` 目录按 Chromium 常规明文存登录令牌，是为自动续期故意保留 | 两处明文要不要加密是产品决策（加密后换机读不出提取码，用户得重填） | 换机解密 | 中 |
+| T66 | 四家登录态校验统一 | ✅ | 新增 `PanLoginState/PanLoginFailure/PanLoginClassifier/PanLoginGuard`：判据优先级「验证码 > 超时 > 网络 > 限流 > 401 > 412 > 403 > 5xx > 业务 401 > 明确失效文案」，只有 HTTP 401 / 业务 401 / 阿里 invalid_grant 算 Expired，412 风控/429/5xx/验证码一律 Unknown。四家 ValidateAsync 逐点写入；夸克心跳只有 NeedsRelogin 才计数；`MainWindow.Account.cs` 失败分支改成「Expired 才提示重登，其余提示稍后重试并保留凭证」。18 条断言 | 四家各真机断网/换号验证一次 | 四家各一次 | M |
 | T67 | 多账号并存 | ◐ | ① 存储层本就按 `accounts/{kind}/` 分目录（四家互不干扰，有迁移）；② 本轮修下载续期侧：`LiveCookieFor` 账号切走后不再一律返回 null，而是按指纹回 `AccountStore` 取**该账号自己的** Cookie（`TryCookieFromAccountStore`），找不到才退回 null。这一侧原来会把「切了账号」报成「登录已失效」 | 取链侧仍用当前活动客户端（`EnsureLiveQuarkClientAsync(kind)`），两账号并行续传时非活动账号取链仍会失败；要修得为它建临时客户端，涉及客户端生命周期（历史上 Dispose 误伤过全局会话），单独做 | 两账号并行续传 | 中 |
 | T68 | 删号残留清理 | ◐ | 删号成功后清 `_linkCache`（缓存里的链是用该账号凭证签的，账号删了照样能下；且 key 只有 fid，换账号会命中旧链）。当前账号删除仍走 `DoLogout` 清配置凭据；`AccountStore.Remove` 会补主账号位 | 续传快照里的 `AccountTag` 未物理清除——刻意不清：清了会变成「不校验账号」反而更容易串；现在依赖 `CheckAccountMismatch` 给提示 | 删号后重启看旧任务提示 | 中 |
 
