@@ -736,6 +736,22 @@ namespace GeZi
             int idx = MaxTotalSpeedBox.SelectedIndex;
             if (idx < 0 || idx >= MaxTotalSpeedPresets.Length) idx = 0;
             _settings.MaxTotalSpeedKb = MaxTotalSpeedPresets[idx];
+
+            // 🚨 2026-12-04（审计发现）：这里原来**只改内存** —— 既不落盘，也不走
+            // ApplySettings，于是「改完全局限速直接关程序」= 改动丢失，
+            // 下次启动又是旧值（用户视角：限速开关坏了）。
+            // 其余设置项都走 ApplySettings → SettingsStore.Save，这里必须自己补。
+            try
+            {
+                SettingsStore.Save(_settings);
+                LogDetail("全局限速已保存：" + (MaxTotalSpeedPresets[idx] > 0
+                    ? MaxTotalSpeedPresets[idx] + " KB/s" : "不限")
+                    + "（对下一批任务生效）");
+            }
+            catch (Exception ex)
+            {
+                LogDetail("保存全局限速失败: " + ex.Message);
+            }
         }
 
         /// <summary>把配置里的总速上限回填到下拉框（不触发 OnMaxTotalSpeedChanged）。</summary>
