@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import os
 import re
 import sys
@@ -419,6 +420,14 @@ def main() -> int:
                         help="前后各保留多少行上下文（默认 1；取值 >1 时用 \" / \" 连接）")
     parser.add_argument("--top", type=int, default=10,
                         help="统计出现最多的 N 个方法（默认 10）")
+    # 2026-12-04：门禁模式。空 catch 是「静默失败」的源头，但批到 400 多处时
+    # 一次性全改既不可能也不安全。折中：**冻结基线，只禁止新增**。
+    parser.add_argument("--check", action="store_true",
+                        help="与基线比较；总数变多就返回 1（用于打包/提交前门禁）")
+    parser.add_argument("--update-baseline", action="store_true",
+                        help="把当前统计写成新基线（只在确实清理了空 catch 后手动跑）")
+    parser.add_argument("--baseline", default=None,
+                        help="基线文件路径（默认 tools/empty_catch_baseline.json）")
     args = parser.parse_args()
 
     root = args.root or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -469,6 +478,53 @@ def main() -> int:
         print("  {0}\t{1}".format(name, count), file=sys.stderr)
     if args.out:
         print("CSV: " + os.path.abspath(args.out), file=sys.stderr)
+
+    # ---------- 基线门禁 ----------
+    baseline_path = os.path.abspath(args.baseline or os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "empty_catch_baseline.json"))
+    current_by_file: dict[str, int] = {}
+    for r in rows:
+        current_by_file[r["file"]] = current_by_file.get(r["file"], 0) + 1
+    current = {"total": len(rows), "by_file": current_by_file}
+
+    if args.update_baseline:
+        with open(baseline_path, "w", encoding="utf-8", newline="") as f:
+            json.dump(current, f, ensure_ascii=False, indent=1, sort_keys=True)
+            f.write("\n")
+        print("基线已更新: {0}（空 catch {1} 处）".format(baseline_path, len(rows)),
+              file=sys.stderr)
+        return 0
+
+    if args.check:
+        try:
+            with open(baseline_path, encoding="utf-8") as f:
+                base = json.load(f)
+        except Exception as exc:
+            print("WARN 读不到基线（{0}），跳过门禁；用 --update-baseline 生成".format(exc),
+                  file=sys.stderr)
+            return 0
+
+        base_total = int(base.get("total", 0))
+        base_by_file = base.get("by_file", {}) or {}
+        new_spots = []
+        for path, count in sorted(current_by_file.items()):
+            grew = count - int(base_by_file.get(path, 0))
+            if grew > 0:
+                new_spots.append((path, grew, count, int(base_by_file.get(path, 0))))
+
+        if len(rows) > base_total or new_spots:
+            print("FAIL 空 catch 增加：基线 {0} 处，现在 {1} 处".format(base_total, len(rows)),
+                  file=sys.stderr)
+            for path, grew, count, before in new_spots[:20]:
+                print("  +{0}  {1}  （{2} → {3}）".format(grew, path, before, count),
+                      file=sys.stderr)
+            print("请给新 catch 加日志或一句「为什么可以静默」的注释；"
+                  "确实要接受就先跑 --update-baseline。", file=sys.stderr)
+            return 1
+
+        print("OK 空 catch {0} 处，未超过基线 {1} 处".format(len(rows), base_total),
+              file=sys.stderr)
+        return 0
 
     return 0
 
