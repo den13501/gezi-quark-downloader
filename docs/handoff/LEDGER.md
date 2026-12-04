@@ -12,13 +12,13 @@
 
 | 状态 | 条数 |
 |---|---:|
-| ✅ 完成 | 27 |
-| ◐ 部分 | 12 |
-| ❌ 未做 | 23 |
+| ✅ 完成 | 28 |
+| ◐ 部分 | 13 |
+| ❌ 未做 | 21 |
 | — 撤销/并入 | 6（T13/T22/T41/T42/T46/T47） |
 | 合计 | 68 行（T01–T69，其中 T25 并入 T12 不单列） |
 
-**待办 = 23 未做 + 12 部分 = 35 条。**
+**待办 = 21 未做 + 13 部分 = 34 条。**
 
 ## 二、P0 致命（12 条）
 
@@ -45,7 +45,7 @@
 | T14 | 停滞先换链 | ✅ | `LinkStalledException` + Fusion 单独一次停滞换链配额 | 真机断网复现 | 断网 6 分钟 | 中 |
 | T15 | 链龄预换 | ✅ | `DownloadJob.UrlIssuedUtc` + `NeedsLinkRefresh`（75% TTL），自检 6 条 | 真机排队验证取链次数 | 并发压 1 排 3 个 | 中 |
 | T16 | 总速度排除收尾 | ✅ | `MiniWindow.xaml.cs`、`MainWindow.Tasks.cs` 按 `Phase` 过滤 | — | 收尾阶段总速度归 0 | 无 |
-| T17 | ObjectDisposed 分类 | ❌ | 仍按通用 `catch` 处理 | `RetryPolicy` 单列：直接重建流 | 单测异常分类 | 低 |
+| T17 | ObjectDisposed 分类 | ◐ | `ChunkDownloader` 对 `ObjectDisposedException` 有独立 catch：非取消时记「连接被关闭，准备重试」并走 `ContinueWithDelay`（会重建连接）；取消时直接抛出 | 「不消耗超时/失败预算」需要改 `ContinueWithDelay` 的记账，属于重试环核心，待单独一批做 | 单测异常分类 | 低 |
 | T18 | 取链回 UI 线程 | ❌ | 取链回调仍可能跨线程 | 统一 `RunOnUi` 或捕获上下文的 `IProgress` | 取链时切页/刷新 | 中 |
 | T19 | guest 路由 | ❌ | — | `TransitClient` 必须登录态；guest 只做公开分享取链 | 登录迅雷下 UC 分享 | 中 |
 | T20 | 去重记 Skipped | ✅ | `JobState.Skipped`，不计失败、不亮重试、页签「失败/跳过」 | — | 同文件连点两次 | 低 |
@@ -68,7 +68,7 @@
 | T33 | 取链错误文案 | ✅ | 401/403/404/412 已有；新增 23018 文案（不武断定性）；原始 detail 由 `OnJobUpdate` 记进日志 | 每种错误真机各造一次 | 低 |
 | T34 | h2 池在途 | ❌ | — | 池参数从 T09 预算推导，按在途最少优先 | 日志 `inflightUsed` | 中 |
 | T35 | 迅雷续期终态 | ✅ | `Settings.XunleiRefreshFailStreak` 持久化；只在 HTTP 400 / invalid_grant 计数，连续 2 次停止自动续期并提示重扫码；续期成功或登录有效归零 | 未真机（需一条被吊销的刷新令牌） | 低 |
-| T36 | WebView2 释放 | ❌ | 无 `Dispose` 调用 | 关窗 Dispose `CoreWebView2` + 清环境 | 开关登录窗 10 次看进程数 | 中 |
+| T36 | WebView2 释放 | ✅ | `WebLoginWindow.OnClosed` 已经在关窗时 `_web.Dispose()` 并置空（读码确认）；数据目录按设计保留 | 开关登录窗 10 次看进程数（未真机） | 中 |
 | T37 | 网盘容量提示 | ✅ | `MainWindow.Download.NoticePanCapacityShortfall`：容量已查到且不够时日志+灵动岛提示「必要时自动走免转存」，不改路径、查不到就沉默 | 未真机（需小容量账号） | 低 |
 | T38 | 刷新图标 | ✅ | `TextSecondaryBrush` + 描边 1.5 | 未截图验收 | 目视 | 无 |
 | T39 | 手写信号量 | ◐ | 全仓已无手写信号量：引擎用 `SemaphoreSlim`（`AbstractDownloadService`、`ConcurrentPacketBuffer`），并发预算在 `PanConnBudget`/`DiskConnBudget` | 不变量断言（`chunk_queue` 已覆盖队列基本行为） | 并发压测 | 中 |
