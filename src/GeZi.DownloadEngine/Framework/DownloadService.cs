@@ -74,6 +74,13 @@ public class DownloadService : AbstractDownloadService
 
     // ---- 阶段3：续传 + 内容校验 ----
     private string _resumeKey;
+
+    /// <summary>
+    /// 上一次成功保存时的「进展签名」（见 <see cref="ProgressSignatureOf"/>）。
+    /// 为 0 表示还没存过（或刚清空过续传），下一次必须真存。
+    /// </summary>
+    private long _lastResumeSignature;
+
     private string _validatorValue = "";
 
     /// <summary>
@@ -2060,6 +2067,7 @@ public class DownloadService : AbstractDownloadService
         //    会让整份续传被 IsUsable() 判废（实测每次都恰好缺 512KiB）。
         Chunk[] sorted;
         long[] capturedPositions;
+        long progressSignature;
         lock (_chunkTableLock)
         {
             var all = new List<Chunk>(chunks.Length + _splitChunks.Count);
@@ -2084,6 +2092,8 @@ public class DownloadService : AbstractDownloadService
             {
                 capturedPositions[i] = Interlocked.Read(ref sorted[i].PositionRaw);
             }
+
+            progressSignature = ProgressSignatureOf(all);
         }
         if (sorted.Length == 0)
         {
@@ -2122,6 +2132,17 @@ public class DownloadService : AbstractDownloadService
                 // 共写没有 —— 见下面的处理。
                 flushOk = false;
             }
+        }
+
+        // 🚨 2026-12-04（优化）：分片进度一个字节都没动 → 这一轮没有任何东西要记。
+        //    典型场景：收尾阶段只剩几片在飞（其余 worker 全空转）、CDN 卡住、用户暂停
+        //    （暂停已被上面的策略挡掉）。原来每 3 秒都要遍历全表 + 排序 + 写盘 + fsync，
+        //    4096 片时是一次几毫秒到几十毫秒的写盘 —— 全发生在下载线程上。
+        //    ⚠️ 收尾保存（finalSave）永远真存，不受这里影响。
+        if (!finalSave && progressSignature != 0 && progressSignature == _lastResumeSignature)
+        {
+            _logger?.LogDebug("续传快照：分片进度没有变化，跳过本轮保存");
+            return;
         }
 
         long rangeLow = Options.RangeLow;
@@ -2226,6 +2247,7 @@ public class DownloadService : AbstractDownloadService
         try
         {
             await Options.ResumeStore.SaveAsync(_resumeKey, state, cancel).ConfigureAwait(false);
+            _lastResumeSignature = progressSignature;
         }
         catch (OperationCanceledException)
         {
@@ -2246,6 +2268,9 @@ public class DownloadService : AbstractDownloadService
 
     private async Task ClearResumeAsync()
     {
+        // 续传被清空后必须让下一次保存真的落盘：签名归零 = 「还没存过」。
+        _lastResumeSignature = 0;
+
         if (string.IsNullOrEmpty(_resumeKey))
         {
             return;
@@ -3135,6 +3160,33 @@ public class DownloadService : AbstractDownloadService
     /// </para>
     /// </summary>
     private int _allDoneScanHint;
+
+    /// <summary>
+    /// 分片表的「进展签名」：和 + 异或 + 片数，几微秒就能算完 4096 片。
+    /// <para>
+    /// 用途只有一个 —— 判断「这一轮有没有东西要记」，没有就跳过写盘（见 SaveResumeSnapshotAsync）。
+    /// 万一两个不同状态撞了签名，代价只是**晚一轮（3 秒）**记录进度，不会有正确性问题；
+    /// 反过来（不该跳过却跳过）才是危险的，所以签名里同时混入了 Start/End 与片数，
+    /// 切分导致的表结构变化也一定会让它变。
+    /// </para>
+    /// </summary>
+    internal static long ProgressSignatureOf(IList<Chunk> chunks)
+    {
+        if (chunks == null || chunks.Count == 0)
+            return 0;
+
+        long sig = chunks.Count * 1000003L;
+        for (int i = 0; i < chunks.Count; i++)
+        {
+            Chunk c = chunks[i];
+            if (c == null) continue;
+            long pos = Interlocked.Read(ref c.PositionRaw);
+            sig = unchecked(sig * 31 + pos);
+            sig ^= unchecked((c.Start << 3) ^ (c.End << 1) ^ (c.Length & 0xFFFF));
+        }
+
+        return sig == 0 ? 1 : sig;   // 0 保留给「还没存过」
+    }
 
     /// <summary>是否所有分片都已下完。</summary>
     private bool AllChunksDone()

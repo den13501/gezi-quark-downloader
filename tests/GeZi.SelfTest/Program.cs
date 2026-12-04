@@ -128,6 +128,7 @@ namespace GeZi.SelfTest
         Run("resume_file_integrity", TestResumeFileIntegrity);
         Run("link_fetch_fanout", TestLinkFetchFanout);
         Run("aliyun_poll_backoff", TestAliyunPollBackoff);
+        Run("resume_progress_signature", TestResumeProgressSignature);
         Run("link_age_preswitch", TestLinkAgePreswitch);
         Run("pack_redact", TestPackRedactor);
         Run("h2_connections", TestH2Connections);
@@ -5492,6 +5493,37 @@ namespace GeZi.SelfTest
         /// 原来固定 1 秒 × 最多 15 次：实测转存通常 0.3~1 秒可见，于是平均白等半秒，
         /// 20 个文件一批最坏 5 分钟。这条曲线一旦被改回固定值，那个耗时立刻回来。
         /// </summary>
+        /// <summary>
+        /// 续传快照的「进展签名」（2026-12-04 优化）：分片位置没变就跳过这一轮写盘。
+        /// 锁住两条性质：① 位置/结构变化一定改变签名（否则会漏存进度）；
+        /// ② 完全没变时签名稳定（否则这个优化等于没做）。
+        /// </summary>
+        private static void TestResumeProgressSignature()
+        {
+            var chunks = new List<Chunk>();
+            for (int i = 0; i < 8; i++)
+            {
+                chunks.Add(new Chunk { Start = i * 100, End = i * 100 + 99, Position = i * 50 });
+            }
+
+            long sig1 = DownloadService.ProgressSignatureOf(chunks);
+            long sig2 = DownloadService.ProgressSignatureOf(chunks);
+            Check("resume_sig.stable", sig1 == sig2 && sig1 != 0, "两次计算结果不一致或为 0");
+
+            chunks[3].Position = chunks[3].Position + 1;
+            Check("resume_sig.position_changes", DownloadService.ProgressSignatureOf(chunks) != sig1,
+                "任一位置变化必须改变签名（否则会跳过保存、丢掉进度）");
+
+            chunks[3].Position -= 1;
+            chunks.RemoveAt(7);
+            Check("resume_sig.count_changes", DownloadService.ProgressSignatureOf(chunks) != sig1,
+                "片数变化必须改变签名");
+
+            Check("resume_sig.empty", DownloadService.ProgressSignatureOf(null) == 0
+                && DownloadService.ProgressSignatureOf(new List<Chunk>()) == 0,
+                "空表必须是 0（0 表示「还没存过」）");
+        }
+
         private static void TestAliyunPollBackoff()
         {
             int d = 120;
