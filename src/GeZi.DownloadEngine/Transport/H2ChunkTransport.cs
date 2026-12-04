@@ -242,10 +242,22 @@ namespace GeZi.DownloadEngine.Transport
         /// </summary>
         private static int DesiredConnections()
         {
-            int target = Volatile.Read(ref _targetStreams);
-            if (target < 1) target = 1;
+            return ConnectionsFor(Volatile.Read(ref _targetStreams));
+        }
 
-            int need = (target + MaxStreamsPerConnection - 1) / MaxStreamsPerConnection + 1;
+        /// <summary>
+        /// 给定分片流总数，该开几条 h2 连接（纯函数，T56 用自检钉住）。
+        /// <para>
+        /// 规则：每条连接最多承载 <see cref="MaxStreamsPerConnection"/> 条流，向上取整后
+        /// 多留一条给探测/重试/moov；下限 2、上限 <see cref="MaxConnections"/>。
+        /// 这条公式决定「512 路只有几 MB/s」还是「能吃满带宽」，改错自检能立刻发现。
+        /// </para>
+        /// </summary>
+        public static int ConnectionsFor(int streams)
+        {
+            if (streams < 1) streams = 1;
+
+            int need = (streams + MaxStreamsPerConnection - 1) / MaxStreamsPerConnection + 1;
             if (need < 2) need = 2;
             if (need > MaxConnections) need = MaxConnections;
             return need;

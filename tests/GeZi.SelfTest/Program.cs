@@ -124,6 +124,7 @@ namespace GeZi.SelfTest
         Run("resume_guard", TestResumeGuard);
         Run("link_age_preswitch", TestLinkAgePreswitch);
         Run("pack_redact", TestPackRedactor);
+        Run("h2_connections", TestH2Connections);
         Run("resume_safety_margin", TestResumeSafetyMargin);
         Run("hot_link_switch", TestHotLinkSwitch);
         Run("chunk_external_reconnect", TestChunkExternalReconnect);
@@ -4483,6 +4484,26 @@ namespace GeZi.SelfTest
         }
 
 
+
+
+
+        private static void TestH2Connections()
+        {
+            // 2026-12-04（T56）：h2 连接数公式是吞吐模型的核心（原来零断言）。
+            // 改错的表现只有「512 路只有几 MB/s」，自检不钉住就永远发现不了。
+            Func<int, int> f = GeZi.DownloadEngine.Transport.H2ChunkTransport.ConnectionsFor;
+
+            Check("h2_conn.min_two", f(1) == 2 && f(0) == 2 && f(-5) == 2,
+                "极小并发也必须至少 2 条连接，实际 " + f(1) + "/" + f(0));
+            Check("h2_conn.single_connection_plus_one", f(96) == 2,
+                "96 路恰好一条连接 + 一条余量，实际 " + f(96));
+            Check("h2_conn.ceil", f(97) == 3 && f(192) == 3 && f(193) == 4,
+                "向上取整加一条余量的公式不对：" + f(97) + "/" + f(192) + "/" + f(193));
+            Check("h2_conn.monotonic", f(64) <= f(512) && f(512) <= f(4096),
+                "连接数必须随并发单调不减");
+            Check("h2_conn.capped", f(4096) <= GeZi.DownloadEngine.Transport.H2ChunkTransport.MaxConnections,
+                "连接数超过上限：" + f(4096));
+        }
 
 
         private static void TestPackRedactor()
