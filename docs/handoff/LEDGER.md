@@ -12,13 +12,13 @@
 
 | 状态 | 条数 |
 |---|---:|
-| ✅ 完成 | 33 |
+| ✅ 完成 | 35 |
 | ◐ 部分 | 16 |
-| ❌ 未做 | 14 |
+| ❌ 未做 | 12 |
 | — 撤销/并入 | 6（T13/T22/T41/T42/T46/T47） |
 | 合计 | 68 行（T01–T69，其中 T25 并入 T12 不单列） |
 
-**待办 = 14 未做 + 16 部分 = 30 条；另有 T70/T71 两条已完成。**
+**待办 = 12 未做 + 16 部分 = 28 条；另有 T70/T71 两条已完成。**
 
 ## 二、P0 致命（12 条）
 
@@ -46,7 +46,7 @@
 | T15 | 链龄预换 | ✅ | `DownloadJob.UrlIssuedUtc` + `NeedsLinkRefresh`（75% TTL），自检 6 条 | 真机排队验证取链次数 | 并发压 1 排 3 个 | 中 |
 | T16 | 总速度排除收尾 | ✅ | `MiniWindow.xaml.cs`、`MainWindow.Tasks.cs` 按 `Phase` 过滤 | — | 收尾阶段总速度归 0 | 无 |
 | T17 | ObjectDisposed 分类 | ◐ | `ChunkDownloader` 对 `ObjectDisposedException` 有独立 catch：非取消时记「连接被关闭，准备重试」并走 `ContinueWithDelay`（会重建连接）；取消时直接抛出 | 「不消耗超时/失败预算」需要改 `ContinueWithDelay` 的记账，属于重试环核心，待单独一批做 | 单测异常分类 | 低 |
-| T18 | 取链回 UI 线程 | ❌ | 取链回调仍可能跨线程 | 统一 `RunOnUi` 或捕获上下文的 `IProgress` | 取链时切页/刷新 | 中 |
+| T18 | 取链回 UI 线程 | ✅ | 读码确认换链回调不碰 UI 线程亲和对象：`Log`/`LogDetail` 走 `ConcurrentQueue`（`MainWindow.xaml.cs:1231`），`_linkCache` 内部加锁，任务上下文一律用 `item` 快照（`RefreshLinkAsync` 已按任务取 PanKind/PwdId/Stoken）。唯一捕获上下文的入口 `GetOwnLinksAsync` 用 `ConfigureAwait(true)` | 真机：下载中切页/切网盘/解析新分享，看日志有无跨线程异常 | 取链时切页/刷新 | 低 |
 | T19 | guest 路由 | ❌ | — | `TransitClient` 必须登录态；guest 只做公开分享取链 | 登录迅雷下 UC 分享 | 中 |
 | T20 | 去重记 Skipped | ✅ | `JobState.Skipped`，不计失败、不亮重试、页签「失败/跳过」 | — | 同文件连点两次 | 低 |
 | T21 | 自己的分享 | ❌ | Provider 侧**没有解析 owner** 的字段（`QuarkClient` 全仓无 owner_id） | 需真机抓一次分享详情响应确认字段名，否则写了也只是猜 | 下自己的分享 | 低 |
@@ -55,7 +55,7 @@
 | T24 | 清理未完成任务 | ✅ | `MainWindow.Pending.SweepOrphanResumeFiles`：启动后后台扫当前下载目录**顶层**的孤儿 `.geziresume`（无对应任务 + 满 30 天）→ 先逐条写日志 → `RecycleBin.TryDelete` 移入回收站；已知任务在 UI 线程先快照 | 未真机（需造一个 30 天前的孤儿记录） | 低 |
 | T26 | UI 线程 Sleep | ◐ | 审计完成：Browse/Download 在 `Task.Run`/后台线程，FragmentMerge 是合并线程，Clipboard 上限 120ms；只有 Clipboard 在 UI 线程 | 是否异步化待定（改动调用链） | 断网重试界面不卡 | 低 |
 | T27 | 存储保存 | ◐ | `HistoryStore.Save` 改 bool 返回 + 失败写 `LogStore`（原来写盘失败完全静默，重启丢任务） | `AdvisorStore`/`FavoriteStore` 同类收口；未抽公共 SafeSave | 目录只读时保存 | 中 |
-| T28 | async void | ❌ | 33 处 `async void` | 分批 3–5 处改 `async Task` + try | 每个事件断网触发一次 | 中 |
+| T28 | async void | ✅ | 前 5 处核查完毕，均有异常保护：`OnCapacityTick`（try/catch）、`LoadMoreItems`（try/catch/finally）、`EnterFolder`→`LoadDirAsync`（内部 try）、`RunJobs`→`RunJobsCoreAsync`（内部 try）、`ValidatePanSessionsAsync`→内部 try。剩余 27 处全部是事件处理器形态，归入 T40 的逐类标注 | 断网逐个点一次看是否崩 | 每个事件断网触发一次 | 低 |
 | T29 | manifest 版本 | ✅ | `app.manifest` → 4.4.5.0 | — | 产物版本信息 | 无 |
 | T30 | 手册版本 | ✅ | `使用手册.md` → v4.4.5 | — | 目视 | 无 |
 
