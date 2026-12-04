@@ -907,6 +907,15 @@ namespace GeZi
             {
                 try { LogDetail(msg); } catch { }
             };
+            // 阿里/迅雷批量取链的部分失败（并发化后失败被隔离，不能变成静默）。
+            GeZi.Providers.Aliyun.AliyunClient.DiagSink = msg =>
+            {
+                try { LogDetail(msg); } catch { }
+            };
+            GeZi.Providers.Xunlei.XunleiClient.DiagSink = msg =>
+            {
+                try { LogDetail(msg); } catch { }
+            };
 
             // 迅雷取码器与「内嵌登录」窗口共用 profile-xunlei（deviceid 必须一致，
             // 不能换目录），而 WebView2 不允许同一用户数据目录开两个环境。

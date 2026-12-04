@@ -870,6 +870,30 @@ namespace GeZi.Providers.Xunlei
                 _lastError = "清理转存临时文件失败：" + ex.Message;
             }
         }
+        /// <summary>
+        /// 诊断出口（取链部分失败等），由上层挂到日志（只进 GeZi.log 与诊断包）。
+        /// <para>
+        /// 🚨 2026-12-04：批量取链改成并发后，失败会被隔离成「这一个文件没拿到」，
+        /// 而原来是整批作废 —— 隔离是好事，但**不能变成静默**：
+        /// 用户看到「只下了一半」时，日志里必须能查到哪几个文件、为什么。
+        /// </para>
+        /// </summary>
+        public static Action<string> DiagSink { get; set; }
+
+        private static void Report(string msg)
+        {
+            try
+            {
+                Action<string> sink = DiagSink;
+                if (sink != null)
+                    sink(msg);
+            }
+            catch
+            {
+                // 诊断通道坏了不能影响取链
+            }
+        }
+
 
         /// <summary>取自己网盘内文件的直链。</summary>
         public async Task<IReadOnlyList<DownloadLink>> GetOwnDownloadLinksAsync(
@@ -880,27 +904,42 @@ namespace GeZi.Providers.Xunlei
 
             PanLoginGuard.RequireLogin(PanKind.Xunlei, !string.IsNullOrEmpty(_panToken), "获取自有文件直链");
 
-            var result = new List<DownloadLink>();
-            foreach (var f in files)
-            {
-                var res = await FetchFileDetailAsync(f.Fid, cancel).ConfigureAwait(false);
-
-                string url = ExtractDownloadUrl(res);
-                if (string.IsNullOrEmpty(url))
-                    continue;
-
-                result.Add(new DownloadLink
+            // 2026-12-04：串行 → 有限并发（4 路），每个文件独立成败。
+            // 迅雷同样只有单文件详情接口（files/{id}），并发化是唯一能做的优化。
+            string firstErr = null;
+            var links = await LinkFetchFanout.RunAsync(files,
+                async f =>
                 {
-                    Fid = f.Fid,
-                    DownloadUrl = url,
-                    Name = f.Name,
-                    Size = f.Size,
-                    Md5 = f.Md5,
-                    Sha1 = f.Sha1,
-                    Sha256 = f.Sha256,
-                });
-            }
-            return result;
+                    var res = await FetchFileDetailAsync(f.Fid, cancel).ConfigureAwait(false);
+
+                    string url = ExtractDownloadUrl(res);
+                    if (string.IsNullOrEmpty(url))
+                        return null;
+
+                    return new DownloadLink
+                    {
+                        Fid = f.Fid,
+                        DownloadUrl = url,
+                        Name = f.Name,
+                        Size = f.Size,
+                        Md5 = f.Md5,
+                        Sha1 = f.Sha1,
+                        Sha256 = f.Sha256,
+                    };
+                },
+                (f, ex) =>
+                {
+                    // ⚠️ 别写 LastError：那是「登录态校验失败原因」，混进取链错误会让
+                    // 界面把「某个文件 404」误报成「账号失效」。走诊断通道。
+                    if (firstErr == null)
+                        firstErr = string.Format("「{0}」取直链失败：{1}", f.Name, ex.Message);
+                },
+                cancel).ConfigureAwait(false);
+
+            // 部分失败必须留痕：原来串行版是静默 continue，用户看到「只下了一半」却不知道为什么。
+            if (links.Count < files.Count && firstErr != null)
+                Report("[取链] 迅雷 " + (files.Count - links.Count) + "/" + files.Count + " 个文件没拿到直链：" + firstErr);
+            return links;
         }
 
         /// <summary>

@@ -1405,6 +1405,30 @@ namespace GeZi.Providers.Aliyun
             }
             catch { return "无响应"; }
         }
+        /// <summary>
+        /// 诊断出口（取链部分失败等），由上层挂到日志（只进 GeZi.log 与诊断包）。
+        /// <para>
+        /// 🚨 2026-12-04：批量取链改成并发后，失败会被隔离成「这一个文件没拿到」，
+        /// 而原来是整批作废 —— 隔离是好事，但**不能变成静默**：
+        /// 用户看到「只下了一半」时，日志里必须能查到哪几个文件、为什么。
+        /// </para>
+        /// </summary>
+        public static Action<string> DiagSink { get; set; }
+
+        private static void Report(string msg)
+        {
+            try
+            {
+                Action<string> sink = DiagSink;
+                if (sink != null)
+                    sink(msg);
+            }
+            catch
+            {
+                // 诊断通道坏了不能影响取链
+            }
+        }
+
 
         /// <summary>取自己网盘内文件的直链。</summary>
         public async Task<IReadOnlyList<DownloadLink>> GetOwnDownloadLinksAsync(
@@ -1416,35 +1440,49 @@ namespace GeZi.Providers.Aliyun
             PanLoginGuard.RequireLogin(PanKind.Aliyun, HasLoginCredential, "获取自有文件直链");
             await EnsureAccessTokenAsync(cancel).ConfigureAwait(false);
 
-            var result = new List<DownloadLink>();
-            foreach (var f in files)
-            {
-                var body = new Dictionary<string, object>
+            // 2026-12-04：串行 → 有限并发（4 路），并让每个文件独立成败。
+            // 阿里只能一个 file_id 一发（没有批量取直链的接口），见 LinkFetchFanout 的说明。
+            string lastErr = null;
+            var links = await LinkFetchFanout.RunAsync(files,
+                async f =>
                 {
-                    { "drive_id", RequireOwnDriveId() },
-                    { "file_id", f.Fid },
-                    { "expire_sec", AliyunConstants.DownloadUrlExpireSec },
-                };
+                    var body = new Dictionary<string, object>
+                    {
+                        { "drive_id", RequireOwnDriveId() },
+                        { "file_id", f.Fid },
+                        { "expire_sec", AliyunConstants.DownloadUrlExpireSec },
+                    };
 
-                var res = await PostJsonAsync(_apiBase + "/v2/file/get_download_url",
-                    body, _accessToken, cancel).ConfigureAwait(false);
+                    var res = await PostJsonAsync(_apiBase + "/v2/file/get_download_url",
+                        body, _accessToken, cancel).ConfigureAwait(false);
 
-                string url = PanJson.AsString(PanJson.Get(res, "url"));
-                if (string.IsNullOrEmpty(url))
-                    continue;
+                    string url = PanJson.AsString(PanJson.Get(res, "url"));
+                    if (string.IsNullOrEmpty(url))
+                        return null;
 
-                result.Add(new DownloadLink
+                    return new DownloadLink
+                    {
+                        Fid = f.Fid,
+                        DownloadUrl = url,
+                        Name = f.Name,
+                        Size = f.Size,
+                        Md5 = f.Md5,
+                        Sha1 = f.Sha1,
+                        Sha256 = f.Sha256,
+                    };
+                },
+                (f, ex) =>
                 {
-                    Fid = f.Fid,
-                    DownloadUrl = url,
-                    Name = f.Name,
-                    Size = f.Size,
-                    Md5 = f.Md5,
-                    Sha1 = f.Sha1,
-                    Sha256 = f.Sha256,
-                });
-            }
-            return result;
+                    // 只留第一条：失败原因通常完全相同（风控/过期），全拼上去界面放不下
+                    if (lastErr == null)
+                        lastErr = string.Format("「{0}」取直链失败：{1}", f.Name, ex.Message);
+                },
+                cancel).ConfigureAwait(false);
+
+            // 部分失败必须留痕：原来串行版是静默 continue，用户看到「只下了一半」却不知道为什么。
+            if (links.Count < files.Count && lastErr != null)
+                Report("[取链] 阿里 " + (files.Count - links.Count) + "/" + files.Count + " 个文件没拿到直链：" + lastErr);
+            return links;
         }
 
         /// <summary>

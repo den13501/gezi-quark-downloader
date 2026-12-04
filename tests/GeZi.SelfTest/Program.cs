@@ -126,6 +126,7 @@ namespace GeZi.SelfTest
         Run("link_snapshot", TestLinkSnapshot);
         Run("resume_guard", TestResumeGuard);
         Run("resume_file_integrity", TestResumeFileIntegrity);
+        Run("link_fetch_fanout", TestLinkFetchFanout);
         Run("link_age_preswitch", TestLinkAgePreswitch);
         Run("pack_redact", TestPackRedactor);
         Run("h2_connections", TestH2Connections);
@@ -5450,6 +5451,93 @@ namespace GeZi.SelfTest
         /// <item>旧格式（没有 crc 行）→ 照样能读，向后兼容不能丢。</item>
         /// </list>
         /// </summary>
+        /// <summary>
+        /// 批量取链的有限并发（阿里/迅雷原来是 foreach 串行，20 个文件 = 20 次 RTT）。
+        /// 这个用例锁住三件容易写错的事：
+        /// <list type="number">
+        /// <item>结果**按输入顺序**返回（并发完成顺序是乱的，UI 与续传都按顺序配对）；</item>
+        /// <item>单个文件抛异常**不能**连累其余（原来串行版是一抛整批作废）；</item>
+        /// <item>并发度真的受限（否则 2000 个文件会同时打出 2000 个请求，直接触发风控）。</item>
+        /// </list>
+        /// </summary>
+        private static void TestLinkFetchFanout()
+        {
+            var files = new List<PanFileEntry>();
+            for (int i = 0; i < 20; i++)
+                files.Add(new PanFileEntry { Fid = "f" + i, Name = "name" + i });
+
+            int inFlight = 0;
+            int peak = 0;
+            var errors = new List<string>();
+
+            var result = GeZi.Providers.Shared.LinkFetchFanout.RunAsync(
+                files,
+                async f =>
+                {
+                    int now = Interlocked.Increment(ref inFlight);
+                    int seen;
+                    do
+                    {
+                        seen = Volatile.Read(ref peak);
+                    }
+                    while (seen < now && Interlocked.CompareExchange(ref peak, now, seen) != seen);
+
+                    try
+                    {
+                        await Task.Delay(40).ConfigureAwait(false);
+                        if (f.Fid == "f5")
+                            throw new InvalidOperationException("模拟这一个文件失败");
+                        return f.Fid + "|url";
+                    }
+                    finally
+                    {
+                        Interlocked.Decrement(ref inFlight);
+                    }
+                },
+                (f, ex) => { lock (errors) errors.Add(f.Fid + ":" + ex.Message); },
+                CancellationToken.None)
+                .GetAwaiter().GetResult();
+
+            Check("fanout.count", result.Count == 19, "count=" + result.Count + "（期望 19：20 个里坏一个）");
+            Check("fanout.order",
+                result.Count == 19 && result[0] == "f0|url" && result[5] == "f6|url"
+                && result[18] == "f19|url",
+                result.Count == 19 ? (result[0] + " / " + result[5] + " / " + result[18]) : "count 不对");
+            Check("fanout.isolated",
+                errors.Count == 1 && errors[0].StartsWith("f5:", StringComparison.Ordinal),
+                "errors=" + errors.Count + " " + (errors.Count > 0 ? errors[0] : ""));
+            Check("fanout.concurrency",
+                peak > 1 && peak <= GeZi.Providers.Shared.LinkFetchFanout.MaxConcurrency,
+                "峰值并发=" + peak);
+
+            // 空输入与取消：不能抛、不能卡
+            var empty = GeZi.Providers.Shared.LinkFetchFanout.RunAsync(
+                new List<PanFileEntry>(), f => Task.FromResult("x"),
+                null, CancellationToken.None).GetAwaiter().GetResult();
+            Check("fanout.empty", empty.Count == 0, "count=" + empty.Count);
+
+            bool cancelled = false;
+            try
+            {
+                using (var cts = new CancellationTokenSource())
+                {
+                    cts.Cancel();
+                    GeZi.Providers.Shared.LinkFetchFanout.RunAsync(files,
+                        async f => { await Task.Delay(20).ConfigureAwait(false); return "x"; },
+                        null, cts.Token).GetAwaiter().GetResult();
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                cancelled = true;
+            }
+            catch (AggregateException ae)
+            {
+                cancelled = ae.InnerExceptions.Count > 0 && ae.InnerExceptions[0] is OperationCanceledException;
+            }
+            Check("fanout.cancel", cancelled, "取消没有向外传播");
+        }
+
         private static void TestResumeFileIntegrity()
         {
             string key = Path.Combine(_tmp, "resume_integrity.bin");

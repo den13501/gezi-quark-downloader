@@ -21,6 +21,14 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- 自检要直接验证「批量取链的并发/顺序/失败隔离」（LinkFetchFanout），
+         走公共 API 造不出「固定的慢/快/抛异常」组合。 -->
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
+      <_Parameter1>GeZi.SelfTest</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+  <ItemGroup>
     <Reference Include="System.Net.Http" />
     <!-- JSON：与 Core 一致用框架自带 JavaScriptSerializer -->
     <Reference Include="System.Web.Extensions" />
