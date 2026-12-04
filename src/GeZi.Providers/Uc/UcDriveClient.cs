@@ -24,6 +24,7 @@ using GeZi.Core.Models;
 using GeZi.Core.Support;
 using GeZi.Core.Api;
 using GeZi.Providers.Quark;
+using GeZi.Providers.Shared;
 
 namespace GeZi.Providers.Uc
 {
@@ -44,7 +45,7 @@ namespace GeZi.Providers.Uc
     /// 两者不能混用）。
     /// </para>
     /// </summary>
-    public sealed class UcDriveClient : IPanProvider
+    public sealed class UcDriveClient : IPanProvider, IPanLoginStateSource
     {
         private readonly QuarkSession _session;
         private readonly string _apiBase;
@@ -375,14 +376,20 @@ namespace GeZi.Providers.Uc
             string cookie, CancellationToken cancel = default)
         {
             if (string.IsNullOrWhiteSpace(cookie))
+            {
+                LoginState = PanLoginState.Expired("Cookie 为空，本地没有任何登录凭据。");
                 return (false, "", "Cookie 为空。");
+            }
 
             // ① 本地判据（决定成败）：__pus 与 __puus 都要有且非空
+            //    这是"本地确定没有登录态"，不是服务端拒绝，但它同样只能靠重新登录解决，
+            //    所以归到 Expired（理由写清楚，不会和网络误判混在一起）。
             if (!LooksLikeCompleteUcCookie(cookie))
             {
-                return (false, "",
-                    "Cookie 不完整：需要同时包含非空的 " + UcConstants.CookiePus
-                    + " 与 " + UcConstants.CookiePuus + "。");
+                string error = "Cookie 不完整：需要同时包含非空的 " + UcConstants.CookiePus
+                    + " 与 " + UcConstants.CookiePuus + "。";
+                LoginState = PanLoginState.Expired(error);
+                return (false, "", error);
             }
 
             // ② 网络校验（只用来**补充昵称**，不再用它否决凭证）
@@ -403,6 +410,7 @@ namespace GeZi.Providers.Uc
                 nick = "UC网盘用户";
 
             _accountName = nick;
+            LoginState = PanLoginState.Ok(nick);
             return (true, nick, "");
         }
 
@@ -419,6 +427,15 @@ namespace GeZi.Providers.Uc
             var (ok, nick, error) = await ValidateCookieAsync(CookieStr, cancel).ConfigureAwait(false);
             _lastError = ok ? "" : (error ?? "");
             return (ok, nick);
+        }
+
+        /// <summary>最近一次校验的统一结论（见 <see cref="PanLoginState"/>）。</summary>
+        public PanLoginState LoginState { get; private set; } = PanLoginState.Unknown("尚未校验登录态");
+
+        /// <summary>这个实例是否带着完整登录态（判据同 <see cref="LooksLikeCompleteUcCookie"/>）。</summary>
+        private bool HasLoginCredential
+        {
+            get { return LooksLikeCompleteUcCookie(CookieStr); }
         }
 
         /// <summary>最近一次校验失败的原因（成功时为空串）。</summary>
@@ -641,7 +658,9 @@ namespace GeZi.Providers.Uc
 
                 if (!resp.IsSuccessStatusCode)
                 {
-                    throw new QuarkApiException(BuildApiError("UC", resp, text));
+                    // 带上 HTTP 状态：401 = 凭据被拒；403/5xx/429 不能据此判登录失效。
+                    throw new QuarkApiException(BuildApiError("UC", resp, text),
+                        null, null, (int)resp.StatusCode);
                 }
 
                 var obj = PanJson.Deserialize(text);
@@ -703,7 +722,8 @@ namespace GeZi.Providers.Uc
             string text = raw.Body ?? "";
             if (raw.StatusCode < 200 || raw.StatusCode >= 300)
                 throw new QuarkApiException(
-                    "UC 接口返回 HTTP " + raw.StatusCode + "：" + Truncate(text, 200));
+                    "UC 接口返回 HTTP " + raw.StatusCode + "：" + Truncate(text, 200),
+                    null, null, raw.StatusCode);
 
             var obj = PanJson.Deserialize(text);
             if (obj == null)
@@ -759,7 +779,10 @@ namespace GeZi.Providers.Uc
                     PanJson.GetPath(res, "data", "title")) ?? "";
                 throw new PasscodeRequiredException("该分享需要提取码", title);
             }
-            throw new QuarkApiException(string.Format("{0}失败（code={1}）：{2}", what, code, msg));
+            // 把业务码带上：ucpro 未登录常见 HTTP 200 + status/code 401，
+            // 只给一句话的话上层无法分辨「凭据失效」和「业务参数错」（T66）。
+            throw new QuarkApiException(string.Format("{0}失败（code={1}）：{2}", what, code, msg),
+                code, PanJson.AsInt(PanJson.Get(d, "status")));
         }
 
         private static PanFileEntry NormalizeEntry(object it, bool share)

@@ -21,6 +21,7 @@ using System.Threading.Tasks;
 using GeZi.Core.Models;
 using GeZi.Core.Api;
 using GeZi.Core.Support;
+using GeZi.Providers.Shared;
 
 namespace GeZi.Providers.Quark
 {
@@ -33,7 +34,7 @@ namespace GeZi.Providers.Quark
     /// 适配器只做字段翻译，一行网络逻辑都不碰。
     /// </para>
     /// </summary>
-    public sealed class QuarkProviderAdapter : IPanProvider
+    public sealed class QuarkProviderAdapter : IPanProvider, IPanLoginStateSource
     {
         private readonly QuarkClient _client;
         private readonly bool _ownsClient;
@@ -105,6 +106,12 @@ namespace GeZi.Providers.Quark
         public string AvatarUrl
         {
             get { return _client.AvatarUrl ?? ""; }
+        }
+
+        /// <summary>最近一次校验的统一结论（见 <see cref="PanLoginState"/>）。</summary>
+        public PanLoginState LoginState
+        {
+            get { return _client.LoginState; }
         }
 
         public async Task<IReadOnlyList<PanFileEntry>> ListShareAsync(

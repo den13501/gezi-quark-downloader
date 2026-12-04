@@ -23,6 +23,7 @@ using System.Threading.Tasks;
 using GeZi.Core.Models;
 using GeZi.Core.Support;
 using GeZi.Core.Api;
+using GeZi.Providers.Shared;
 
 namespace GeZi.Providers.Xunlei
 {
@@ -52,7 +53,7 @@ namespace GeZi.Providers.Xunlei
     /// 一旦服务端改了签名或验证码策略，这里会明确报错，而不是返回坏链接。
     /// </para>
     /// </summary>
-    public sealed class XunleiClient : IPanProvider
+    public sealed class XunleiClient : IPanProvider, IPanLoginStateSource
     {
         private readonly HttpClient _http;
         private readonly HttpClientHandler _handler;
@@ -908,13 +909,18 @@ namespace GeZi.Providers.Xunlei
             get { return _lastError ?? ""; }
         }
 
+        /// <summary>最近一次校验的统一结论（见 <see cref="PanLoginState"/>）。</summary>
+        public PanLoginState LoginState { get; private set; } = PanLoginState.Unknown("尚未校验登录态");
+
         public async Task<(bool ok, string nick)> ValidateAsync(CancellationToken cancel = default)
         {
             if (string.IsNullOrEmpty(_panToken))
             {
                 _lastError = "缺少 pan_token（网页里没读到，或粘贴为空）";
+                LoginState = PanLoginState.Expired(_lastError);
                 return (false, "");
             }
+            LoginState = PanLoginState.Unknown("正在校验登录态");
             try
             {
                 var res = await GetJsonAsync(_apiBase + "/drive/v1/about",
@@ -944,7 +950,9 @@ namespace GeZi.Providers.Xunlei
                             ?? PanJson.AsString(PanJson.Get(user, "portrait"));
                 _avatarUrl = av ?? "";
                 _lastError = "";
-                return (true, string.IsNullOrEmpty(name) ? "迅雷用户" : name);
+                string display = string.IsNullOrEmpty(name) ? "迅雷用户" : name;
+                LoginState = PanLoginState.Ok(display);
+                return (true, display);
             }
             catch (OperationCanceledException) when (cancel.IsCancellationRequested)
             {
@@ -959,11 +967,13 @@ namespace GeZi.Providers.Xunlei
                 // TaskCanceledException，消息是中文的"已取消一个任务。"）。
                 // 这是网络问题，不是令牌失效，必须说清楚。
                 _lastError = "校验超时（网络慢或连不上 pan.xunlei.com），请稍后重试";
+                LoginState = PanLoginState.NetworkUnreachable(_lastError);
                 return (false, "");
             }
             catch (Exception ex)
             {
                 string msg = ex.Message ?? "";
+                LoginState = PanLoginClassifier.FromXunleiException(ex);
 
                 // 🚨 验证码类失败 ≠ 令牌失效（2026-10-25 用户实测确认）。
                 //
@@ -987,6 +997,7 @@ namespace GeZi.Providers.Xunlei
                         _lastError = "";
                         if (string.IsNullOrEmpty(_accountName))
                             _accountName = "迅雷用户";
+                        LoginState = PanLoginState.Ok(_accountName);
                         return (true, _accountName);
                     }
                     catch (OperationCanceledException) when (cancel.IsCancellationRequested)
@@ -996,6 +1007,8 @@ namespace GeZi.Providers.Xunlei
                     catch (Exception ex2)
                     {
                         _lastError = "验证码申请失败，且列目录也不通：" + (ex2.Message ?? "");
+                        // 风控/验证码分支明确不判失效：列目录失败也可能是网络问题。
+                        LoginState = PanLoginState.Unknown(_lastError);
                         return (false, "");
                     }
                 }
@@ -1398,9 +1411,12 @@ namespace GeZi.Providers.Xunlei
 
                     if (!resp.IsSuccessStatusCode)
                     {
+                        // 带上 HTTP 状态：401 是"凭据被拒"，5xx/429 只是"稍后重试"，
+                        // 上层不能再靠文本猜（T66）。
                         throw new QuarkApiException(string.Format(
                             "迅雷云盘接口返回 HTTP {0}：{1}",
-                            (int)resp.StatusCode, Truncate(text, 200)));
+                            (int)resp.StatusCode, Truncate(text, 200)),
+                            null, null, (int)resp.StatusCode);
                     }
 
                     if (obj == null)

@@ -24,6 +24,7 @@ using System.Threading.Tasks;
 using GeZi.Core.Models;
 using GeZi.Core.Support;
 using GeZi.Core.Api;
+using GeZi.Providers.Shared;
 
 namespace GeZi.Providers.Aliyun
 {
@@ -46,7 +47,7 @@ namespace GeZi.Providers.Aliyun
     /// 这里会明确抛错而不是静默失败 —— 宁可见到"该网盘暂不可用"，也不要拿到坏链接。
     /// </para>
     /// </summary>
-    public sealed class AliyunClient : IPanProvider
+    public sealed class AliyunClient : IPanProvider, IPanLoginStateSource
     {
         private readonly HttpClient _http;
         private readonly HttpClientHandler _handler;
@@ -230,6 +231,20 @@ namespace GeZi.Providers.Aliyun
             }
         }
 
+        /// <summary>
+        /// 转存/列目录/删除前的统一挡板用的判据：比 <see cref="IsLoggedIn"/> 多算上
+        /// 短命 access_token（它也在时先去换/续，不该被本地挡掉）。
+        /// </summary>
+        private bool HasLoginCredential
+        {
+            get
+            {
+                return !string.IsNullOrEmpty(_refreshToken)
+                    || !string.IsNullOrEmpty(_webAccessToken)
+                    || !string.IsNullOrEmpty(_accessToken);
+            }
+        }
+
         public string AccountName
         {
             get { return _accountName ?? ""; }
@@ -272,6 +287,9 @@ namespace GeZi.Providers.Aliyun
         {
             get { return _lastError ?? ""; }
         }
+
+        /// <summary>最近一次校验的统一结论（见 <see cref="PanLoginState"/>）。</summary>
+        public PanLoginState LoginState { get; private set; } = PanLoginState.Unknown("尚未校验登录态");
 
         public string RefreshToken
         {
@@ -454,8 +472,13 @@ namespace GeZi.Providers.Aliyun
                         ? (lastError ?? "换 token 请求失败")
                         : (PanJson.AsString(PanJson.Get(res, "message"))
                            ?? PanJson.AsString(PanJson.Get(res, "error_description")) ?? "未知错误");
+                    string errCode = res == null ? null
+                        : (PanJson.AsString(PanJson.Get(res, "code"))
+                           ?? PanJson.AsString(PanJson.Get(res, "error")));
+                    // 带上 OAuth 错误码（invalid_grant 等）：上层据此判定"必须重登"，
+                    // 而不是把一次网络失败也当成令牌过期。
                     throw new QuarkApiException("阿里云盘刷新登录态失败：" + msg
-                        + "（refresh_token 可能已过期，需重新登录）。");
+                        + "（refresh_token 可能已过期，需重新登录）。", errCode);
                 }
 
                 _accessToken = newAccess;
@@ -487,6 +510,7 @@ namespace GeZi.Providers.Aliyun
         /// <summary>校验登录态并取昵称。</summary>
         public async Task<(bool ok, string nick)> ValidateAsync(CancellationToken cancel = default)
         {
+            LoginState = PanLoginState.Unknown("正在校验登录态");
             try
             {
                 await EnsureAccessTokenAsync(cancel).ConfigureAwait(false);
@@ -557,6 +581,7 @@ namespace GeZi.Providers.Aliyun
                 }
 
                 _lastError = "";
+                LoginState = PanLoginState.Ok(nick);
                 return (true, nick);
             }
             catch (OperationCanceledException) when (cancel.IsCancellationRequested)
@@ -570,6 +595,7 @@ namespace GeZi.Providers.Aliyun
                 // TaskCanceledException，消息是中文的"已取消一个任务。"）。
                 // 这是网络问题，不是令牌失效。
                 _lastError = "校验超时（网络慢或连不上阿里云盘接口），请稍后重试";
+                LoginState = PanLoginState.NetworkUnreachable(_lastError);
                 return (false, "");
             }
             catch (Exception ex)
@@ -577,6 +603,7 @@ namespace GeZi.Providers.Aliyun
                 // 不再静默：失败原因留给界面显示（此前 catch {} 吞掉一切，
                 // 用户点「验证登录态」只会看到界面毫无反应）。
                 _lastError = ex.Message ?? "";
+                LoginState = PanLoginClassifier.FromAliyunException(ex);
                 return (false, "");
             }
         }
@@ -1704,21 +1731,27 @@ namespace GeZi.Providers.Aliyun
                                 continue;
                             }
 
+                            // 把 HTTP 状态与业务码一并带上：上层要据此区分
+                            // 「401 = 凭据被拒」和「429/5xx = 稍后重试」，
+                            // 只留一句 message 就只能靠文本猜（T66）。
                             if (retriable)
                             {
                                 throw new QuarkApiException(string.Format(
                                     "阿里云盘限流（{0}）：{1}。稍等一会儿再试，或减少同时进行的操作。",
-                                    ecode, string.IsNullOrEmpty(emsg) ? "请求过于频繁" : emsg));
+                                    ecode, string.IsNullOrEmpty(emsg) ? "请求过于频繁" : emsg),
+                                    ecode, null, (int)resp.StatusCode);
                             }
 
                             if (!string.IsNullOrEmpty(emsg))
                             {
                                 throw new QuarkApiException(string.Format(
-                                    "阿里云盘返回错误（{0}）：{1}", ecode, emsg));
+                                    "阿里云盘返回错误（{0}）：{1}", ecode, emsg),
+                                    ecode, null, (int)resp.StatusCode);
                             }
                             throw new QuarkApiException(string.Format(
                                 "阿里云盘接口返回 HTTP {0}：{1}",
-                                (int)resp.StatusCode, Truncate(text, 200)));
+                                (int)resp.StatusCode, Truncate(text, 200)),
+                                ecode, null, (int)resp.StatusCode);
                         }
 
                         var obj = PanJson.Deserialize(text);

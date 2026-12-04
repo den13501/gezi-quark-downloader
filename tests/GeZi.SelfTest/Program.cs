@@ -108,6 +108,7 @@ namespace GeZi.SelfTest
             Run("xunlei_captcha_retry", TestXunleiCaptchaRetry);
                 Run("webview2_runtime", TestWebView2Runtime);
                 Run("uc_cookie_plausible", TestUcCookiePlausible);
+                Run("pan_login_state", TestPanLoginState);
                 Run("aliyun_device_signature", TestAliyunDeviceSignature);
                 Run("xunlei_login_protocol", TestXunleiLoginProtocol);
                 Run("mp4_moov_probe", TestMp4MoovProbe);
@@ -1133,6 +1134,110 @@ namespace GeZi.SelfTest
             // __pugs 出现也不影响判定（wenxi 会一并收集，但不是必需）
             Check("uccookie.with_pugs",
                 UcDriveClient.LooksLikeCompleteUcCookie("__pus=a; __puus=b; __pugs=c"));
+        }
+
+        /// <summary>
+        /// 四家登录态统一分类（T66）。
+        /// <para>
+        /// 钉死一条判据：**只有服务端明确说凭据无效（401 / 明确业务码）才算 Expired**。
+        /// 网络超时、5xx、429、风控 412、验证码一律 Unknown/NetworkUnreachable ——
+        /// 历史上就是把这些都报成"登录已失效"，用户才会被反复要求重新扫码。
+        /// </para>
+        /// </summary>
+        private static void TestPanLoginState()
+        {
+            var ok = PanLoginState.Ok("张三");
+            Check("loginstate.ok", ok.IsOk && !ok.NeedsRelogin && !ok.MayRetryLater);
+
+            var quark401 = PanLoginClassifier.FromQuarkException(
+                new QuarkApiException("登录态已失效(401)，请重新登录", null, null, 401));
+            Check("loginstate.quark_401_expired",
+                quark401.Status == PanLoginStatus.Expired && quark401.NeedsRelogin, quark401.ToString());
+
+            var quark412 = PanLoginClassifier.FromQuarkException(
+                new QuarkApiException("请求被拦截(412)，登录态可能已失效，请重新登录", null, null, 412));
+            Check("loginstate.quark_412_unknown", quark412.Status == PanLoginStatus.Unknown, quark412.ToString());
+            Check("loginstate.quark_412_not_expired", !quark412.NeedsRelogin, quark412.ToString());
+
+            var quarkTimeout = PanLoginClassifier.FromQuarkException(
+                new QuarkApiException("请求超时(10s): /1/clouddrive/file/sort"));
+            Check("loginstate.quark_timeout_network",
+                quarkTimeout.Status == PanLoginStatus.NetworkUnreachable, quarkTimeout.ToString());
+
+            var quarkNet = PanLoginClassifier.FromQuarkException(
+                new QuarkApiException("网络请求失败: 由于目标计算机积极拒绝，无法连接。"));
+            Check("loginstate.quark_wrapped_network",
+                quarkNet.Status == PanLoginStatus.NetworkUnreachable, quarkNet.ToString());
+
+            var quark503 = PanLoginClassifier.FromQuarkException(
+                new QuarkApiException("HTTP 503: Service Unavailable", null, null, 503));
+            Check("loginstate.quark_503_unknown",
+                quark503.Status == PanLoginStatus.Unknown && !quark503.NeedsRelogin, quark503.ToString());
+
+            var quarkCaptcha = PanLoginClassifier.FromQuarkException(
+                new QuarkApiException("请求被拦截，需要验证码"));
+            Check("loginstate.quark_captcha_unknown",
+                quarkCaptcha.Status == PanLoginStatus.Unknown && !quarkCaptcha.NeedsRelogin,
+                quarkCaptcha.ToString());
+
+            // ucpro 未登录常见 HTTP 200 + 业务码 401
+            var business401 = PanLoginClassifier.Quark(new PanLoginFailure
+            {
+                Message = "账号异常",
+                BusinessStatus = 401,
+            });
+            Check("loginstate.business_401_expired",
+                business401.Status == PanLoginStatus.Expired, business401.ToString());
+
+            var ucHtml = PanLoginClassifier.FromUcException(
+                new QuarkApiException("UC 网盘登录态无效或已过期（服务端返回了登录页而非数据）。"
+                    + "请重新登录 drive.uc.cn 后更新 Cookie。"));
+            Check("loginstate.uc_login_page_expired",
+                ucHtml.Status == PanLoginStatus.Expired, ucHtml.ToString());
+
+            var uc403 = PanLoginClassifier.FromUcException(
+                new QuarkApiException("UC 网盘返回错误（code=0）：missing csrf token", null, null, 403));
+            Check("loginstate.uc_403_unknown",
+                uc403.Status == PanLoginStatus.Unknown && !uc403.NeedsRelogin, uc403.ToString());
+
+            var aliInvalidGrant = PanLoginClassifier.FromAliyunException(
+                new QuarkApiException("阿里云盘刷新登录态失败：invalid_grant（refresh_token 可能已过期，需重新登录）。",
+                    "invalid_grant"));
+            Check("loginstate.aliyun_invalid_grant_expired",
+                aliInvalidGrant.Status == PanLoginStatus.Expired, aliInvalidGrant.ToString());
+
+            var ali429 = PanLoginClassifier.FromAliyunException(
+                new QuarkApiException("阿里云盘限流（TooManyRequests）：请求过于频繁", "TooManyRequests", null, 429));
+            Check("loginstate.aliyun_429_unknown",
+                ali429.Status == PanLoginStatus.Unknown && !ali429.NeedsRelogin, ali429.ToString());
+
+            var aliNetwork = PanLoginClassifier.FromAliyunException(
+                new System.Net.WebException("无法连接到远程服务器"));
+            Check("loginstate.aliyun_network",
+                aliNetwork.Status == PanLoginStatus.NetworkUnreachable, aliNetwork.ToString());
+
+            var xlCaptcha = PanLoginClassifier.FromXunleiException(
+                new QuarkApiException("迅雷云盘验证码刷新后仍失败：captcha_invalid"));
+            Check("loginstate.xunlei_captcha_unknown",
+                xlCaptcha.Status == PanLoginStatus.Unknown && !xlCaptcha.NeedsRelogin, xlCaptcha.ToString());
+
+            var xl401 = PanLoginClassifier.FromXunleiException(
+                new QuarkApiException("迅雷云盘接口返回 HTTP 401：...", null, null, 401));
+            Check("loginstate.xunlei_401_expired",
+                xl401.Status == PanLoginStatus.Expired, xl401.ToString());
+
+            // 游客转存/列目录必须被挡在本地，不发注定 401 的请求
+            bool guardThrew = false;
+            string guardMsg = "";
+            try { PanLoginGuard.RequireLogin(PanKind.Quark, false, "转存分享文件"); }
+            catch (QuarkApiException ex) { guardThrew = true; guardMsg = ex.Message; }
+            Check("loginstate.guard_blocks_guest",
+                guardThrew && guardMsg.Contains("未登录"), guardMsg);
+
+            bool guardAllowed = true;
+            try { PanLoginGuard.RequireLogin(PanKind.Quark, true, "转存分享文件"); }
+            catch { guardAllowed = false; }
+            Check("loginstate.guard_allows_login", guardAllowed);
         }
 
         /// <summary>

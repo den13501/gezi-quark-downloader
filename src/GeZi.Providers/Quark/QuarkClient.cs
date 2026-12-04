@@ -24,6 +24,7 @@ using GeZi.Core.Models;
 using GeZi.Core.Support;
 using GeZi.Core.Api;
 using GeZi.Providers.Uc;
+using GeZi.Providers.Shared;
 
 namespace GeZi.Providers.Quark
 {
@@ -83,6 +84,41 @@ namespace GeZi.Providers.Quark
 
         /// <summary>实时汇总的 Cookie 串（含服务端 Set-Cookie 更新后的最新值）。</summary>
         public string CookieStr => _session.BuildCookieString();
+
+        /// <summary>
+        /// 最近一次 <see cref="ValidateAsync"/> / <see cref="KeepAliveAsync"/> 的统一结论。
+        /// <para>
+        /// 上层**只应该**用这个属性决定"要不要让用户重新登录"：
+        /// <see cref="PanLoginState.NeedsRelogin"/> 为 false 时（网络/风控/未知），
+        /// 保留凭证稍后重试即可，弹"请重新扫码"只会让用户白扫一次。
+        /// </para>
+        /// </summary>
+        public PanLoginState LoginState { get; private set; } = PanLoginState.Unknown("尚未校验登录态");
+
+        /// <summary>
+        /// 这个实例是否带着登录态。判据与 UC 一致：Cookie 里有非空的
+        /// <c>__pus</c> 或 <c>__puus</c>。只带游客 Cookie 的分享实例为 false。
+        /// <para>仅供 <see cref="PanLoginGuard"/> 判定"转存/列目录会不会注定 401"。</para>
+        /// </summary>
+        public bool HasLoginCredential
+        {
+            get
+            {
+                var parsed = QuarkSession.ParseCookies(CookieStr);
+                string v;
+                if (parsed.TryGetValue(UcConstants.CookiePus, out v) && !string.IsNullOrEmpty(v))
+                    return true;
+                if (parsed.TryGetValue(UcConstants.CookiePuus, out v) && !string.IsNullOrEmpty(v))
+                    return true;
+                return false;
+            }
+        }
+
+        /// <summary>转存/列目录/删除前的统一挡板：游客实例直接给出明确错误，不发注定 401 的请求。</summary>
+        private void RequireLogin(string operation)
+        {
+            PanLoginGuard.RequireLogin(_kind, HasLoginCredential, operation);
+        }
 
         /// <summary>
         /// 取链接口的查询参数：以 <see cref="PanClientProfile"/> 里的客户端档案为底
@@ -485,10 +521,15 @@ namespace GeZi.Providers.Quark
 
         public async Task<(bool ok, string nick)> ValidateAsync()
         {
+            LoginState = PanLoginState.Unknown("正在校验登录态");
+
             // 第一轮：直接用当前 Cookie 问账号信息
             var first = await TryAccountInfoAsync().ConfigureAwait(false);
             if (first != null)
+            {
+                LoginState = PanLoginState.Ok(first);
                 return (true, first);
+            }
 
             // 第二轮：账号信息失败很可能是 __puus 到期 —— 先尝试静默刷新再问一次。
             // 这一步能把「登录成功几小时后重启就提示未登录」的情况直接救回来，
@@ -497,17 +538,29 @@ namespace GeZi.Providers.Quark
             {
                 var second = await TryAccountInfoAsync().ConfigureAwait(false);
                 if (second != null)
+                {
+                    LoginState = PanLoginState.Ok(second);
                     return (true, second);
+                }
             }
 
             try
             {
                 await ListDirAsync("0", 1).ConfigureAwait(false);
+                LoginState = PanLoginState.Ok("已登录用户");
                 return (true, "已登录用户");
             }
             catch (QuarkApiException ex)
             {
+                // 只有这里能拿到结构化证据（HTTP 401 / 业务码）；网络/风控会落到
+                // Unknown/NetworkUnreachable，而不是"登录已失效"。
+                LoginState = PanLoginClassifier.FromQuarkException(ex);
                 return (false, ex.Message);
+            }
+            catch (Exception ex)
+            {
+                LoginState = PanLoginClassifier.FromQuarkException(ex);
+                throw;
             }
         }
 
@@ -1328,10 +1381,14 @@ namespace GeZi.Providers.Quark
                 {
                     await RefreshPuusAsync().ConfigureAwait(false);
                 }
+                LoginState = PanLoginState.Ok(_accountSig ?? "");
                 return true;
             }
-            catch
+            catch (Exception ex)
             {
+                // 心跳失败必须分清"服务端说凭据无效"和"网络/风控没打通"：
+                // 后者判成过期会让用户白扫一次码（历史上就是这样）。
+                LoginState = PanLoginClassifier.FromQuarkException(ex);
                 return false;
             }
         }
@@ -1620,6 +1677,17 @@ namespace GeZi.Providers.Quark
 
                 // ⚠️ 单次失败不算数：网络抖一下也会失败。连续 2 次才判定失效
                 //    （与 ValidateAsync 里"两次都因网络失败保守视为仍有效"同一个思路）。
+                //
+                // 🚨 2026-12-04（T66）：只有服务端**明确说凭据无效**才计数。
+                //    网络超时、5xx、429、412 风控、验证码这类失败重试即可，
+                //    过去把它们也计入"连续失败"→ 一次网络抖动就弹「登录已过期」，
+                //    用户被迫重新扫码，而账号其实一直是好的。
+                if (!LoginState.NeedsRelogin)
+                {
+                    _keepAliveFails = 0;
+                    return;
+                }
+
                 _keepAliveFails++;
                 if (_keepAliveFails >= KeepAliveFailThreshold)
                 {

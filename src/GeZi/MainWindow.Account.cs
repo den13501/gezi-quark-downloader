@@ -1656,7 +1656,13 @@ namespace GeZi
         private void _cachedLoginExpiredHandler()        {
             try
             {
-                Dispatcher.BeginInvoke(new Action(() => ShowLoginExpired("保活心跳连续失败")));
+                // 心跳现在只在服务端**明确说凭据无效**时才触发（T66），
+                // 把具体原因带出来，日志和托盘提示才说得清。
+                var c = _client;
+                string reason = c != null && c.LoginState != null && !string.IsNullOrEmpty(c.LoginState.Reason)
+                    ? "保活心跳连续失败：" + c.LoginState.Reason
+                    : "保活心跳连续失败";
+                Dispatcher.BeginInvoke(new Action(() => ShowLoginExpired(reason)));
             }
             catch { }
         }
@@ -1866,12 +1872,26 @@ namespace GeZi
                 }
                 else
                 {
+                    var state = client.LoginState;
                     client.Dispose();
-                    UpdateAccountCard(null, 0, 0);
-                    // 失败原因要**说清楚是哪一种**，否则用户只知道"失效"，
-                    // 却不知道是缺 __pus（只能重新登录）还是 __puus 过期（已尝试自动刷新）。
-                    LogDetail("登录校验失败原因：" + DescribeLoginFailure(cookie, nick));
-                    Log("登录校验失败: " + nick);
+
+                    if (state.NeedsRelogin)
+                    {
+                        UpdateAccountCard(null, 0, 0);
+                        // 失败原因要**说清楚是哪一种**，否则用户只知道"失效"，
+                        // 却不知道是缺 __pus（只能重新登录）还是 __puus 过期（已尝试自动刷新）。
+                        LogDetail("登录校验失败原因：" + DescribeLoginFailure(cookie, nick));
+                        Log("登录校验失败: " + nick);
+                    }
+                    else
+                    {
+                        // 🚨 T66：网络/风控/未知失败**不是**登录失效。
+                        //    这时凭证还在、账号也没换，弹"请重新登录"只会让用户白扫一次码。
+                        //    卡片回落到"凭证已保存"，等下一次心跳或手动验证即可。
+                        LogDetail("暂时无法确认登录态：" + state.Reason + "（未判为失效，稍后重试即可）");
+                        Log("登录校验未完成: " + state.Reason);
+                        RefreshPanCards();
+                    }
                 }
             }
             catch (Exception ex)
@@ -2184,24 +2204,48 @@ namespace GeZi
                 if (!valid)
                 {
                     // 失败原因：优先用 provider 自己记下的（令牌过期/服务端拒绝/网络不通），
-                    // 拿不到再退回一句通用文案。**不能只说"无效"** —— 用户没法据此行动。
-                    string reason = provider.LastError;
+                    // 拿不到再退回统一结论里的说明。**不能只说"无效"** —— 用户没法据此行动。
+                    var state = (provider as IPanLoginStateSource)?.LoginState
+                        ?? PanLoginState.Unknown(provider.LastError);
+                    string reason = string.IsNullOrEmpty(provider.LastError)
+                        ? state.Reason : provider.LastError;
                     string panName = PanUrlParser.DisplayNameOf(kind);
-                    string hint = string.IsNullOrEmpty(reason)
-                        ? panName + " 登录态无效，请重新登录"
-                        : panName + " 登录态无效：" + reason;
 
                     try { provider.Dispose(); } catch { }
-                    UpdateAccountCard(null, 0, 0);
-                    LogDetail(hint);
-                    Log(panName + " 登录校验失败" + (string.IsNullOrEmpty(reason) ? "" : "：" + reason));
 
-                    if (notifyFailure)
+                    if (state.NeedsRelogin)
                     {
-                        AppDialog.Show(this,
-                            hint + "\n\n请重新点「" + LoginEntryName + "」；"
-                            + "手动粘贴的话注意要把整条凭证复制完整。",
-                            panName + " 登录失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+                        string hint = string.IsNullOrEmpty(reason)
+                            ? panName + " 登录态无效，请重新登录"
+                            : panName + " 登录态无效：" + reason;
+
+                        UpdateAccountCard(null, 0, 0);
+                        LogDetail(hint);
+                        Log(panName + " 登录校验失败" + (string.IsNullOrEmpty(reason) ? "" : "：" + reason));
+
+                        if (notifyFailure)
+                        {
+                            AppDialog.Show(this,
+                                hint + "\n\n请重新点「" + LoginEntryName + "」；"
+                                + "手动粘贴的话注意要把整条凭证复制完整。",
+                                panName + " 登录失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+                        }
+                    }
+                    else
+                    {
+                        // 🚨 T66：超时/5xx/风控/验证码不能判成"登录失效"。
+                        //    凭证保留，卡片回落"凭证已保存"，用户稍后重试即可。
+                        RefreshPanCards();
+                        string hint = panName + " 暂时无法确认登录态：" + reason
+                            + "（未判为失效，稍后重试即可）";
+                        LogDetail(hint);
+                        Log(panName + " 登录校验未完成：" + reason);
+
+                        if (notifyFailure)
+                        {
+                            AppDialog.Show(this, hint,
+                                panName + " 校验未完成", MessageBoxButton.OK, MessageBoxImage.Information);
+                        }
                     }
                     return;
                 }
