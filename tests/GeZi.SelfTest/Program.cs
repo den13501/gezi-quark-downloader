@@ -131,6 +131,7 @@ namespace GeZi.SelfTest
         Run("chunk_stall_cooldown", TestChunkStallCooldown);
         Run("progress_percent_guard", TestProgressPercentGuard);
         Run("pan_heal_policy", TestPanHealPolicy);
+        Run("link_quality", TestLinkQuality);
         Run("adaptive_slow_threshold", TestAdaptiveSlowThreshold);
     Run("overall_slow_gate", TestOverallSlowGate);
     Run("slow_start_gate", TestSlowStartGate);
@@ -2273,6 +2274,55 @@ namespace GeZi.SelfTest
                     !string.IsNullOrEmpty(GeZi.Core.Support.PanHealPolicy.ReasonFor(kind)),
                     "每家都要有一句能解释给用户听的理由");
             }
+        }
+
+        /// <summary>
+        /// 2026-12-04（T70）：直链质量打分的有效期判据。
+        /// 之前只看「有没有 Expires」，不看「还剩多久」，导致快过期的链和长寿命链同分，
+        /// 长任务中途 403 的根因就在这。这里把四档有效期和「快速路径闸」钉死。
+        /// </summary>
+        private static void TestLinkQuality()
+        {
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            string Base(long exp) =>
+                "https://dl-pc-zb.quark.cn/drive/" + new string('a', 80) + "?auth_key=1&Expires=" + exp;
+
+            Check("linkquality.expired_negative", LinkQuality.Score(Base(now - 100)) < 0,
+                "已过期的链必须判负，任何情况下都不该被选中");
+
+            Check("linkquality.parse_decimal", LinkQuality.ExpiresUnix(Base(now + 3600)) == now + 3600,
+                "十进制 Expires 要能解析出来");
+
+            Check("linkquality.parse_hex", LinkQuality.ExpiresUnix(Base(0x5A2F1B3C)) == 0x5A2F1B3C,
+                "16 进制 8 位 Expires 要能解析（部分 CDN 用它）");
+
+            int noExp = LinkQuality.Score("https://dl-pc-zb.quark.cn/drive/" + new string('a', 80) + "?auth_key=1");
+            int shortLife = LinkQuality.Score(Base(now + 300));
+            int longLife = LinkQuality.Score(Base(now + 8 * 3600));
+
+            Check("linkquality.short_lifetime_penalty", shortLife < noExp,
+                "还剩 5 分钟的链必须比不声明过期时间的链分低");
+
+            Check("linkquality.long_lifetime_bonus", longLife > noExp,
+                "还剩 8 小时的链必须比不声明过期时间的链分高");
+
+            Check("linkquality.https_gt_http",
+                LinkQuality.Score("https://dl-pc-zb.quark.cn/drive/" + new string('a', 80) + "?auth_key=1")
+                > LinkQuality.Score("http://dl-pc-zb.quark.cn/drive/" + new string('a', 80) + "?auth_key=1"),
+                "https 必须比 http 分高");
+
+            Check("linkquality.error_page_negative",
+                LinkQuality.Score("https://dl-pc-zb.quark.cn/error/forbidden-page-not-a-real-link") < 0,
+                "错误页要判负");
+
+            Check("linkquality.adequate_unknown", LinkQuality.HasAdequateLifetime("https://dl-pc-zb.quark.cn/drive/x?auth_key=1"),
+                "没声明过期时间的链视为够用（保持原行为，不因服务端没给参数就弃链）");
+
+            Check("linkquality.adequate_short", !LinkQuality.HasAdequateLifetime(Base(now + 300)),
+                "还剩 5 分钟不够用，必须拦住快速路径");
+
+            Check("linkquality.adequate_ok", LinkQuality.HasAdequateLifetime(Base(now + 3600)),
+                "还剩 1 小时够用，允许快速路径收工");
         }
 
 

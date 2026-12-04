@@ -938,7 +938,12 @@ namespace GeZi.Providers.Quark
 
                         // 快速路径：入口 1 质量已达标就收工，不再问其余入口
                         // （collectAll 时不能提前收工，否则拿不到其他域名的候选）
-                        if (!collectAll && ai == 0 && AvgScore(list) >= FastPathScore)
+                        //
+                        // 2026-12-04（T70）：加 FreshEnough 闸。
+                        // 只看分数会漏掉「分数够但快过期」的链：一条还剩 40 秒的链
+                        // https+auth_key 就 130 分，照样触发收工，长任务几十秒后 403。
+                        // 现在只要有一条链剩余有效期不足 10 分钟，就必须再问入口 2/3 拿更耐用的。
+                        if (!collectAll && ai == 0 && AvgScore(list) >= FastPathScore && FreshEnough(list))
                             return list;
                     }
                     else
@@ -1029,7 +1034,8 @@ namespace GeZi.Providers.Quark
                             best = list;
 
                         // 快速路径：入口 1 质量已达标就收工，不再问其余入口
-                        if (ai == 0 && AvgScore(list) >= FastPathScore)
+                        // 2026-12-04（T70）：同上，快过期的链不许触发收工。
+                        if (ai == 0 && AvgScore(list) >= FastPathScore && FreshEnough(list))
                             return list;
                     }
                     else
@@ -1056,6 +1062,10 @@ namespace GeZi.Providers.Quark
         /// 绝大多数情况下入口 1 就够了，这样单文件取链从 3 次请求压到 1 次
         /// —— 这正是 YunX 手机版「不到一秒拿到直链」的机制。
         /// 达不到才补问入口 2/3 择优，保留原来「减少下载中途 403/断流」的收益。
+        /// <para>
+        /// 2026-12-04（T70）：门槛本身不动，另加 <see cref="FreshEnough"/> 闸。
+        /// 分数够但快过期的链会漏过这个门槛，所以生命周期要单独判一次。
+        /// </para>
         /// </summary>
         private const int FastPathScore = 130;
 
@@ -1079,6 +1089,22 @@ namespace GeZi.Providers.Quark
                 sum += s < 0 ? 0 : s;
             }
             return sum;
+        }
+
+        /// <summary>
+        /// 整组直链的有效期是否都够用。任一条快过期就不能走快速路径——
+        /// 多问两个入口的代价只是一次请求，用一条快过期的链换来中途 403 才是真浪费。
+        /// </summary>
+        private static bool FreshEnough(List<DownloadLink> list)
+        {
+            if (list == null || list.Count == 0)
+                return false;
+            foreach (var l in list)
+            {
+                if (!LinkQuality.HasAdequateLifetime(l != null ? l.DownloadUrl : null))
+                    return false;
+            }
+            return true;
         }
 
         /// <summary>判断一批直链结果是否"可用"：至少有一条带非空 URL 且长度合理。</summary>
