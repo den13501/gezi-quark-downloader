@@ -40,6 +40,19 @@ namespace GeZi.DownloadEngine
         /// </summary>
         public DateTime UrlIssuedUtc { get; set; }
 
+        /// <summary>
+        /// 这条直链**自身声明的**过期时刻（Unix 秒，取自 URL 里的 Expires）；null = URL 没写。
+        /// <para>
+        /// 🚨 2026-12-04（T71）：四家的直链寿命根本不是一回事 ——
+        /// 夸克/UC 约 300 秒，阿里 <c>expire_sec</c> 是 14400 秒（4 小时），迅雷随分享方设定。
+        /// 引擎原来只用**一个固定 TTL（300 秒）**判断「该不该换链」，
+        /// 结果阿里任务每 225 秒就白换一次链：多打一倍接口、速度掉一截，
+        /// 用户感知是「好好的突然卡一下」。有 Expires 就按真实剩余算，没有才退回固定 TTL。
+        /// </para>
+        /// <para>默认 null 表示调用方没解析到，行为与原来完全一致。</para>
+        /// </summary>
+        public long? UrlExpiresUnix { get; set; }
+
         public string Dest { get; set; } = "";
 
         /// <summary>

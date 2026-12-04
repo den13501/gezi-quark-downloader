@@ -1626,14 +1626,33 @@ namespace GeZi.DownloadEngine
         /// <param name="issuedUtc">取到这条直链的时刻（UTC）；<c>default</c> 表示未知 → 不换。</param>
         /// <param name="nowUtc">当前时刻（UTC）。</param>
         /// <param name="ttlSeconds">直链有效期；0 表示用全局默认值。</param>
-        public static bool NeedsLinkRefresh(DateTime issuedUtc, DateTime nowUtc, int ttlSeconds = 0)
+        /// <param name="urlExpiresUnix">
+        /// 直链 URL 里声明的过期时刻（Unix 秒）；有值时按**真实剩余**判断，忽略 <paramref name="ttlSeconds"/>。
+        /// <para>
+        /// 🚨 2026-12-04（T71）：四家寿命不同（夸克/UC 300 秒、阿里 4 小时、迅雷随分享方），
+        /// 用一个固定 TTL 必然冤枉其中三家。阿里原来每 225 秒白换一次链就是这条路径造成的。
+        /// </para>
+        /// </param>
+        public static bool NeedsLinkRefresh(
+            DateTime issuedUtc, DateTime nowUtc, int ttlSeconds = 0, long? urlExpiresUnix = null)
         {
             if (issuedUtc == default(DateTime)) return false;
-            if (ttlSeconds <= 0) ttlSeconds = GeZi.Core.Support.LinkLifetime.ServerSeconds;
 
             double age = (nowUtc - issuedUtc).TotalSeconds;
             if (age <= 0) return false;    // 时钟回拨/未来时间：不擅自换链
 
+            if (urlExpiresUnix.HasValue)
+            {
+                long nowSec = new DateTimeOffset(nowUtc, TimeSpan.Zero).ToUnixTimeSeconds();
+                long issuedSec = new DateTimeOffset(issuedUtc, TimeSpan.Zero).ToUnixTimeSeconds();
+                long remaining = urlExpiresUnix.Value - nowSec;
+                if (remaining <= 60) return true;                       // 只剩 1 分钟：必换
+                long total = urlExpiresUnix.Value - issuedSec;
+                if (total > 120 && remaining < total * 0.25) return true;   // 剩余不足总寿命的 1/4
+                return false;
+            }
+
+            if (ttlSeconds <= 0) ttlSeconds = GeZi.Core.Support.LinkLifetime.ServerSeconds;
             return age > ttlSeconds * 0.75;
         }
 
@@ -1657,12 +1676,22 @@ namespace GeZi.DownloadEngine
             if (job == null || cancel.IsCancellationRequested) return null;
 
             DateTime now = DateTime.UtcNow;
-            if (!NeedsLinkRefresh(job.UrlIssuedUtc, now, LinkTtlSeconds)) return null;
+            if (!NeedsLinkRefresh(job.UrlIssuedUtc, now, LinkTtlSeconds, job.UrlExpiresUnix)) return null;
 
             double age = (now - job.UrlIssuedUtc).TotalSeconds;
-            string reason = string.Format(
-                "链龄 {0} 秒已超过直链有效期（{1} 秒）的 75%，开跑前先换链",
-                (int)age, LinkTtlSeconds);
+            string reason;
+            if (job.UrlExpiresUnix.HasValue)
+            {
+                long remaining = job.UrlExpiresUnix.Value - new DateTimeOffset(now, TimeSpan.Zero).ToUnixTimeSeconds();
+                reason = string.Format(
+                    "链龄 {0} 秒，直链只剩 {1} 秒有效期，开跑前先换链", (int)age, remaining);
+            }
+            else
+            {
+                reason = string.Format(
+                    "链龄 {0} 秒已超过直链有效期（{1} 秒）的 75%，开跑前先换链",
+                    (int)age, LinkTtlSeconds);
+            }
 
             var batch = job.AlternateUrlsRefresher;
             if (batch != null)

@@ -1069,6 +1069,9 @@ namespace GeZi
                     Name = item.Name, Url = item.Url, Dest = dest,
                     // 链龄起点：排队太久时引擎会在开跑前主动换链（见 UrlIssuedUtc 的注释）。
                     UrlIssuedUtc = DateTime.UtcNow,
+                    // T71：链自身声明的过期时刻（夸克/UC 300 秒、阿里 4 小时、迅雷随分享方）。
+                    // 引擎有它就不用固定 TTL 猜，阿里任务不会再每 4 分钟白换一次链。
+                    UrlExpiresUnix = LinkQuality.ExpiresUnix(item.Url),
                     // 非夸克网盘用签名直链，不带夸克 Cookie（避免把夸克登录态发给别家 CDN）
                     Cookie = DownloadCookie,
                     // 🚨 2026-11-22：会话续期后（__puus 约 3 小时一换）让下载请求跟着用新 Cookie，
@@ -1795,6 +1798,9 @@ namespace GeZi
                     Name = item.Name, Url = item.Url, Dest = dest,
                     // 链龄起点：排队太久时引擎会在开跑前主动换链（见 UrlIssuedUtc 的注释）。
                     UrlIssuedUtc = DateTime.UtcNow,
+                    // T71：链自身声明的过期时刻（夸克/UC 300 秒、阿里 4 小时、迅雷随分享方）。
+                    // 引擎有它就不用固定 TTL 猜，阿里任务不会再每 4 分钟白换一次链。
+                    UrlExpiresUnix = LinkQuality.ExpiresUnix(item.Url),
                     Cookie = DownloadCookie,
                     // 🚨 2026-11-22：同第一处 —— 会话续期后让下载请求跟着用新 Cookie；
                     //   账号被切走时回调返回 null，引擎退回这份快照。

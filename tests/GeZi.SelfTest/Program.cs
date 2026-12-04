@@ -132,6 +132,7 @@ namespace GeZi.SelfTest
         Run("progress_percent_guard", TestProgressPercentGuard);
         Run("pan_heal_policy", TestPanHealPolicy);
         Run("link_quality", TestLinkQuality);
+        Run("link_refresh", TestLinkRefresh);
         Run("adaptive_slow_threshold", TestAdaptiveSlowThreshold);
     Run("overall_slow_gate", TestOverallSlowGate);
     Run("slow_start_gate", TestSlowStartGate);
@@ -2323,6 +2324,38 @@ namespace GeZi.SelfTest
 
             Check("linkquality.adequate_ok", LinkQuality.HasAdequateLifetime(Base(now + 3600)),
                 "还剩 1 小时够用，允许快速路径收工");
+        }
+
+        /// <summary>
+        /// 2026-12-04（T71）：换链判据要按各家真实有效期，不能用一个固定 TTL 猜。
+        /// 夸克/UC 约 300 秒、阿里 expire_sec 是 14400 秒、迅雷随分享方——
+        /// 固定 300 秒会让阿里任务每 225 秒白换一次链（多打一倍接口 + 速度掉一截）。
+        /// </summary>
+        private static void TestLinkRefresh()
+        {
+            DateTime now = DateTime.UtcNow;
+            long nowSec = new DateTimeOffset(now, TimeSpan.Zero).ToUnixTimeSeconds();
+            DateTime issued250 = now.AddSeconds(-250);
+
+            Check("linkrefresh.aliyun_long_lifetime_not_refresh",
+                !FusionDownloader.NeedsLinkRefresh(issued250, now, 300, nowSec - 250 + 14400),
+                "阿里 4 小时链在链龄 250 秒时不该换——旧逻辑按 300 秒 TTL 会白换一次");
+
+            Check("linkrefresh.quark_short_lifetime_refresh",
+                FusionDownloader.NeedsLinkRefresh(issued250, now, 300, nowSec + 50),
+                "夸克 300 秒链只剩 50 秒，必须换");
+
+            Check("linkrefresh.expired",
+                FusionDownloader.NeedsLinkRefresh(issued250, now, 300, nowSec - 10),
+                "已过期的链必须换");
+
+            Check("linkrefresh.fallback_ttl",
+                FusionDownloader.NeedsLinkRefresh(issued250, now, 300, null),
+                "没有 Expires 时退回固定 TTL：链龄 250 秒 > 300*0.75，应当换");
+
+            Check("linkrefresh.fresh",
+                !FusionDownloader.NeedsLinkRefresh(now.AddSeconds(-10), now, 300, null),
+                "刚取到的链不该换");
         }
 
 

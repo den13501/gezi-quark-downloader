@@ -1848,6 +1848,8 @@ namespace GeZi
                             Url = url,
                             // 链龄起点：续传取链后可能还要排队，同样交给引擎判断是否先换链。
                             UrlIssuedUtc = DateTime.UtcNow,
+                            // T71：续传同样按链自身剩余有效期判断，别拿固定 TTL 冤枉长寿命的链。
+                            UrlExpiresUnix = LinkQuality.ExpiresUnix(url),
                             Dest = dest,
                             // 🚨 续传也必须按「这条任务来自哪家网盘」带全套下载头。
                             //    原来这里一个头都没设 → 下载器全部回落到夸克默认值：
