@@ -613,6 +613,20 @@ namespace GeZi
         /// <summary>直链短时缓存（TTL 600s），避免重复取链触发夸克限流。见 LinkCache。</summary>
         private readonly LinkCache _linkCache = new LinkCache();
 
+        /// <summary>自动慢速重试的扫描定时器（30 秒一轮，判据在 AutoRetryPolicy）。</summary>
+        private System.Windows.Threading.DispatcherTimer _autoRetryTimer;
+
+        /// <summary>
+        /// 每个目标路径已经自动重试过几轮。
+        /// <para>
+        /// 🚨 必须按 <c>Dest</c> 记账，不能挂在 TaskItem 上：自动重试会**摘掉旧行、新建一行**
+        /// （见 RetryFailedTask），新行的字段当然是 0 —— 挂在行上等于每次重置额度，
+        /// 一条断网的文件会每 3 分钟重试一次、永不停止，正是要避免的重试风暴。
+        /// </para>
+        /// </summary>
+        private readonly System.Collections.Generic.Dictionary<string, int> _autoRetryRoundsByDest
+            = new System.Collections.Generic.Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
         /// <summary>
         /// 直链缓存的**唯一**访问入口：每次读写前把当前账号指纹同步给缓存。
         /// <para>
@@ -875,6 +889,17 @@ namespace GeZi
             // （用户：「日志里全是这玩意根本没有用，普通用户也不会看」）。
             // 现在核心那条默认关掉（逐任务诊断日志），
             // 这里改成**一行总量**；而且内容没变就不重复打（空闲时不会刷屏）。
+            // 自动慢速重试：失败满 3 分钟后自己再试一轮，最多 2 轮。
+            // 🚨 用户的硬要求是「任何文件都不判死，永远有重试路径」——
+            //    引擎的 3 次快速重试 + 右键手动重试都在，但都要求用户在场；
+            //    「出去一趟回来发现全红」时等于什么都没做。判据在 AutoRetryPolicy（纯函数，有断言）。
+            _autoRetryTimer = new System.Windows.Threading.DispatcherTimer(
+                TimeSpan.FromSeconds(30),
+                System.Windows.Threading.DispatcherPriority.Background,
+                (s2, e) => RunAutoRetryPass(),
+                Dispatcher);
+            _autoRetryTimer.Start();
+
             _progressLogTimer = new System.Windows.Threading.DispatcherTimer(
                 TimeSpan.FromSeconds(ProgressLogSec),
                 System.Windows.Threading.DispatcherPriority.Background,
@@ -1708,6 +1733,64 @@ namespace GeZi
         private readonly System.Collections.Generic.Dictionary<DownloadJob, TaskItem> _taskByJob
             = new System.Collections.Generic.Dictionary<DownloadJob, TaskItem>();
 
+
+        /// <summary>
+        /// 扫一遍失败任务，到点就自动重来一轮（见 <see cref="GeZi.Core.Support.AutoRetryPolicy"/>）。
+        /// <para>
+        /// 只处理「值得重试」的失败（网络/限流/超时），且每条最多 2 轮 —— 断网一整天
+        /// 不该变成无限重试风暴，那只会让网盘把我们判成异常流量。
+        /// </para>
+        /// </summary>
+        private void RunAutoRetryPass()
+        {
+            try
+            {
+                if (_tasks.Count == 0) return;
+
+                DateTime now = DateTime.UtcNow;
+                // 先快照：ResumePendingBatchAsync 会改动 _tasks，边遍历边改会抛。
+                var candidates = new List<TaskItem>();
+                foreach (var t in _tasks)
+                {
+                    if (t == null || t.State != JobState.Failed || t.Job == null) continue;
+                    if (t.FailedAtUtc == DateTime.MinValue) continue;
+
+                    bool retryable = GeZi.Core.Support.RetryPolicy.IsRetryableFailure(t.Error);
+                    var since = now - t.FailedAtUtc;
+                    int rounds;
+                    if (!_autoRetryRoundsByDest.TryGetValue(t.Job.Dest ?? "", out rounds))
+                        rounds = 0;
+                    if (!GeZi.Core.Support.AutoRetryPolicy.ShouldRetry(retryable, rounds, since))
+                        continue;
+
+                    candidates.Add(t);
+                }
+
+                foreach (var t in candidates)
+                {
+                    string key = t.Job.Dest ?? "";
+                    int rounds;
+                    if (!_autoRetryRoundsByDest.TryGetValue(key, out rounds))
+                        rounds = 0;
+                    // 记账表只增不减会随「失败→重试→再失败」缓慢膨胀：超过 500 条整体清空，
+                    // 代价只是丢弃的旧记录重新从第 1 轮算起（安全侧）。
+                    if (_autoRetryRoundsByDest.Count > 500)
+                        _autoRetryRoundsByDest.Clear();
+                    _autoRetryRoundsByDest[key] = rounds + 1;
+
+                    LogDetail("[自动重试] " + t.Name + " 第 " + (rounds + 1) + "/"
+                        + GeZi.Core.Support.AutoRetryPolicy.MaxRounds
+                        + " 次（" + (int)(now - t.FailedAtUtc).TotalSeconds + " 秒前失败："
+                        + (t.Error ?? "原因未知") + "）。进度会从断点继续。");
+                    RetryFailedTask(t);
+                }
+            }
+            catch (Exception ex)
+            {
+                // 自动重试是兜底，不能因为它自己出错影响下载
+                try { LogDetail("[自动重试] 本轮扫描失败: " + ex.GetType().Name + " " + ex.Message); } catch { }
+            }
+        }
 
         /// <summary>上次刷新「暂停全部/恢复全部」按钮时用的状态签名，避免每帧重建 Content。</summary>
         private string _pauseAllSig;

@@ -130,6 +130,7 @@ namespace GeZi.SelfTest
         Run("aliyun_poll_backoff", TestAliyunPollBackoff);
         Run("resume_progress_signature", TestResumeProgressSignature);
         Run("link_cache_scope", TestLinkCacheScope);
+        Run("auto_retry_policy", TestAutoRetryPolicy);
         Run("link_age_preswitch", TestLinkAgePreswitch);
         Run("pack_redact", TestPackRedactor);
         Run("h2_connections", TestH2Connections);
@@ -5504,6 +5505,32 @@ namespace GeZi.SelfTest
         /// 换号/删号后只要有一处忘了 Clear，同一个 fid 就会命中另一个账号的链 ——
         /// 以前靠「fid 是随机串」的数据巧合保证，现在按作用域显式隔离。
         /// </summary>
+        /// <summary>
+        /// 自动慢速重试的判据（2026-12-04）。用户硬要求「文件不判死，永远有重试路径」，
+        /// 但自动重试必须有边界：只有值得重试的失败、间隔够了、轮数没超，才动手。
+        /// </summary>
+        private static void TestAutoRetryPolicy()
+        {
+            var delay = TimeSpan.FromSeconds(GeZi.Core.Support.AutoRetryPolicy.DelaySeconds);
+
+            Check("autoretry.before_delay",
+                !GeZi.Core.Support.AutoRetryPolicy.ShouldRetry(true, 0, TimeSpan.FromSeconds(10)),
+                "没到间隔不能重试（否则退避等于没有）");
+            Check("autoretry.at_delay",
+                GeZi.Core.Support.AutoRetryPolicy.ShouldRetry(true, 0, delay),
+                "到点必须重试");
+            Check("autoretry.not_retryable",
+                !GeZi.Core.Support.AutoRetryPolicy.ShouldRetry(false, 0, delay.Add(TimeSpan.FromMinutes(30))),
+                "不可重试的失败（文件已删/磁盘满/哈希不符）等再久也不该自动重试");
+            Check("autoretry.max_rounds",
+                !GeZi.Core.Support.AutoRetryPolicy.ShouldRetry(true,
+                    GeZi.Core.Support.AutoRetryPolicy.MaxRounds, delay),
+                "轮数用尽后必须停手，只保留手动入口");
+            Check("autoretry.negative_guard",
+                !GeZi.Core.Support.AutoRetryPolicy.ShouldRetry(true, -5, TimeSpan.FromSeconds(-1)),
+                "负数/未来时间不能算作到点");
+        }
+
         private static void TestLinkCacheScope()
         {
             var cache = new LinkCache();

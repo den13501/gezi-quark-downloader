@@ -593,6 +593,17 @@ namespace GeZi
             bool keepPaused = item.PauseRequested && u.State == JobState.Downloading;
             if (!keepPaused)
             {
+                // 2026-12-04：进入失败要打时间戳（自动慢速重试用），
+                // 一旦离开失败态就清空 —— 否则下次失败会沿用上一次的时间，立刻被重试。
+                if (u.State == JobState.Failed && item.State != JobState.Failed)
+                {
+                    item.FailedAtUtc = DateTime.UtcNow;
+                }
+                else if (u.State != JobState.Failed)
+                {
+                    item.FailedAtUtc = DateTime.MinValue;
+                }
+
                 item.State = u.State;
                 // 走到终态/被恢复时清掉暂停标志，避免它一直挂着影响后续状态显示
                 if (u.State != JobState.Paused)

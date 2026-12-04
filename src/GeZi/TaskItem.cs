@@ -506,6 +506,13 @@ namespace GeZi
         /// </summary>
         public DateTime LastProgressUtc { get; private set; } = DateTime.UtcNow;
 
+        /// <summary>
+        /// 最近一次进入「失败」的时刻（UTC）。自动慢速重试按它算等待间隔
+        /// （见 <see cref="GeZi.Core.Support.AutoRetryPolicy"/>）。
+        /// </summary>
+        public DateTime FailedAtUtc { get; set; } = DateTime.MinValue;
+
+
         private long _total;
         public long Total
         {

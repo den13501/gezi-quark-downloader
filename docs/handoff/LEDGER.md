@@ -217,6 +217,7 @@
 | UC 的 OpenSSL 通道补节流/退避 | `QuarkSession.SendWithRetryAsync<T>` 重载：发送与状态码由调用方给，语义与 HttpClient 通道一致；`<=0` 也算可重试 | UC 域名 100% 走 OpenSSL 桥，绕开了令牌桶和 5xx/429 退避 —— 「限流靠令牌桶」这个前提对 UC 一直是假的 |
 | `AllChunksDone` 环绕取样 | 记住「上次发现未完成片的下标」，下次从那里绕一圈（`TryFindUnfinishedChunk`，纯函数可测） | 收尾时几千片全完成、只剩几片在飞，每个空转 worker 每轮都从头扫几千个元素，正好压在最慢的收尾段 |
 | DPAPI 字段记忆化 | `ProtectField`/`UnprotectField` 两个方向各 4096 条的缓存，满了整体清空 | state.json「Load 整份→改→Save 整份」，2000 个任务一次保存 = 1.6 万次 DPAPI 往返；签名去重只减调用次数，减不掉单次成本 |
+| 失败任务自动慢速重试 | `AutoRetryPolicy`（纯函数）+ MainWindow 30 秒扫描：失败满 180 秒自动重来，最多 2 轮；轮数**按 Dest 记账**（重试会换新行，挂在行上等于无限重试）；只对 `RetryPolicy` 判定可重试的失败生效；手动重试清零 | 用户硬要求「文件不判死」，但原来引擎 3 次快速重试、右键重试、重启续传**都要求用户在场**；「出去一趟回来发现全红」时等于什么都没做 |
 | 直链缓存按账号隔离 | `LinkCache` 迁到 `GeZi.Core` 并加 `Scope`：每条记录记住写入时的账号指纹，作用域不符直接当未命中；MainWindow 所有读写统一走 `LinkCacheForAccount`（读写前同步指纹） | 缓存 key 只有 fid，而链是拿某个账号的凭证签出来的 —— 以前靠「fid 是随机串」的数据巧合保证正确，架构上从不设防；删号/换号漏一处 Clear 就会把别家的链喂给下载器 |
 | 引擎调试日志落盘（限流） | `[调试]`/`[debug]` 原来在 `LogFromWorker` 里直接 return —— **GeZi.log 里一行都没有**；现在写盘（界面仍不显示），每秒最多 200 条，超额丢弃并在下一秒补一条汇总 | 诊断包永远缺最细的那一层：续传命中扫描、连接租约、h2 档位、换链判定的调试行全丢了，排查只能靠猜；不限流会把 4MB 日志几秒写满 |
 | 空 catch 基线门禁 | `tools/audit_empty_catch.py --check`：总数超过 `tools/empty_catch_baseline.json`（421 处）就返回 1，并指出是哪个文件新增 | 空 catch 是「静默失败」的源头，400+ 处不可能一次改完；冻结基线只禁止新增，比逐条标注更能止住腐坏 |

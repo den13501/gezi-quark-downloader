@@ -493,6 +493,12 @@ namespace GeZi
         private void RetryFailedTask(TaskItem t)
         {
             if (t?.Job == null) return;
+
+            // 手动重试 = 用户亲自在盯这条任务，自动重试的轮数从头算
+            // （否则「手动试过一次」会把自动重试的额度吃掉）。
+            t.FailedAtUtc = DateTime.MinValue;
+            if (t.Job.Dest != null)
+                _autoRetryRoundsByDest.Remove(t.Job.Dest);
             string dest = t.Job.Dest;
             string name = t.Name;
 
