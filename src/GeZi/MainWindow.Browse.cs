@@ -1184,9 +1184,16 @@ namespace GeZi
             var selected = FileList.SelectedItems.Cast<ShareFileItem>().ToList();
             if (selected.Count == 0) { Log("没有选中任何文件"); return; }
 
+            // 2026-12-04（审计）：这句「会一并清空回收站」只对夸克/UC 成立。
+            // 阿里走 /v2/recyclebin/trash、迅雷走 /drive/v1/files:batchDelete，
+            // 两者都只是**移入回收站**，没有清空动作 —— 用户看到「已删除」却发现
+            // 空间没释放、列表里可能还在，正是「删了却还在、点下载又取不到直链」的来源之一。
+            // 这里按网盘说实话，而不是给一个统一但错误的承诺。
+            string purgeTip = OwnIsQuarkLike
+                ? "删除后会一并清空回收站，无法恢复。"
+                : "删除后文件会移入网盘「回收站」，空间不会立刻释放；要到网盘网页版清空回收站才算彻底删除。";
             var ans = AppDialog.Show(this,
-                string.Format("确定从网盘删除选中的 {0} 项吗？\n\n" +
-                    "删除后会一并清空回收站，无法恢复。", selected.Count),
+                string.Format("确定从网盘删除选中的 {0} 项吗？\n\n{1}", selected.Count, purgeTip),
                 "删除网盘文件", MessageBoxButton.YesNo, MessageBoxImage.Warning,
                 MessageBoxResult.No);
             if (ans != MessageBoxResult.Yes) return;
