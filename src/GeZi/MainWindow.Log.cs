@@ -73,6 +73,9 @@ namespace GeZi
         /// </summary>
         private readonly Dictionary<string, int> _logDupCount = new Dictionary<string, int>();
         private readonly Dictionary<string, DateTime> _logDupSince = new Dictionary<string, DateTime>();
+
+        /// <summary>去重字典的 key 上限（2026-12-04 优化），超过就整体清空一次。</summary>
+        private const int MaxDupKeys = 2048;
         private readonly object _logDupGate = new object();
         private static readonly TimeSpan LogDupWindow = TimeSpan.FromSeconds(8);
 
@@ -125,6 +128,15 @@ namespace GeZi
                 string summary = null;
                 lock (_logDupGate)
                 {
+                    // 2026-12-04 优化：去重字典只增不减，key 含文件名/路径，
+                    // 批量下几千个文件会留下几万个 key 永不释放。超限整体清空一次，
+                    // 代价只是「合并计数从头开始」，用户无感。
+                    if (_logDupSince.Count > MaxDupKeys)
+                    {
+                        _logDupSince.Clear();
+                        _logDupCount.Clear();
+                    }
+
                     DateTime now = DateTime.UtcNow;
                     DateTime since;
                     if (!_logDupSince.TryGetValue(key, out since))

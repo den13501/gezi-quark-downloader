@@ -16,6 +16,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using GeZi.Core.Models;
 using GeZi.Core.Support;
 using GeZi.Providers;
@@ -60,6 +61,16 @@ namespace GeZi
             public string Sha256;
             public DateTime Stamp;
         }
+
+        /// <summary>
+        /// 缓存条目上限（2026-12-04 优化）。超过时先清过期项，仍超就按写入时间淘汰最旧的四分之一。
+        /// <para>
+        /// 🚨 原来 <see cref="PutLink"/> 只写不清理：过期条目只在**被再次访问**时才删。
+        /// 一次批量下几千个文件就会在内存里留几千条永不访问的过期链
+        /// （每条含 3 个哈希 + 完整带签名的 URL），属于无界增长。
+        /// </para>
+        /// </summary>
+        private const int MaxEntries = 4096;
 
         private readonly Dictionary<string, Entry> _map =
             new Dictionary<string, Entry>(StringComparer.Ordinal);
@@ -111,6 +122,9 @@ namespace GeZi
                 return;
             lock (_lock)
             {
+                if (_map.Count >= MaxEntries)
+                    TrimLocked();
+
                 _map[link.Fid] = new Entry
                 {
                     Url = link.DownloadUrl,
@@ -120,6 +134,30 @@ namespace GeZi
                     Stamp = DateTime.UtcNow,
                 };
             }
+        }
+
+        /// <summary>
+        /// 容量治理（必须持锁调用）：先删过期项，仍超上限就丢掉最旧的四分之一。
+        /// 丢掉的条目只是「下次要重新取链」，不影响正确性。
+        /// </summary>
+        private void TrimLocked()
+        {
+            DateTime now = DateTime.UtcNow;
+            var expired = new List<string>();
+            foreach (var kv in _map)
+            {
+                if ((now - kv.Value.Stamp).TotalSeconds > TtlSeconds)
+                    expired.Add(kv.Key);
+            }
+            foreach (string key in expired)
+                _map.Remove(key);
+
+            if (_map.Count < MaxEntries)
+                return;
+
+            int drop = _map.Count / 4 + 1;
+            foreach (var kv in _map.OrderBy(x => x.Value.Stamp).Take(drop).ToList())
+                _map.Remove(kv.Key);
         }
 
         /// <summary>清空缓存。切换账号、重新解析分享时必须调用 —— 否则会拿旧账号的链。</summary>

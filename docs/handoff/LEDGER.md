@@ -200,3 +200,29 @@
 | 迅雷 | ⚠ 部分 | 分享列表**自带直链**的文件可免转存（本轮实现，与 Gopeed 迅雷扩展行为一致：「prefers the direct file URLs returned directly by the share API」）；普通文件必须 restore 转存 |
 
 **另一条线上佐证（能解释「有些人取不到直链」）**：夸克/UC 对**大于 10MiB** 的文件，非会员账号的直链能力受限（netdisk-fast-download 文档：超过阈值先查会员档位，非 SVIP/VIP 才退回 H5 文件地址）。若用户遇到的正是大文件 + 普通会员档，属于服务端限制，不是程序 bug。
+
+## 十三、优化清单（2026-12-04）
+
+### 已做
+
+| 项 | 做法 | 为什么 |
+|---|---|---|
+| `LinkCache` 容量治理 | 4096 条上限：先清过期、再按写入时间丢最旧 1/4 | 原来只写不清理，过期条目只在被再次访问时删；批量下几千个文件会留几千条永不访问的带签名 URL |
+| 日志去重字典上限 | 2048 个 key，超限整体清空一次 | `_logDupSince`/`_logDupCount` 只增不减，key 含文件名/路径；清空代价只是合并计数重来 |
+| `AtomicFile` 收口 | `AdvisorStore`/`FavoriteStore` 共用，失败写 `LogStore` | 消重 + 落盘失败不再静默 |
+| 包内清单与时间戳自检 | `verify_zip_package`，失败删包并非 0 退出 | 装错包是最难发现的一类问题 |
+
+### 待做（按收益/风险排序）
+
+| 项 | 现状 | 收益 | 风险 | 工作量 |
+|---|---|---|---|---|
+| 拆 `MainWindow` | 1905 行 + 12 个 partial | 最高 | 高 | L |
+| 拆 `DownloadService`（3888 行）/`FusionDownloader`（1979 行） | 调度+续传+校验+清理混在一起 | 高 | 高 | L |
+| 收敛两套取链 | `QuarkProviderAdapter` 与 `QuarkClient` 各一套；UC 删除也两套 | 中 | 中 | M |
+| `_linkCache` key 加 `kind:账号:fid` 前缀 | 现在只有 fid（碰撞概率极低，但架构上不设防） | 低 | 低 | S |
+| 412 处空 catch 逐类标注 | 已有 `tools/audit_empty_catch.py` | 中 | 低 | M |
+| 三个日志入口收敛成 `ILogSink` | `Log`/`LogDetail`/`LogFromWorker` | 中 | 低 | M |
+| `_settings` 直读改快照注入 | 几十处直接读全局设置 | 中 | 中 | M |
+| 集成测试宿主（T57 UI 部分） | 只有 `pan-probe` 无 UI 探针 | 高（唯一防回归手段） | 中 | L |
+| 交接文档进 CI 校验 | `docs/handoff` 是唯一权威但没人校验它与代码一致 | 低 | 低 | S |
+| `SaveResumeSnapshotAsync` 增量保存 | 每 3 秒遍历全部分片并排序，几千片时开销明显 | 中 | 中 | M |
