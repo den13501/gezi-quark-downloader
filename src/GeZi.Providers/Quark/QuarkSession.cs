@@ -517,6 +517,57 @@ namespace GeZi.Providers.Quark
             throw new HttpRequestException("请求失败(已重试 " + maxAttempts + " 次): " + (last?.Message ?? "未知错误"), last);
         }
 
+        /// <summary>
+        /// 非 HttpClient 通道（UC 的自建 OpenSSL 桥）的等价重试。
+        /// <para>
+        /// 🚨 2026-12-04 修的真缺口：UC 的业务接口全部走 <c>OpenSslTls</c>（TLS 指纹过滤，见
+        /// QuarkClient.NeedsOpenSsl），而那条路绕开了 <see cref="SendWithRetryAsync(Func{HttpRequestMessage}, int, CancellationToken, Action{int})"/> ——
+        /// **既不节流、也不对 5xx/429 退避**。于是同一账号下 UC 是唯一一家
+        /// 「遇到限流就原样把失败甩给用户」的网盘：取链与列目录请求扎堆时，
+        /// 服务端返回 429/502，界面直接报「取链失败」，重试还得靠用户点。
+        /// 这里把节流与退避补齐，语义与 HttpClient 通道完全一致；
+        /// 状态码 ≤ 0 表示连接层就没拿到响应（桥接的超时/握手失败），同样按可重试处理。
+        /// </para>
+        /// </summary>
+        public async Task<T> SendWithRetryAsync<T>(Func<CancellationToken, Task<T>> send,
+            Func<T, int> statusOf, int maxAttempts = 3, CancellationToken cancel = default,
+            Action<int> onRetry = null)
+        {
+            Exception last = null;
+            for (int attempt = 0; attempt < maxAttempts; attempt++)
+            {
+                cancel.ThrowIfCancellationRequested();
+                await ThrottleAsync(cancel).ConfigureAwait(false);
+
+                try
+                {
+                    T result = await send(cancel).ConfigureAwait(false);
+                    int status = statusOf(result);
+                    if ((status <= 0 || IsRetryableStatus(status)) && attempt < maxAttempts - 1)
+                    {
+                        onRetry?.Invoke(status);
+                        await BackoffAsync(attempt, cancel).ConfigureAwait(false);
+                        continue;
+                    }
+                    return result;
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    last = ex;
+                    if (attempt < maxAttempts - 1)
+                    {
+                        await BackoffAsync(attempt, cancel).ConfigureAwait(false);
+                        continue;
+                    }
+                }
+            }
+            throw new HttpRequestException("请求失败(已重试 " + maxAttempts + " 次): " + (last?.Message ?? "未知错误"), last);
+        }
+
         private static bool IsRetryableStatus(int code)
             => code == 408 || code == 429 || (code >= 500 && code < 600);
 

@@ -244,7 +244,7 @@ namespace GeZi.Providers.Quark
 
         /// <summary>走自建 OpenSSL 通道发一个 API 请求，并把 Set-Cookie 合并回会话。</summary>
         private async Task<object> RequestViaOpenSslAsync(HttpMethod method, string url,
-            object body, int timeoutSeconds)
+            object body, int timeoutSeconds, CancellationToken cancel)
         {
             Uri uri = new Uri(url);
             var headers = _session.BuildHeadersForKind(url, api: true);
@@ -255,10 +255,22 @@ namespace GeZi.Providers.Quark
             OpenSslTls.Response resp;
             try
             {
-                // OpenSslTls 是同步阻塞实现，放到线程池上跑，别卡 UI 线程
-                resp = await Task.Run(() => OpenSslTls.Send(
-                    uri.Host, method.Method, uri.PathAndQuery, headers, json,
-                    timeoutSeconds * 1000)).ConfigureAwait(false);
+                // 节流 + 对 5xx/408/429 指数退避，和 HttpClient 通道同一套语义
+                // （见 QuarkSession.SendWithRetryAsync 的重载说明）。
+                // OpenSslTls 是同步阻塞实现，放到线程池上跑，别卡 UI 线程。
+                resp = await _session.SendWithRetryAsync(
+                    ct => Task.Run(() => OpenSslTls.Send(
+                        uri.Host, method.Method, uri.PathAndQuery, headers, json,
+                        timeoutSeconds * 1000), ct),
+                    r => r.StatusCode, 3, cancel).ConfigureAwait(false);
+            }
+            catch (QuarkApiException)
+            {
+                throw;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
             }
             catch (Exception ex)
             {
@@ -325,8 +337,8 @@ namespace GeZi.Providers.Quark
                 {
                     // UC 的 API 主机被按 TLS 指纹过滤，只能走 OpenSSL 通道（见 NeedsOpenSsl）
                     if (NeedsOpenSsl(url))
-                        return await RequestViaOpenSslAsync(method, url, body, timeoutSeconds)
-                            .ConfigureAwait(false);
+                        return await RequestViaOpenSslAsync(method, url, body, timeoutSeconds,
+                            cts.Token).ConfigureAwait(false);
 
                     // 会话层负责：补全标准浏览器请求头、节流、对 5xx/408/429 指数退避重试
                     using (var resp = await _session.SendWithRetryAsync(() =>
