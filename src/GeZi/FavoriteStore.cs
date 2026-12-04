@@ -175,28 +175,32 @@ namespace GeZi
             catch { }
         }
 
-        private static void Save(State s)
+        /// <summary>
+        /// 保存收藏。返回 false = 没写成功（只读目录/磁盘满/权限）。
+        /// <para>
+        /// 🚨 2026-12-04（T27）：原来失败是**完全静默**的 —— 用户点「收藏」界面显示成功，重启后列表空掉。
+        /// 现在失败写 LogStore，返回值交给调用方，不再假装成功。
+        /// </para>
+        /// </summary>
+        private static bool Save(State s)
         {
-            string tmp = null;
-            try
+            Exception err;
+            bool ok = GeZi.Core.Storage.AtomicFile.Write(StatePath, fs =>
             {
-                string path = StatePath;
-                tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                var ser = new DataContractJsonSerializer(typeof(State));
+                ser.WriteObject(fs, s);
+            }, out err);
+
+            if (!ok)
+            {
+                try
                 {
-                    var ser = new DataContractJsonSerializer(typeof(State));
-                    ser.WriteObject(fs, s);
-                    fs.Flush(true);
+                    LogStore.Append("[favorite] 保存失败: "
+                        + (err == null ? "未知原因" : err.GetType().Name + " " + err.Message));
                 }
-                if (File.Exists(path))
-                    File.Replace(tmp, path, null);
-                else
-                    File.Move(tmp, path);
+                catch { }
             }
-            catch
-            {
-                try { if (!string.IsNullOrEmpty(tmp)) File.Delete(tmp); } catch { }
-            }
+            return ok;
         }
 
         /// <summary>读取全部收藏（按收藏时间正序）。</summary>

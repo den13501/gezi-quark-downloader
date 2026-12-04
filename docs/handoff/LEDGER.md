@@ -12,13 +12,13 @@
 
 | 状态 | 条数 |
 |---|---:|
-| ✅ 完成 | 35 |
-| ◐ 部分 | 16 |
+| ✅ 完成 | 36 |
+| ◐ 部分 | 15 |
 | ❌ 未做 | 12 |
 | — 撤销/并入 | 6（T13/T22/T41/T42/T46/T47） |
 | 合计 | 68 行（T01–T69，其中 T25 并入 T12 不单列） |
 
-**待办 = 12 未做 + 16 部分 = 28 条；另有 T70/T71 两条已完成。**
+**待办 = 12 未做 + 15 部分 = 27 条；另有 T70/T71 两条已完成。**
 
 ## 二、P0 致命（12 条）
 
@@ -54,7 +54,7 @@
 | T23 | Skip 文案 | ◐ | 快速校验文案改用 `coverage.Message` | UI 区分 Pass/Skip；<1MB 强制全量哈希 | 无哈希网盘下载 | 低 |
 | T24 | 清理未完成任务 | ✅ | `MainWindow.Pending.SweepOrphanResumeFiles`：启动后后台扫当前下载目录**顶层**的孤儿 `.geziresume`（无对应任务 + 满 30 天）→ 先逐条写日志 → `RecycleBin.TryDelete` 移入回收站；已知任务在 UI 线程先快照 | 未真机（需造一个 30 天前的孤儿记录） | 低 |
 | T26 | UI 线程 Sleep | ◐ | 审计完成：Browse/Download 在 `Task.Run`/后台线程，FragmentMerge 是合并线程，Clipboard 上限 120ms；只有 Clipboard 在 UI 线程 | 是否异步化待定（改动调用链） | 断网重试界面不卡 | 低 |
-| T27 | 存储保存 | ◐ | `HistoryStore.Save` 改 bool 返回 + 失败写 `LogStore`（原来写盘失败完全静默，重启丢任务） | `AdvisorStore`/`FavoriteStore` 同类收口；未抽公共 SafeSave | 目录只读时保存 | 中 |
+| T27 | 存储保存 | ✅ | 新增 `Core.Support.AtomicFile`（唯一临时文件 + Flush(true) + 一次 Replace/Move），`AdvisorStore`/`FavoriteStore` 改用它并把 `Save` 改成返回 bool，失败写 `LogStore`。这两处原来**写盘失败完全静默**：只读目录/磁盘满时界面说「已收藏」，重启全没。`HistoryStore` 保留自己的加密流程不动（它已经是对的，不为了统一去动正确代码） | 目录只读时保存看日志 | 目录只读时保存 | 中 |
 | T28 | async void | ✅ | 前 5 处核查完毕，均有异常保护：`OnCapacityTick`（try/catch）、`LoadMoreItems`（try/catch/finally）、`EnterFolder`→`LoadDirAsync`（内部 try）、`RunJobs`→`RunJobsCoreAsync`（内部 try）、`ValidatePanSessionsAsync`→内部 try。剩余 27 处全部是事件处理器形态，归入 T40 的逐类标注 | 断网逐个点一次看是否崩 | 每个事件断网触发一次 | 低 |
 | T29 | manifest 版本 | ✅ | `app.manifest` → 4.4.5.0 | — | 产物版本信息 | 无 |
 | T30 | 手册版本 | ✅ | `使用手册.md` → v4.4.5 | — | 目视 | 无 |
