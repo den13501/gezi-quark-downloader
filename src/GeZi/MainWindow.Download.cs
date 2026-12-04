@@ -1150,6 +1150,38 @@ namespace GeZi
         }
 
 
+
+        /// <summary>
+        /// 网盘容量不足的事前提示（T37，2026-12-04）。
+        ///
+        /// <para>
+        /// 只在**容量数字已经查到**且**明显不够**时说一句；查不到（<c>PanTotalOf</c> 为 -1）时
+        /// 保持沉默 —— 宁可不说，也不要拿一个过期/错误的配额去吓用户。
+        /// 不改变任何下载路径：转存失败时本来就会自动降级免转存，这里只是把原因提前讲清楚。
+        /// </para>
+        /// </summary>
+        private void NoticePanCapacityShortfall(PanKind kind, List<ShareFileItem> files)
+        {
+            long total = PanTotalOf(kind);
+            long used = PanUsedOf(kind);
+            if (total <= 0 || used < 0) return;
+
+            long free = total - used;
+            if (free <= 0) return;
+
+            long need = 0;
+            foreach (var f in files)
+            {
+                if (f != null && f.Size > 0) need += f.Size;
+            }
+            if (need <= 0 || need <= free) return;
+
+            Log("网盘剩余空间可能不足：需要 " + Util.FormatSize(need)
+                + "，剩余 " + Util.FormatSize(free) + "；转存失败时会自动改用「免转存」路径。");
+            ShowIslandNotice("网盘空间可能不足，必要时自动走免转存");
+        }
+
+
         private async Task StartDownloadAsync(List<ShareFileItem> selected,
             CancellationToken ct = default(CancellationToken), bool forceNoSave = false)
         {
@@ -1204,6 +1236,11 @@ namespace GeZi
                     return;
                 }
                 LogDetail("共展开 " + files.Count + " 个文件，正在取直链…");
+
+                // 2026-12-04（T37）：网盘容量不足的**事前**说明。
+                // 之前只有转存失败后自动降级免转存的那条日志，用户事前完全不知道；
+                // 这里在开跑前把「可能不够 + 会自动走免转存」讲清楚，不阻断、不改路径。
+                try { NoticePanCapacityShortfall(srcKind, files); } catch { }
 
                 // ---- 文件数只提醒、不限制（2026-10-26 用户要求）----
                 // 原来这里有一道 MaxFiles=1000 的硬拒：超过就整个中止。
