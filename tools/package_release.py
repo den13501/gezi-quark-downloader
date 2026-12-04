@@ -295,6 +295,37 @@ def verify_zip_package(zip_path: str, stage_files: dict, prefix: str, out_dir: s
     print("包内清单与时间戳自检通过（%d 项）" % len(expected))
 
 
+def run_repo_health_checks(repo_root: str) -> None:
+    """跑仓库自检脚本并打印结论（不改变退出码）。
+
+    这两个脚本本来就能独立运行，放在打包流程里只是**确保每次发布都被看一眼**：
+    空 catch 增加了、台账引用的文件改名了 —— 这两类腐坏如果没人看，
+    下次排查就会照着错的线索走。
+    """
+    checks = [
+        ("空 catch 门禁", "audit_empty_catch.py", ["--check"]),
+        ("交接文档一致性", "check_handoff.py", []),
+    ]
+    for name, script, extra in checks:
+        path = os.path.join(repo_root, "tools", script)
+        if not os.path.isfile(path):
+            continue
+        try:
+            proc = subprocess.run(
+                [sys.executable, path] + extra,
+                cwd=repo_root, capture_output=True, text=True, timeout=120)
+            tail = ""
+            if proc.stderr:
+                lines = [ln for ln in proc.stderr.strip().splitlines() if ln.strip()]
+                tail = lines[-1] if lines else ""
+            if proc.returncode == 0:
+                log("{0}：通过（{1}）".format(name, tail))
+            else:
+                log("{0}：⚠ 未通过 —— {1}".format(name, tail))
+        except Exception as exc:  # noqa: BLE001 - 体检失败不该影响发布
+            log("{0}：⚠ 跑不起来（{1}）".format(name, exc))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="打包 GeZi 发布产物")
     parser.add_argument("--from-build", action="store_true",
@@ -487,6 +518,11 @@ def main() -> int:
             pass
         raise
     log("写出 " + zip_path)
+
+    # 2026-12-04：顺手跑两项「体检」。**只告警不拦包** ——
+    # 它们检查的是仓库健康度（空 catch 有没有增加、交接文档引用是否失效），
+    # 与这个包能不能发布无关；拦下来只会让用户在发布途中被一个文档问题卡住。
+    run_repo_health_checks(repo_root)
 
     # 4) zip 自身的哈希，供发布页展示
     digest = sha256_of(zip_path)
