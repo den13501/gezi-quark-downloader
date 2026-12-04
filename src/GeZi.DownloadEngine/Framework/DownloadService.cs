@@ -3106,13 +3106,27 @@ public class DownloadService : AbstractDownloadService
             _logger?.LogDebug($"播放优先区间 [{start}, {end}]：提前 {movedShared} 片");
     }
 
+    /// <summary>
+    /// <see cref="AllChunksDone"/> 上次扫到的「第一个没下完的分片下标」。
+    /// <para>
+    /// 🚨 2026-12-04（CPU 优化）：收尾阶段几千片全下完、只剩几片在飞，而
+    /// <see cref="AllChunksDone"/> 每次都从头扫 —— 每个空转 worker 每轮白读几千个元素，
+    /// 正好压在最慢的收尾段。记住上次的位置、下次从那里开始绕一圈，
+    /// 扫描量降到「到最近一个未完片为止」。判定结果与扫描顺序无关
+    /// （「有没有未完成」是集合谓词），所以这只是取样顺序的优化；
+    /// 多线程同时写它最多让某个线程从头扫一次，不影响正确性。
+    /// </para>
+    /// </summary>
+    private int _allDoneScanHint;
+
     /// <summary>是否所有分片都已下完。</summary>
     private bool AllChunksDone()
     {
-        foreach (var c in Package.Chunks)
+        int index;
+        if (TryFindUnfinishedChunk(Package.Chunks, _allDoneScanHint, out index))
         {
-            if (!c.IsDownloadCompleted())
-                return false;
+            _allDoneScanHint = index;
+            return false;
         }
 
         // 🚨🚨 2026-11-07 修「前快后慢 / 卡在 99% 却永远等下去」的一个分支：
@@ -3130,6 +3144,36 @@ public class DownloadService : AbstractDownloadService
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// 从 <paramref name="start"/> 开始绕一圈找第一个未完成的分片（见 <see cref="_allDoneScanHint"/>）。
+    /// 纯函数，便于自检直接验证「环绕扫描不漏片、结果与顺序无关」。
+    /// </summary>
+    internal static bool TryFindUnfinishedChunk(Chunk[] chunks, int start, out int index)
+    {
+        index = -1;
+        if (chunks == null || chunks.Length == 0)
+            return false;
+
+        if (start < 0 || start >= chunks.Length)
+            start = 0;
+
+        for (int step = 0; step < chunks.Length; step++)
+        {
+            int i = start + step;
+            if (i >= chunks.Length)
+                i -= chunks.Length;
+
+            Chunk c = chunks[i];
+            if (c != null && !c.IsDownloadCompleted())
+            {
+                index = i;
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

@@ -215,6 +215,8 @@
 | 包内清单与时间戳自检 | `verify_zip_package`，失败删包并非 0 退出 | 装错包是最难发现的一类问题 |
 | `ConcurrentStream` 合并缓冲池化 | 固定 4MB 复用片（Watcher 独占线程反复用），`CopyRunSlice` 切片拷贝，Dispose 置空 | 原来每批 `new byte[segLen]`（≤16MB）全进 LOH，9.5GB 约 600 次大分配，每次都可能是阻塞式完整 GC |
 | UC 的 OpenSSL 通道补节流/退避 | `QuarkSession.SendWithRetryAsync<T>` 重载：发送与状态码由调用方给，语义与 HttpClient 通道一致；`<=0` 也算可重试 | UC 域名 100% 走 OpenSSL 桥，绕开了令牌桶和 5xx/429 退避 —— 「限流靠令牌桶」这个前提对 UC 一直是假的 |
+| `AllChunksDone` 环绕取样 | 记住「上次发现未完成片的下标」，下次从那里绕一圈（`TryFindUnfinishedChunk`，纯函数可测） | 收尾时几千片全完成、只剩几片在飞，每个空转 worker 每轮都从头扫几千个元素，正好压在最慢的收尾段 |
+| DPAPI 字段记忆化 | `ProtectField`/`UnprotectField` 两个方向各 4096 条的缓存，满了整体清空 | state.json「Load 整份→改→Save 整份」，2000 个任务一次保存 = 1.6 万次 DPAPI 往返；签名去重只减调用次数，减不掉单次成本 |
 | 转存副本按 id 对账清理 | 迅雷 `handedOffIds` 逐个对账；阿里把 `storedFolder` 提到 try 外、catch 里补清理；清理统一 `CancellationToken.None` | 原来「有一个成功就算全部交接」，其余副本永不删；取消时用已置位的 token 去删，等于没删 |
 
 ### 待做（按收益/风险排序）
@@ -233,9 +235,8 @@
 | `SaveResumeSnapshotAsync` 增量保存 | 每 3 秒遍历全部分片并排序，几千片时开销明显 | 中 | 中 | M |
 | **阿里每文件建临时目录 + 15×1s 轮询** | 单文件 ≥6 请求、最坏 15 秒；20 文件一批最坏 5 分钟 | 高 | 中 | L |
 | **阿里/迅雷自有取链是 N+1** | 两个 `GetOwnDownloadLinksAsync` 都是 foreach 逐文件一发，夸克/UC 同一批只发 1 个 | 高 | 低 | M |
-| **`AllChunksDone()` 每次全表扫** | 收尾期每个空转 worker 每轮都调，3000 worker × 4096 片 ≈ 每秒数千万次元素访问，正好压在最慢的收尾段 | 高 | 低 | S |
-| **`HistoryStore` 每次变化整份读写** | 每帧 `SyncPending` 都要整份读+DPAPI 解密+加密写，2000 文件批次 O(N²)，全在 UI 线程 | 高 | 低 | M |
 | **`LogStore.Append` 每行三次分配 + 一次 stat** | 每行 `new FileStream`+`new StreamWriter`+`new UTF8Encoding`，再加 `new FileInfo().Length`；下载 worker 线程同步抢全局锁 | 高 | 低 | S |
+| **`HistoryStore` 的 JSON 往返** | DPAPI 成本已由记忆化消除（见已做表）；剩下的「每次整份 JSON 序列化/反序列化」仍是 O(N)，2000 任务一次约几毫秒，暂不动 —— 再压只能改落盘时机，需真机验证 | 中 | 中 | M |
 | **`ResumePendingBatchAsync` 489 行** | 凭证解析 / 分享 ID 回溯 / 三种取链分支 / 线程重分配 / UI 编组全在一个方法里，只能真机组合验证 | 高 | 中 | L |
 | **「给一条任务取直链」四份实现** | `OwnLinksAsync` / `FetchUrlsWithRetryAsync` / 续传循环 / `RefreshLinkAsyncForPending`，各自维护「哪家走哪个客户端」，UC 403 因此分别回归过一次 | 高 | 中 | L |
 
@@ -243,7 +244,7 @@
 
 | 症状 | 根因（按证据强度排序） | 处置 |
 |---|---|---|
-| **卡死，但下载还在进行** | ① `Dispose().Clear().Wait()` 同步上下文死锁（**已修**）；② UI 线程被持久化 IO 拖住：`HistoryStore` 每次待续变化整份读+DPAPI 解密+加密写，2000 文件批次 O(N²)（**未修**，M）；③ `LogStore.Append` 每行 `new FileInfo().Length` 一次 stat + `new FileStream`/`StreamWriter`/`UTF8Encoding` 三次分配，且**全局锁**与下载 worker 抢（**本轮降频**：每 200 行才 stat） | 死锁已修；日志 stat 降频；`HistoryStore` 内存缓存列入待做 |
+| **卡死，但下载还在进行** | ① `Dispose().Clear().Wait()` 同步上下文死锁（**已修**）；② UI 线程被持久化 IO 拖住：`HistoryStore` 每次待续变化整份读+DPAPI 解密+加密写（**DPAPI 部分已修**：字段记忆化；剩下的 JSON 往返待评估）；③ `LogStore.Append` 每行 `new FileInfo().Length` 一次 stat + `new FileStream`/`StreamWriter`/`UTF8Encoding` 三次分配，且**全局锁**与下载 worker 抢（**本轮降频**：每 200 行才 stat） | 死锁已修；日志 stat 降频；`HistoryStore` 内存缓存列入待做 |
 | **开启软件后网络卡顿** | 启动瞬间四家**串行**校验（每家 1.5~3 秒，夸克/UC 走 OpenSSL 桥更慢），与首屏渲染、更新检查、自动续传同时抢网络/CPU | **本轮**：校验延后 2.5 秒再跑，错开启动高峰 |
 | **内存占用过高** | ① `LinkCache` 只写不清理（**已修**：4096 上限）；② 日志去重字典只增不减（**已修**：2048 上限）；③ `ChunkDownloader` 订阅 `PropertyChanged` 从不退订，4096 片=4096 个委托并钉住已释放连接（**已修**）；④ UI 日志队列无上限，生产快于消费时无界堆积（**本轮修**：20000 条上限）；⑤ `ConcurrentStream` 合并缓冲每次 new 16~64MB 直接进 LOH（**已修**：4MB 复用片） | 5 项已修 |
 

@@ -114,6 +114,7 @@ namespace GeZi.SelfTest
                 Run("mp4_moov_probe", TestMp4MoovProbe);
                 Run("write_merge", TestWriteMerge);
                 Run("merge_slice_copy", TestMergeSliceCopy);
+                Run("unfinished_chunk_scan", TestUnfinishedChunkScan);
                 Run("sequential_storage", TestSequentialStorage);
         Run("disk_media", TestDiskMedia);
         Run("storage_policy", TestStoragePolicy);
@@ -295,6 +296,20 @@ namespace GeZi.SelfTest
                 Check("secret.legacy_plain", SecretProtector.Unprotect("plain-token") == "plain-token");
                 Check("secret.field",
                     SecretProtector.UnprotectField(SecretProtector.ProtectField("field")) == "field");
+
+                // 记忆化（2026-12-04）：state.json 每次保存要对 N 个任务的 4 个字段做 DPAPI 往返，
+                // 2000 个任务就是 1.6 万次 —— 一次保存几百毫秒，全在 UI 线程上。
+                // 这里验证「同一明文两次加密得到同一密文」（可复用）与往返仍正确。
+                SecretProtector.ClearFieldCache();
+                string field1 = SecretProtector.ProtectField("memo-plain-明文");
+                string field2 = SecretProtector.ProtectField("memo-plain-明文");
+                Check("secret.field_memo", field1 == field2 && SecretProtector.IsProtected(field1),
+                    "两次加密结果不同，缓存没生效");
+                Check("secret.field_memo_roundtrip",
+                    SecretProtector.UnprotectField(field1) == "memo-plain-明文");
+                SecretProtector.ClearFieldCache();
+                Check("secret.field_memo_cleared",
+                    SecretProtector.UnprotectField(field1) == "memo-plain-明文");
             }
             catch (Exception ex)
             {
@@ -1519,6 +1534,51 @@ namespace GeZi.SelfTest
             Check("seqstorage.content", actual != null && BytesEqual(expected, actual),
                 actual == null ? "" : DiffSummary(expected, actual));
             Check("seqstorage.length_property", lengthAfterFlush == total, "len=" + lengthAfterFlush);
+        }
+
+        /// <summary>
+        /// 收尾扫描（<c>DownloadService.TryFindUnfinishedChunk</c>）的环绕语义。
+        ///
+        /// 优化前 <c>AllChunksDone()</c> 每次都从头扫几千片；改成从「上次发现未完成片的位置」
+        /// 开始绕一圈后，最容易写错的就是**环绕**：起点以后没找到就得回到 0 继续找，
+        /// 漏掉前半段会让「还有片没下完」被判成「全部完成」，工作线程全部退出 → 卡在 99%。
+        /// </summary>
+        private static void TestUnfinishedChunkScan()
+        {
+            // 8 片全部下满，只有第 5 片没满
+            var chunks = new Chunk[8];
+            for (int i = 0; i < chunks.Length; i++)
+            {
+                chunks[i] = new Chunk
+                {
+                    Start = i * 100,
+                    End = i * 100 + 100,
+                    // IsDownloadCompleted = Length > 0 && Start + Position > End，即 Position > Length
+                    Position = i == 5 ? 0 : 101,
+                };
+            }
+
+            int idx;
+            Check("chunkscan.from_zero",
+                DownloadService.TryFindUnfinishedChunk(chunks, 0, out idx) && idx == 5, "idx=" + idx);
+            Check("chunkscan.from_hit",
+                DownloadService.TryFindUnfinishedChunk(chunks, 5, out idx) && idx == 5, "idx=" + idx);
+
+            // 🚨 关键用例：从第 6 片开始扫，必须绕回 0 才能找到第 5 片
+            Check("chunkscan.wraps",
+                DownloadService.TryFindUnfinishedChunk(chunks, 6, out idx) && idx == 5, "idx=" + idx);
+
+            // 越界/负数起点按 0 处理，不能抛
+            Check("chunkscan.clamp_high",
+                DownloadService.TryFindUnfinishedChunk(chunks, 999, out idx) && idx == 5, "idx=" + idx);
+            Check("chunkscan.clamp_negative",
+                DownloadService.TryFindUnfinishedChunk(chunks, -3, out idx) && idx == 5, "idx=" + idx);
+
+            // 全部完成 → false；空数组/空引用 → false（不能抛）
+            for (int i = 0; i < chunks.Length; i++) chunks[i].Position = 101;
+            Check("chunkscan.all_done", !DownloadService.TryFindUnfinishedChunk(chunks, 3, out idx), "");
+            Check("chunkscan.empty", !DownloadService.TryFindUnfinishedChunk(new Chunk[0], 0, out idx), "");
+            Check("chunkscan.null", !DownloadService.TryFindUnfinishedChunk(null, 0, out idx), "");
         }
 
         /// <summary>

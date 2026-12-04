@@ -15,6 +15,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/agpl-3.0>.
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
@@ -85,14 +86,83 @@ namespace GeZi.Core.Support
         public static string ProtectField(string plain)
         {
             if (string.IsNullOrEmpty(plain)) return plain;
-            return IsProtected(plain) ? plain : Protect(plain);
+            if (IsProtected(plain)) return plain;
+
+            string hit;
+            if (TryMemo(MemoPlainToCipher, plain, out hit))
+                return hit;
+
+            string cipher = Protect(plain);
+            PutMemo(MemoPlainToCipher, plain, cipher);
+            return cipher;
         }
 
         /// <summary>字段级解密：无前缀视为旧明文原样返回；解不开返回空串（绝不返回乱码）。</summary>
         public static string UnprotectField(string stored)
         {
             if (string.IsNullOrEmpty(stored)) return stored;
-            return Unprotect(stored);
+
+            string hit;
+            if (TryMemo(MemoCipherToPlain, stored, out hit))
+                return hit;
+
+            string plain = Unprotect(stored);
+            // 解不开（空串）不入缓存：那通常是换机器/换用户，不该被缓存固定下来。
+            if (!string.IsNullOrEmpty(plain))
+                PutMemo(MemoCipherToPlain, stored, plain);
+            return plain;
+        }
+
+        /// <summary>
+        /// 字段级加解密的记忆化缓存（2026-12-04）。
+        /// <para>
+        /// 🚨 为什么需要：<c>GeZi.state.json</c> 是「Load 整份 → 改一块 → Save 整份」的模型，
+        /// 每次保存都要对 N 个未完成任务的 4 个敏感字段各做一次 DPAPI 往返
+        /// （2000 个任务 = 8000 次加密 + 8000 次解密）。单次 CryptProtectData 是几十微秒，
+        /// 一次保存就是几百毫秒，而且全压在 UI 线程上 ——
+        /// 「取完一批直链就卡死」里，签名去重只能减少调用**次数**，减不掉单次成本。
+        /// </para>
+        /// <para>
+        /// 同一明文的密文可以复用（DPAPI blob 只要求「当前用户能解开」），
+        /// 同一密文的明文更是确定的，所以两个方向都能缓存。上限 4096 条，满了整体清空 ——
+        /// 缓存只负责加速，清空的代价只是下一次保存慢回去。内存里本来就有明文
+        /// （任务对象的字段），这里不引入新的暴露面。
+        /// </para>
+        /// </summary>
+        private const int MaxMemoEntries = 4096;
+
+        private static readonly object MemoLock = new object();
+        private static readonly Dictionary<string, string> MemoPlainToCipher =
+            new Dictionary<string, string>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, string> MemoCipherToPlain =
+            new Dictionary<string, string>(StringComparer.Ordinal);
+
+        private static bool TryMemo(Dictionary<string, string> memo, string key, out string value)
+        {
+            lock (MemoLock)
+            {
+                return memo.TryGetValue(key, out value);
+            }
+        }
+
+        private static void PutMemo(Dictionary<string, string> memo, string key, string value)
+        {
+            lock (MemoLock)
+            {
+                if (memo.Count >= MaxMemoEntries)
+                    memo.Clear();
+                memo[key] = value;
+            }
+        }
+
+        /// <summary>清空记忆化缓存（自检用）。</summary>
+        public static void ClearFieldCache()
+        {
+            lock (MemoLock)
+            {
+                MemoPlainToCipher.Clear();
+                MemoCipherToPlain.Clear();
+            }
         }
 
         /// <summary>当前额外熵：优先独立密钥文件，退路是内置熵。</summary>
