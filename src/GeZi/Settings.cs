@@ -420,6 +420,17 @@ namespace GeZi
         public string XunleiWebRefreshToken { get; set; } = "";
 
         /// <summary>
+        /// 迅雷续期**连续被服务端拒绝（HTTP 400 / invalid_grant）的次数**。
+        /// <para>
+        /// 🚨 2026-12-04（T35）：refresh_token 被吊销后，每次启动都会再试一次，
+        /// 用户看到的是「登录态无效」反复出现却永远修不好；而日志里每次都是同一条 400。
+        /// 连续 2 次 400 就认定这条吊销了，停止自动重试，明确告诉用户「必须重新扫码」。
+        /// 登录成功 / 续期成功时归零。
+        /// </para>
+        /// </summary>
+        public int XunleiRefreshFailStreak { get; set; }
+
+        /// <summary>
         /// 网页登录的子账号标识（localStorage 的 <c>current_sub</c>）。
         /// <para>
         /// 多账号时网页把登录态写在 <c>credentials_&lt;clientId&gt;@&lt;sub&gt;</c> 下，

@@ -2061,7 +2061,8 @@ namespace GeZi
                 // 先账号登录那套（带 client_secret 的表单），再网页登录那套（JSON + 桌面 UA）。
                 if (!valid && kind == PanKind.Xunlei
                     && (!string.IsNullOrEmpty(_settings.XunleiRefreshToken)
-                        || !string.IsNullOrEmpty(_settings.XunleiWebRefreshToken)))
+                        || !string.IsNullOrEmpty(_settings.XunleiWebRefreshToken))
+                    && _settings.XunleiRefreshFailStreak < 2)
                 {
                     Log("迅雷令牌已过期，正在用刷新令牌自动续期…");
                     try
@@ -2107,6 +2108,12 @@ namespace GeZi
 
                             if (renewed != null && renewed.Ok)
                             {
+                                // T35：续期成功 → 连续被拒计数归零。
+                                if (_settings.XunleiRefreshFailStreak != 0)
+                                {
+                                    _settings.XunleiRefreshFailStreak = 0;
+                                    try { SettingsStore.Save(_settings); } catch { }
+                                }
                                 credential = renewed.AccessToken;
                                 if (XunleiTokenBox != null)
                                     XunleiTokenBox.Text = renewed.AccessToken;
@@ -2123,7 +2130,27 @@ namespace GeZi
                             }
                             else
                             {
-                                Log("迅雷令牌续期失败：需要重新登录。");
+                                // T35：只有「服务端明确拒绝（HTTP 400 / invalid_grant）」才算吊销，
+                                // 网络抖动/超时不计数 —— 否则一次断网就把用户的自动续期关掉。
+                                string lastErr = refresher.LastError ?? "";
+                                bool revoked = lastErr.IndexOf("HTTP 400", StringComparison.OrdinalIgnoreCase) >= 0
+                                    || lastErr.IndexOf("invalid_grant", StringComparison.OrdinalIgnoreCase) >= 0;
+                                if (revoked)
+                                {
+                                    _settings.XunleiRefreshFailStreak++;
+                                    try { SettingsStore.Save(_settings); } catch { }
+                                }
+
+                                if (_settings.XunleiRefreshFailStreak >= 2)
+                                {
+                                    Log("迅雷刷新令牌已连续 " + _settings.XunleiRefreshFailStreak
+                                        + " 次被服务端拒绝（" + lastErr + "），已停止自动续期。"
+                                        + "请到设置页重新登录迅雷（扫码），登录成功后会自动恢复。");
+                                }
+                                else
+                                {
+                                    Log("迅雷令牌续期失败：需要重新登录。");
+                                }
                             }
 
                             // 🚨 刷新令牌是**单次有效、用一次就轮换**的：
@@ -2139,6 +2166,14 @@ namespace GeZi
                     {
                         Log("迅雷令牌续期异常：" + rex.Message);
                     }
+                }
+
+                // T35：迅雷登录态已经有效（刚扫过码 / 刚续期成功）→ 连续被拒计数归零，
+                // 下次过期时重新允许自动续期。
+                if (valid && kind == PanKind.Xunlei && _settings.XunleiRefreshFailStreak != 0)
+                {
+                    _settings.XunleiRefreshFailStreak = 0;
+                    try { SettingsStore.Save(_settings); } catch { }
                 }
 
                 if (!valid)
