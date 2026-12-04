@@ -605,8 +605,15 @@ namespace GeZi
             item.Error = rawError.Length == 0 ? "" : ErrorText.DescribeDownloadError(rawError);
             if ((u.State == JobState.Failed || u.State == JobState.Cancelled) && rawError.Length > 0)
             {
+                // 2026-12-04：失败时必须把「还能接着下」这句话说出来。
+                // 用户的硬要求是「任何文件都不判死，永远有重试路径」；
+                // 机制早就有（右键「重试下载」→ 重新取链 → 命中 .geziresume 从断点续），
+                // 但日志里只写「失败」，用户与后来人都会以为这条任务结束了。
                 Log("[" + item.Name + "] " + (u.State == JobState.Failed ? "失败" : "取消") + ": " + rawError
-                    + (item.Error != rawError ? "（" + item.Error + "）" : ""));
+                    + (item.Error != rawError ? "（" + item.Error + "）" : "")
+                    + (u.State == JobState.Failed
+                        ? "（不是终局：右键「重试下载」会重新取链并从断点继续，已下载部分不会重下）"
+                        : ""));
             }
             if (u.Progress != null)
             {
