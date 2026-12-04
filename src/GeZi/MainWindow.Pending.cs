@@ -1375,6 +1375,44 @@ namespace GeZi
         /// 取直链只需要 Cookie，校验失败不代表取链一定失败，不能因为探活失败就整条放弃。
         /// </para>
         /// </summary>
+        /// <summary>
+        /// 任务属于**另一个账号**时，用该账号档案里的 Cookie 建一个临时客户端。
+        /// <para>
+        /// 🚨 2026-12-04（T67）：返回 null 表示「同账号 / 算不出指纹 / 找不到档案」，
+        /// 调用方走原来的活客户端路径，行为与改前完全一致 ——
+        /// 也就是这条路径只在「确实是另一个账号且档案还在」时才生效，零副作用。
+        /// </para>
+        /// <para>
+        /// 临时实例由调用方负责 Dispose；现有逻辑用 IsBorrowedQuarkClient 判断
+        /// 「借来的活实例」不 Dispose，临时实例会被正确释放。
+        /// </para>
+        /// </summary>
+        private QuarkClient TryBuildClientForAccount(PanKind kind, string accountTag)
+        {
+            if (string.IsNullOrEmpty(accountTag)) return null;
+            if (kind != PanKind.Quark && kind != PanKind.Uc) return null;
+
+            string now = ComputeAccountTag((int)kind);
+            if (string.IsNullOrEmpty(now)) return null;
+            if (string.Equals(now, accountTag, StringComparison.Ordinal)) return null;
+            if (!GeZi.Core.Support.AccountIdentity.Comparable(now, accountTag)) return null;
+
+            string cookie = TryCookieFromAccountStore(kind, accountTag);
+            if (string.IsNullOrEmpty(cookie)) return null;
+
+            try
+            {
+                LogDetail("续传取链：任务属于另一个 " + PanUrlParser.DisplayNameOf(kind)
+                    + " 账号，改用该账号自己的凭据建临时客户端");
+                return new QuarkClient(cookie, kind);
+            }
+            catch (Exception ex)
+            {
+                LogDetail("续传取链：按账号建临时客户端失败：" + ex.Message);
+                return null;
+            }
+        }
+
         private async Task<QuarkClient> EnsureLiveQuarkClientAsync(PanKind kind, CancellationToken ct)
         {
             var live = TryGetLiveQuarkClient(kind);
@@ -1744,8 +1782,14 @@ namespace GeZi
                                 //   直接拿配置快照 new 一个，__puus 过期 → CDN 403。
                                 //   EnsureLiveQuarkClientAsync 会先 ValidateAsync 触发
                                 //   RefreshPuusAsync，把过期令牌换成服务端新签发的再取链。
-                                var byKind = await EnsureLiveQuarkClientAsync(kind, linkCts.Token)
-                                    .ConfigureAwait(false);
+                                // 🚨 2026-12-04（T67）：先看这条任务是不是属于**另一个账号**。
+                                //    两账号并存时，非活动账号的任务拿活动账号的会话去取链，
+                                //    轻则 401（界面报「登录已失效」），重则取到别人名下的同名文件。
+                                //    命中时用该账号档案里的 Cookie 建**临时**客户端；
+                                //    返回 null 表示同账号/算不出/没档案，走原来的活客户端路径。
+                                var byKind = TryBuildClientForAccount(kind, p.AccountTag)
+                                             ?? await EnsureLiveQuarkClientAsync(kind, linkCts.Token)
+                                                 .ConfigureAwait(false);
                                 if (byKind != null)
                                 {
                                     // ⚠️ 只在「client 是我们自己建的临时实例」时才 Dispose，

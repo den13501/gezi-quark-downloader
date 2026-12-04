@@ -105,7 +105,14 @@ namespace GeZi
         /// </para>
         /// <para>用户可以自己调：设置页「机械盘连接上限」。调低更护盘，调高更快。</para>
         /// </summary>
-        public int HddMaxConcurrency { get; set; } = 128;
+        /// <summary>
+        /// 机械盘（HDD）并发上限。默认 32（2026-12-04 用户拍板，原为 128）。
+        /// <para>
+        /// 为什么 32：HDD 的瓶颈是随机寻道而不是带宽，128 路并发会让磁头来回奔波，
+        /// 实测经验值是 32 路左右到顶（≈60 MB/s），再高掉速。SSD 不受这个字段影响。
+        /// </para>
+        /// </summary>
+        public int HddMaxConcurrency { get; set; } = 32;
 
         public int ConcurrentTasks { get; set; } = 3;
         public string OutDir { get; set; } = "";
@@ -726,7 +733,7 @@ namespace GeZi
                 s.Threads = GeZi.DownloadEngine.Planning.ChunkSplitter.MaxRealConcurrency;
             // 机械盘上限：老配置文件里没有这个字段，反序列化后是 0 —— 必须补默认值，
             // 否则会变成「机械盘 0 条连接」直接下不动。
-            if (s.HddMaxConcurrency <= 0) s.HddMaxConcurrency = 128;
+            if (s.HddMaxConcurrency <= 0) s.HddMaxConcurrency = 32;
             if (s.HddMaxConcurrency > GeZi.DownloadEngine.Planning.ChunkSplitter.MaxRealConcurrency)
                 s.HddMaxConcurrency = GeZi.DownloadEngine.Planning.ChunkSplitter.MaxRealConcurrency;
             if (s.ConcurrentTasks <= 0) s.ConcurrentTasks = 3;

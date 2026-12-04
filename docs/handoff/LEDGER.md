@@ -12,13 +12,13 @@
 
 | 状态 | 条数 |
 |---|---:|
-| ✅ 完成 | 44 |
-| ◐ 部分 | 11 |
+| ✅ 完成 | 46 |
+| ◐ 部分 | 9 |
 | ❌ 未做 | 9 |
 | — 撤销/并入 | 6（T13/T22/T41/T42/T46/T47） |
 | 合计 | 68 行（T01–T69，其中 T25 并入 T12 不单列） |
 
-**待办 = 9 未做 + 11 部分 = 20 条；另有 T70/T71 两条已完成。**
+**待办 = 9 未做 + 9 部分 = 18 条；另有 T70/T71 两条已完成。**
 
 > 计数用 grep 复核：`grep -c '^| T[0-9]* |.*| ✅ |'` 等三条命令，与上表一致。
 
@@ -116,14 +116,14 @@
 | T64 | 换账号后续传判据 | ✅ | 读码确认已具备：`PendingInfo.AccountTag` 建任务时打标；`CheckAccountMismatch`（Pending.cs:2502，调用点 1561）比对当前指纹，`AccountIdentity.Comparable` 只让同类可靠身份判死，不一致时给出「换回原账号或重新下载，进度都在」的人话 | 真机：换账号续传看提示是否准确 | 换账号续传 | 中 |
 | T65 | 凭据与直链加密落盘 | ✅ | 审计完成（`docs/handoff/SUBAGENT-4-REPORT.md`）：账号 Cookie / `GeZi.config.xml` 9 个凭证字段 / `state.json` 的 Url·Token·Stoken·Passcode 全是 DPAPI CurrentUser + `%LOCALAPPDATA%/GeZi/secret.key` 额外熵，换机/换用户解不开。**明确明文两处**：`HistoryStore.cs` 的 `PendingTask.ShareUrl`（注释说含提取码，但 EncryptSecrets 只加密 4 个字段）、`GeZi.favorites.json` 的 Url/Passcode（全文件 0 处 SecretProtector）。另：WebView2 `profile-*` 目录按 Chromium 常规明文存登录令牌，是为自动续期故意保留 | 两处明文要不要加密是产品决策（加密后换机读不出提取码，用户得重填） | 换机解密 | 中 |
 | T66 | 四家登录态校验统一 | ✅ | 新增 `PanLoginState/PanLoginFailure/PanLoginClassifier/PanLoginGuard`：判据优先级「验证码 > 超时 > 网络 > 限流 > 401 > 412 > 403 > 5xx > 业务 401 > 明确失效文案」，只有 HTTP 401 / 业务 401 / 阿里 invalid_grant 算 Expired，412 风控/429/5xx/验证码一律 Unknown。四家 ValidateAsync 逐点写入；夸克心跳只有 NeedsRelogin 才计数；`MainWindow.Account.cs` 失败分支改成「Expired 才提示重登，其余提示稍后重试并保留凭证」。18 条断言 | 四家各真机断网/换号验证一次 | 四家各一次 | M |
-| T67 | 多账号并存 | ◐ | ① 存储层本就按 `accounts/{kind}/` 分目录（四家互不干扰，有迁移）；② 本轮修下载续期侧：`LiveCookieFor` 账号切走后不再一律返回 null，而是按指纹回 `AccountStore` 取**该账号自己的** Cookie（`TryCookieFromAccountStore`），找不到才退回 null。这一侧原来会把「切了账号」报成「登录已失效」 | 取链侧仍用当前活动客户端（`EnsureLiveQuarkClientAsync(kind)`），两账号并行续传时非活动账号取链仍会失败；要修得为它建临时客户端，涉及客户端生命周期（历史上 Dispose 误伤过全局会话），单独做 | 两账号并行续传 | 中 |
+| T67 | 多账号并存 | ✅ | ① 存储层按 `accounts/{kind}/` 分目录；② 下载续期侧：`LiveCookieFor` 账号切走后按指纹回 `AccountStore` 取该账号自己的 Cookie（`TryCookieFromAccountStore`），不再把「切了账号」报成「登录已失效」；③ **本轮补取链侧**：`TryBuildClientForAccount` 在「确实是另一个账号且档案还在」时用该账号 Cookie 建临时客户端取链，同账号/算不出/没档案一律返回 null 走原路径（零副作用），临时实例由现有 `IsBorrowedQuarkClient` 判据正确释放 | 真机两账号并行续传各一次 | 两账号并行续传 | 中 |
 | T68 | 删号残留清理 | ◐ | 删号成功后清 `_linkCache`（缓存里的链是用该账号凭证签的，账号删了照样能下；且 key 只有 fid，换账号会命中旧链）。当前账号删除仍走 `DoLogout` 清配置凭据；`AccountStore.Remove` 会补主账号位 | 续传快照里的 `AccountTag` 未物理清除——刻意不清：清了会变成「不校验账号」反而更容易串；现在依赖 `CheckAccountMismatch` 给提示 | 删号后重启看旧任务提示 | 中 |
 
 ## 八、机械盘（T69，替代已撤销的 T47）
 
 | 编号 | 任务 | 状态 | 位置 / 已做了什么 | 还差什么 | 验证 | 风险 |
 |---|---|---|---|---|---|---|
-| T69 | HDD 参数定稿 | ◐ | 预设补 8/16（数组与下拉同步），默认仍 128；`HddPresetToIndex` 自动就近匹配 | 真机拐点出来后把默认改 32 | 同一块 HDD 用 8/16/32/64/128 各跑一次 | 中 |
+| T69 | HDD 参数定稿 | ✅ | 预设 `{8,16,32,64,96,128,192,256,512,1024}`；**默认改为 32**（用户 2026-12-04 拍板，原 128）——`Settings.HddMaxConcurrency` 默认值与回填夹取两处同步，设置页兜底索引从 5 改 2。`HddPresetToIndex` 仍按就近匹配，老配置 128 的不会被动 | 真机拐点确认 32 是否最优 | 同一块 HDD 用 8/16/32/64/128 各跑一次 | 中 |
 
 ## 八·补、夸克直链质量（T70）
 
