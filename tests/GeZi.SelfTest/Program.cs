@@ -4601,7 +4601,7 @@ namespace GeZi.SelfTest
             public long Length { get; private set; }
             public Task WriteAsync(long position, byte[] bytes, int length, bool fireAndForget = true)
                 => Task.FromResult(0);
-            public Task FlushAsync(bool force = false) => Task.FromResult(0);
+            public Task<bool> FlushAsync(bool force = false) => Task.FromResult(true);
             public Stream OpenRead() => new MemoryStream();
             public void EnsureLength(long totalBytes) { }
             public void WriteBypass(long position, byte[] bytes, int length) { }

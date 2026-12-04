@@ -434,7 +434,7 @@ public class DownloadService : AbstractDownloadService
             RefreshExtraReceivedBytes(force: true);
             SchedulePhase("正在写入磁盘…");
             var flushClock = System.Diagnostics.Stopwatch.StartNew();
-            await (Package?.Storage?.FlushAsync(force: true) ?? Task.FromResult(0)).ConfigureAwait(false);
+            await (Package?.Storage?.FlushAsync(force: true) ?? Task.FromResult(true)).ConfigureAwait(false);
             flushClock.Stop();
             CancelScheduledPhase();
             _logger?.LogInfo("收尾：刷盘耗时 " + flushClock.ElapsedMilliseconds + " ms");
@@ -640,7 +640,7 @@ public class DownloadService : AbstractDownloadService
         //   不吞的话，用户点取消会收到一条"刷盘超时"异常，把真实的取消原因盖掉。
         try
         {
-            await (Package?.Storage?.FlushAsync(force: true) ?? Task.FromResult(0)).ConfigureAwait(false);
+            await (Package?.Storage?.FlushAsync(force: true) ?? Task.FromResult(true)).ConfigureAwait(false);
         }
         catch (FlushTimeoutException flushEx)
         {
@@ -2124,7 +2124,18 @@ public class DownloadService : AbstractDownloadService
         {
             try
             {
-                await storage.FlushAsync().ConfigureAwait(false);
+                // 收尾保存用 force：先放行暂停闸门再排空，尽量让最后一份快照贴近真实。
+                // 🚨 返回值必须当真（2026-12-04 修的真缺口）：非 force 刷盘等待超时只会告警、
+                //    队列可能还没排空，此时拍摄的 Position 里混着「已入队未落盘」的字节 ——
+                //    把它们记进快照，下次续传就会跳过从没写过的区间，产出长度对、内容坏的文件。
+                //    暂停时刷盘直接跳过，同样返回 false。
+                bool drained = await storage.FlushAsync(finalSave).ConfigureAwait(false);
+                if (!drained)
+                {
+                    _logger?.LogWarning("续传快照：本轮刷盘未确认排空（写队列/窗口还有未落盘的字节），"
+                        + "跳过保存，保留上一份快照");
+                    return;
+                }
             }
             catch
             {

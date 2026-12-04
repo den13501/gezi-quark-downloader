@@ -519,7 +519,7 @@ public sealed class SequentialFileStorage : IChunkStorage
     /// 所以暂停时 worker 一停就没有新数据进来，不需要闸门概念。
     /// <paramref name="force"/> 参数只为满足接口统一，这里忽略。
     /// </summary>
-    public async Task FlushAsync(bool force = false)
+    public async Task<bool> FlushAsync(bool force = false)
     {
         // 反复排空：刷掉一块后可能又有新块接上，直到没有可刷的为止。
         // 下载完成时所有分片都已写入，这里必然能排空。
@@ -554,6 +554,13 @@ public sealed class SequentialFileStorage : IChunkStorage
         if (_file != null)
         {
             _file.Flush(true);
+        }
+
+        // 是否真的排空：顺序写的「待写」只有连续前缀能刷出去，遇到空洞就会停下 ——
+        // 那时返回 false，续传快照才能判断「这一刻的位置能不能当真」（见 IChunkStorage 的说明）。
+        lock (_gate)
+        {
+            return _pendingBytes == 0;
         }
     }
 

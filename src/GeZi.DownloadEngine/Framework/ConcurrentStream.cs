@@ -586,12 +586,13 @@ public class ConcurrentStream : TaskStateManagement, IDisposable
     /// </list>
     /// </para>
     /// </summary>
-    public async Task FlushAsync(bool force = false)
+    public async Task<bool> FlushAsync(bool force = false)
     {
         // 周期刷盘遇到暂停：什么都不做，直接返回。
         // ⚠️ 绝不能在这里 ResumeWrites() —— 那等于把用户的暂停操作作废。
+        // 返回 false 而不是 true：队列没排空，这时候拍下来的续传点不可信。
         if (!force && WritesPaused)
-            return;
+            return false;
 
         // 收尾刷盘必须先放行写盘闸门。
         // 否则「用户暂停 → 取消下载」时 Watcher 卡在 WaitWhileWritePausedAsync，
@@ -604,6 +605,7 @@ public class ConcurrentStream : TaskStateManagement, IDisposable
         // _flushBlocker 就永久停在 Paused，这个 await 也就永久不返回 ——
         // 用户看到的是「100% + 停在正在写入磁盘」，只能杀进程。
         // 正常情况这一步只要几十毫秒（16MB 写合并窗口），超时只在真出问题时触发。
+        bool drained = true;
         Task wait = _inputBuffer.WaitToComplete();
         Task done = await Task.WhenAny(wait, Task.Delay(FlushTimeoutMs)).ConfigureAwait(false);
         if (done != wait)
@@ -640,6 +642,11 @@ public class ConcurrentStream : TaskStateManagement, IDisposable
                     "刷盘等待超过 " + FlushTimeoutMs + " ms，写队列仍未排空（累计强制放行 "
                     + forced + " 次）。已下载部分与续传点已保留，重试可接着下。");
             }
+
+            // 周期刷盘超时：队列没排空，但也没坏到要判失败。
+            // 对调用方来说这是「这次刷盘不能作为续传点的依据」—— 必须让它知道，
+            // 否则快照会把已入队未落盘的字节记成已下载（2026-12-04 修）。
+            drained = false;
         }
         else
         {
@@ -654,6 +661,8 @@ public class ConcurrentStream : TaskStateManagement, IDisposable
                 _stream.Flush();
             }
         }
+
+        return drained;
 
         // 🚨 这里原来有一句 GC.Collect()，2026-10-25 删除。
         //

@@ -228,7 +228,7 @@ public sealed class FragmentMergeStorage : IChunkStorage
         WriteToPart(position, bytes, length);
     }
 
-    public Task FlushAsync(bool force = false)
+    public Task<bool> FlushAsync(bool force = false)
     {
         // 先把临时片的写缓冲落下去，合并线程才能安全读回。
         lock (_gate)
@@ -255,7 +255,10 @@ public sealed class FragmentMergeStorage : IChunkStorage
             }
         }
 
-        return Task.CompletedTask;
+        // 分片合并写是「旁路写 + 合并线程」，Flush 只把临时片的写缓冲推下去；
+        // 真正能否当成「已落盘」由合并偏移兜底（见 _mergedOffset 的裁剪）。
+        // 这里返回 true 表示「推缓冲都成功了」，force=false 时本来就不承诺合并完成。
+        return Task.FromResult(true);
     }
 
     public Stream OpenRead()
