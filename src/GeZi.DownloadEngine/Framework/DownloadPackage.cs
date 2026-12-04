@@ -118,8 +118,17 @@ public class DownloadPackage : IDisposable
     [Obsolete("This method has been deprecated. Please use FlushAsync instead.")]
     public void Flush()
     {
-        if (Storage?.CanWrite == true)
-            Storage?.FlushAsync(force: true).Wait();
+        IChunkStorage storage = Storage;
+        if (storage?.CanWrite == true)
+        {
+            // 🚨 2026-12-04（T12 死锁）：原来直接 <c>FlushAsync(force: true).Wait()</c>。
+            //    FlushAsync 的实现若在 await 处捕获了调用方的 SynchronizationContext
+            //    （WPF UI 线程），续体就要回 UI 线程才能跑完；而 UI 线程正卡在 Wait() 上
+            //    → 死锁。IChunkStorage 是公开接口，不能假设所有实现都 ConfigureAwait(false)。
+            //    放到没有任何同步上下文的线程池线程上执行，再同步取结果，
+            //    既保留「同步刷盘完成才返回」的语义，又不会被调用方上下文卡住。
+            Task.Run(() => storage.FlushAsync(force: true)).GetAwaiter().GetResult();
+        }
     }
 
     public void Validate()
