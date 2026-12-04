@@ -131,6 +131,7 @@ namespace GeZi.SelfTest
         Run("resume_progress_signature", TestResumeProgressSignature);
         Run("link_cache_scope", TestLinkCacheScope);
         Run("auto_retry_policy", TestAutoRetryPolicy);
+        Run("share_probe_classify", TestShareProbeClassify);
         Run("link_age_preswitch", TestLinkAgePreswitch);
         Run("pack_redact", TestPackRedactor);
         Run("h2_connections", TestH2Connections);
@@ -5509,6 +5510,63 @@ namespace GeZi.SelfTest
         /// 自动慢速重试的判据（2026-12-04）。用户硬要求「文件不判死，永远有重试路径」，
         /// 但自动重试必须有边界：只有值得重试的失败、间隔够了、轮数没超，才动手。
         /// </summary>
+        /// <summary>
+        /// 分享探测的三态分类（2026-12-04 修的真问题）：
+        /// 夸克/UC/阿里原来把**任何** QuarkApiException 都判「已失效」——
+        /// 而它同时带着 429 限流、5xx、超时、401 这些临时错误，
+        /// 一次限流就把好好的分享写进 state.json 当「已失效」，重启后照旧显示。
+        /// </summary>
+        private static void TestShareProbeClassify()
+        {
+            var rateLimited = new QuarkApiException("请求过于频繁", null, null, 429);
+            Check("probe.429_is_unknown",
+                GeZi.Core.Support.ShareProbeClassifier.FromApiException(rateLimited, "夸克").Status
+                    == ShareProbeStatus.Unknown,
+                "限流绝不能判成链接失效");
+
+            var serverError = new QuarkApiException("HTTP 503", null, null, 503);
+            Check("probe.5xx_is_unknown",
+                GeZi.Core.Support.ShareProbeClassifier.FromApiException(serverError, "夸克").Status
+                    == ShareProbeStatus.Unknown,
+                "服务端 5xx 不能判成链接失效");
+
+            var timeout = new QuarkApiException("请求超时(30s): /share/token");
+            Check("probe.timeout_is_unknown",
+                GeZi.Core.Support.ShareProbeClassifier.FromApiException(timeout, "夸克").Status
+                    == ShareProbeStatus.Unknown,
+                "超时不能判成链接失效");
+
+            var unauthorized = new QuarkApiException("登录态已失效(401)，请重新登录", null, null, 401);
+            Check("probe.401_is_unknown",
+                GeZi.Core.Support.ShareProbeClassifier.FromApiException(unauthorized, "夸克").Status
+                    == ShareProbeStatus.Unknown,
+                "账号级 401 不能代表分享被删");
+
+            var relogin = new QuarkApiException("登录态已失效，请重新登录");
+            Check("probe.account_issue_without_status",
+                GeZi.Core.Support.ShareProbeClassifier.FromApiException(relogin, "夸克").Status
+                    == ShareProbeStatus.Unknown,
+                "「登录态已失效」里的失效说的是登录态，不能说成分享被删");
+
+            var deadShare = new QuarkApiException("分享已取消", null, null, 410);
+            Check("probe.deleted_is_invalid",
+                GeZi.Core.Support.ShareProbeClassifier.FromApiException(deadShare, "夸克").Status
+                    == ShareProbeStatus.Invalid,
+                "服务端明确说取消/不存在时才算失效");
+
+            var badPass = new QuarkApiException("提取码错误", null, null, 403);
+            Check("probe.passcode_is_invalid",
+                GeZi.Core.Support.ShareProbeClassifier.FromApiException(badPass, "夸克").Status
+                    == ShareProbeStatus.Invalid,
+                "提取码错是确定失效（且不能被 403 的「临时错误」规则吃掉）");
+
+            var vague = new QuarkApiException("未知错误 xyz", null, null, 400);
+            Check("probe.vague_is_unknown",
+                GeZi.Core.Support.ShareProbeClassifier.FromApiException(vague, "夸克").Status
+                    == ShareProbeStatus.Unknown,
+                "说不清的错误不许断言失效（宁可「暂时判断不了」）");
+        }
+
         private static void TestAutoRetryPolicy()
         {
             var delay = TimeSpan.FromSeconds(GeZi.Core.Support.AutoRetryPolicy.DelaySeconds);

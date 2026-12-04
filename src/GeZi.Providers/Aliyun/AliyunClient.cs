@@ -858,21 +858,23 @@ namespace GeZi.Providers.Aliyun
                     .ConfigureAwait(false);
                 if (string.IsNullOrEmpty(token))
                 {
+                    // 2026-12-04：换不到凭证**不能**直接判「链接已失效」——
+                    // 限流/风控/服务端抖动都可能返回空。错标失效会让用户白重找一遍链接。
                     return new ShareProbeResult
                     {
-                        Status = ShareProbeStatus.Invalid,
-                        Reason = "链接已失效，或提取码不对",
+                        Status = ShareProbeStatus.Unknown,
+                        Reason = "阿里云盘暂时判断不了（换不到分享凭证），过会儿再试",
                     };
                 }
                 return new ShareProbeResult { Status = ShareProbeStatus.Alive };
             }
             catch (QuarkApiException ex)
             {
-                return new ShareProbeResult
-                {
-                    Status = ShareProbeStatus.Invalid,
-                    Reason = DescribeProbeError(ex),
-                };
+                // 2026-12-04：原来这里**任何** QuarkApiException 都判「已失效」——
+                // 而它同时带着 429 限流、5xx、超时、401 这些临时错误，
+                // 一次限流就把好好的分享写进 state.json 当「已失效」。
+                // 现在只认「确定失效」的措辞，其余一律 Unknown。
+                return GeZi.Core.Support.ShareProbeClassifier.FromApiException(ex, "阿里云盘");
             }
             catch (Exception)
             {
