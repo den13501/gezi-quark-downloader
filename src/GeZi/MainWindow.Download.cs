@@ -84,10 +84,37 @@ namespace GeZi
         }
 
 
+        /// <summary>
+        /// 内存日志队列上限（2026-12-04，针对「内存占用过高」）。
+        /// <para>
+        /// 🚨 队列消费端每轮最多取 500 条，而下载 worker 可能每秒产生上千条
+        /// （分片级日志），生产快于消费就会无界堆积 —— 一条 LogLine 含完整文本，
+        /// 几十万条就是几百 MB。满了直接丢新行并在下一次入队时提示一次，
+        /// 磁盘上的 GeZi.log 仍完整（诊断包不受影响）。
+        /// </para>
+        /// </summary>
+        private const int MaxQueuedLogLines = 20000;
+
         private void EnqueueLog(string msg, bool detail)
         {
             try
             {
+                if (_logQueue.Count >= MaxQueuedLogLines)
+                {
+                    // 只提示一次：再入队一条「已丢弃」反而会继续撑大队列。
+                    if (Interlocked.Exchange(ref _logQueueOverflowNotified, 1) == 0)
+                    {
+                        _logQueue.Enqueue(new LogLine
+                        {
+                            Text = DateTime.Now.ToString("HH:mm:ss") + "  [警告] 界面日志过多，已暂停显示新行"
+                                + "（完整日志仍在 GeZi.log 与诊断包里）",
+                            Detail = false,
+                            Trace = false,
+                        });
+                    }
+                    return;
+                }
+
                 string text = DateTime.Now.ToString("HH:mm:ss") + "  " + msg;
                 // 诊断级：引擎的分片级噪音 —— 连「详细」视图都不显示，只落盘进诊断包。
                 //

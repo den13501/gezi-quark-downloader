@@ -79,7 +79,14 @@ namespace GeZi
             {
                 lock (Gate)
                 {
-                    RollIfTooBig(path);
+                    // 2026-12-04（针对「软件卡死」）：原来每写一行都 `new FileInfo().Length`
+                    // 做一次 stat，还在全局锁里 —— 下载 worker 每写一条日志就多一次系统调用，
+                    // UI 线程写日志时排在同一把锁后面。改成每 200 行看一次大小。
+                    if (++_linesSinceRoll >= 200)
+                    {
+                        _linesSinceRoll = 0;
+                        RollIfTooBig(path);
+                    }
                     // FileShare.ReadWrite：诊断包导出/用户用记事本打开时也能继续写
                     using (var fs = new FileStream(path, FileMode.Append, FileAccess.Write,
                                                    FileShare.ReadWrite))
@@ -292,6 +299,9 @@ namespace GeZi
 
 
         /// <summary>超过上限就把文件读后半段重写（近似"截掉最早的一半"）。</summary>
+        /// <summary>距上次检查文件大小的行数（见 <see cref="Append"/> 的说明）。</summary>
+        private static int _linesSinceRoll;
+
         private static void RollIfTooBig(string path)
         {
             try

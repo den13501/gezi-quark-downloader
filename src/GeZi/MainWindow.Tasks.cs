@@ -1230,8 +1230,20 @@ namespace GeZi
             // 「我的网盘」上方的四家切换条也要跟着账号状态走
             RefreshDrivePanTabs();
             // 四家各自实测一次（只跑一轮；结果缓存，登录成功后作废重验）。
+            //
+            // 🚨 2026-12-04（针对「开启软件后网络卡顿」）：延后 2.5 秒再验。
+            //    四家是**串行**验的，每家 1.5~3 秒（夸克/UC 走 OpenSSL 桥更慢），
+            //    开机瞬间正好和首屏渲染、更新检查、自动续传抢网络与 CPU，
+            //    用户感知就是「刚打开就卡」。延后不改变结果，只是错开高峰。
+            //    延迟期间重复调用会被方法内的 _panLiveValidating 守卫吃掉，安全。
             if (!_panLiveDone && !_panLiveValidating)
-                ValidatePanSessionsAsync();
+            {
+                Dispatcher.BeginInvoke(new Action(async () =>
+                {
+                    try { await Task.Delay(2500); } catch { }
+                    ValidatePanSessionsAsync();
+                }));
+            }
 
             // 上次运行崩溃/强杀时来不及删的临时转存，在登录态就绪后补删一次。
             // 内部自带「只跑一次 + 至少一家已登录」双重闸门，重复调用无副作用。

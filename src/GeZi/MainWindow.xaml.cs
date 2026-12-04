@@ -1235,6 +1235,9 @@ namespace GeZi
         // ---------------- 基础 ----------------
 
         /// <summary>待刷入 LogBox 的日志行（跨线程入队，UI 定时器出队）。</summary>
+        /// <summary>日志队列溢出时只提示一次（见 EnqueueLog 的上限说明）。</summary>
+        private int _logQueueOverflowNotified;
+
         private readonly System.Collections.Concurrent.ConcurrentQueue<LogLine> _logQueue =
             new System.Collections.Concurrent.ConcurrentQueue<LogLine>();
 
