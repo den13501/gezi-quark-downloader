@@ -230,7 +230,14 @@ namespace GeZi
                 PanKind kind = ShareMode ? _panKind : _activeKind;
                 if (kind != PanKind.Quark && kind != PanKind.Uc)
                     return null;
-                return ShareMode ? ShareClient : _client;
+                var c = ShareMode ? ShareClient : _client;
+                // 🚨 2026-12-04（T19）：未登录时必须返回 null。
+                //    转存/建中转目录都需要登录态；原来把游客客户端直接交出去，
+                //    只会在服务端吃 401，上层还得从 401 反推「其实没登录」。
+                //    返回 null 让调用方直接说清「需要登录」，也避免拿空 Cookie 打请求。
+                if (c == null || string.IsNullOrEmpty(c.CookieStr))
+                    return null;
+                return c;
             }
         }
 

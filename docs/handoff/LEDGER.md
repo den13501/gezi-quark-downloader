@@ -12,13 +12,13 @@
 
 | 状态 | 条数 |
 |---|---:|
-| ✅ 完成 | 49 |
-| ◐ 部分 | 7 |
+| ✅ 完成 | 50 |
+| ◐ 部分 | 6 |
 | ❌ 未做 | 8 |
 | — 撤销/并入 | 6（T13/T22/T41/T42/T46/T47） |
 | 合计 | 68 行（T01–T69，其中 T25 并入 T12 不单列） |
 
-**待办 = 8 未做 + 7 部分 = 15 条；另有 T70/T71 两条已完成。**
+**待办 = 8 未做 + 6 部分 = 14 条；另有 T70/T71 两条已完成。**
 
 > 计数用 grep 复核：`grep -c '^| T[0-9]* |.*| ✅ |'` 等三条命令，与上表一致。
 
@@ -49,7 +49,7 @@
 | T16 | 总速度排除收尾 | ✅ | `MiniWindow.xaml.cs`、`MainWindow.Tasks.cs` 按 `Phase` 过滤 | — | 收尾阶段总速度归 0 | 无 |
 | T17 | ObjectDisposed 分类 | ✅ | `ObjectDisposedException` 独立 catch（取消直接抛、非取消重建连接）；**本轮修掉真正的预算泄漏**：`when (Chunk.CanTryAgainOnFailover() && error.IsMomentumError())` 把有副作用的一侧放在左边，参数错/磁盘错/取消也会先吃掉一次重试预算再被判为非动量错误抛出 —— 真正需要重试时额度已耗尽。改为 `error.IsMomentumError() && Chunk.CanTryAgainOnFailover()`（先纯函数判类型，再消耗）。自检 `informal.*` 2 条钉死短路语义 | 读超时是否计入零进展熔断未改（`ContinueWithDelay` 记账属重试环核心，风险高于收益） | 单测异常分类 | 低 |
 | T18 | 取链回 UI 线程 | ✅ | 读码确认换链回调不碰 UI 线程亲和对象：`Log`/`LogDetail` 走 `ConcurrentQueue`（`MainWindow.xaml.cs:1231`），`_linkCache` 内部加锁，任务上下文一律用 `item` 快照（`RefreshLinkAsync` 已按任务取 PanKind/PwdId/Stoken）。唯一捕获上下文的入口 `GetOwnLinksAsync` 用 `ConfigureAwait(true)` | 真机：下载中切页/切网盘/解析新分享，看日志有无跨线程异常 | 取链时切页/刷新 | 低 |
-| T19 | guest 路由 | ◐ | `PanLoginGuard.RequireLogin` 已接入夸克 10 个自有/转存入口与 UC/阿里/迅雷的自有直链/删除/列目录入口；分享取链（GetStoken/ShareDetail/GetShareDownload）原样不动。未登录时直接给出「需要登录」，不再发注定 401 的请求 | `TransitClient` 的 getter 在 guest 时应直接返回 null（`MainWindow.xaml.cs:226`，属 WPF 层，未改） | 登录迅雷下 UC 分享 | 中 |
+| T19 | guest 路由 | ✅ | `PanLoginGuard.RequireLogin` 已接入夸克 10 个自有/转存入口与 UC/阿里/迅雷的自有直链/删除/列目录入口；分享取链（GetStoken/ShareDetail/GetShareDownload）原样不动。**本轮补最后一处**：`TransitClient` getter 在 `CookieStr` 为空时返回 null（原来把游客客户端交出去，只在服务端吃 401，上层还得从 401 反推「其实没登录」） | 登录迅雷下 UC 分享各一次（真机） | 登录迅雷下 UC 分享 | 中 |
 | T20 | 去重记 Skipped | ✅ | `JobState.Skipped`，不计失败、不亮重试、页签「失败/跳过」 | — | 同文件连点两次 | 低 |
 | T21 | 自己的分享 | ❌ | Provider 侧**没有解析 owner** 的字段（`QuarkClient` 全仓无 owner_id） | 需真机抓一次分享详情响应确认字段名，否则写了也只是猜 | 下自己的分享 | 低 |
 | T22 | 撤销（脱敏已修） | — | `LogRedactor` 已修 | — | — | — |
