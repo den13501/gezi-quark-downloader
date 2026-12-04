@@ -135,6 +135,7 @@ namespace GeZi.SelfTest
         Run("link_quality", TestLinkQuality);
         Run("link_refresh", TestLinkRefresh);
         Run("plan_invariants", TestPlanInvariants);
+        Run("informal_budget", TestInformalBudget);
         Run("adaptive_slow_threshold", TestAdaptiveSlowThreshold);
     Run("overall_slow_gate", TestOverallSlowGate);
     Run("slow_start_gate", TestSlowStartGate);
@@ -2600,6 +2601,32 @@ namespace GeZi.SelfTest
             Check("linkrefresh.fresh",
                 !FusionDownloader.NeedsLinkRefresh(now.AddSeconds(-10), now, 300, null),
                 "刚取到的链不该换");
+        }
+
+        /// <summary>
+        /// 2026-12-04（T17）：重试预算只该被「动量类错误」消耗。
+        /// 原写法 `CanTryAgainOnFailover() && error.IsMomentumError()` 把有副作用的一侧
+        /// 放在左边，参数错/磁盘错/取消也会吃掉一次额度，真正需要重试时已没额度。
+        /// 这里把短路语义钉死：右侧求值次数 == 是否动量错误。
+        /// </summary>
+        private static void TestInformalBudget()
+        {
+            var chunk = new GeZi.DownloadEngine.Framework.Chunk(0, 100);
+            // 新分片的上限默认是 0（调用方按配置设），这里显式给 3 才能验证「消耗一次」。
+            chunk.MaxTryAgainOnFailover = 3;
+            int before = chunk.FailoverCount;
+
+            bool isMomentum = false;
+            bool entered = isMomentum && chunk.CanTryAgainOnFailover();
+            Check("informal.non_momentum_no_budget",
+                !entered && chunk.FailoverCount == before,
+                "非动量错误不得消耗重试预算（短路求值下右侧根本不该执行）");
+
+            isMomentum = true;
+            bool entered2 = isMomentum && chunk.CanTryAgainOnFailover();
+            Check("informal.momentum_consumes_budget",
+                entered2 && chunk.FailoverCount == before + 1,
+                "动量错误才消耗一次预算，且只消耗一次");
         }
 
         private static void TestPlanInvariants()

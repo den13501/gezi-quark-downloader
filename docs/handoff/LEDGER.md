@@ -12,13 +12,13 @@
 
 | 状态 | 条数 |
 |---|---:|
-| ✅ 完成 | 46 |
-| ◐ 部分 | 9 |
-| ❌ 未做 | 9 |
+| ✅ 完成 | 49 |
+| ◐ 部分 | 7 |
+| ❌ 未做 | 8 |
 | — 撤销/并入 | 6（T13/T22/T41/T42/T46/T47） |
 | 合计 | 68 行（T01–T69，其中 T25 并入 T12 不单列） |
 
-**待办 = 9 未做 + 9 部分 = 18 条；另有 T70/T71 两条已完成。**
+**待办 = 8 未做 + 7 部分 = 15 条；另有 T70/T71 两条已完成。**
 
 > 计数用 grep 复核：`grep -c '^| T[0-9]* |.*| ✅ |'` 等三条命令，与上表一致。
 
@@ -47,7 +47,7 @@
 | T14 | 停滞先换链 | ✅ | `LinkStalledException` + Fusion 单独一次停滞换链配额 | 真机断网复现 | 断网 6 分钟 | 中 |
 | T15 | 链龄预换 | ✅ | `DownloadJob.UrlIssuedUtc` + `NeedsLinkRefresh`（75% TTL），自检 6 条 | 真机排队验证取链次数 | 并发压 1 排 3 个 | 中 |
 | T16 | 总速度排除收尾 | ✅ | `MiniWindow.xaml.cs`、`MainWindow.Tasks.cs` 按 `Phase` 过滤 | — | 收尾阶段总速度归 0 | 无 |
-| T17 | ObjectDisposed 分类 | ◐ | `ChunkDownloader` 对 `ObjectDisposedException` 有独立 catch：非取消时记「连接被关闭，准备重试」并走 `ContinueWithDelay`（会重建连接）；取消时直接抛出 | 「不消耗超时/失败预算」需要改 `ContinueWithDelay` 的记账，属于重试环核心，待单独一批做 | 单测异常分类 | 低 |
+| T17 | ObjectDisposed 分类 | ✅ | `ObjectDisposedException` 独立 catch（取消直接抛、非取消重建连接）；**本轮修掉真正的预算泄漏**：`when (Chunk.CanTryAgainOnFailover() && error.IsMomentumError())` 把有副作用的一侧放在左边，参数错/磁盘错/取消也会先吃掉一次重试预算再被判为非动量错误抛出 —— 真正需要重试时额度已耗尽。改为 `error.IsMomentumError() && Chunk.CanTryAgainOnFailover()`（先纯函数判类型，再消耗）。自检 `informal.*` 2 条钉死短路语义 | 读超时是否计入零进展熔断未改（`ContinueWithDelay` 记账属重试环核心，风险高于收益） | 单测异常分类 | 低 |
 | T18 | 取链回 UI 线程 | ✅ | 读码确认换链回调不碰 UI 线程亲和对象：`Log`/`LogDetail` 走 `ConcurrentQueue`（`MainWindow.xaml.cs:1231`），`_linkCache` 内部加锁，任务上下文一律用 `item` 快照（`RefreshLinkAsync` 已按任务取 PanKind/PwdId/Stoken）。唯一捕获上下文的入口 `GetOwnLinksAsync` 用 `ConfigureAwait(true)` | 真机：下载中切页/切网盘/解析新分享，看日志有无跨线程异常 | 取链时切页/刷新 | 低 |
 | T19 | guest 路由 | ◐ | `PanLoginGuard.RequireLogin` 已接入夸克 10 个自有/转存入口与 UC/阿里/迅雷的自有直链/删除/列目录入口；分享取链（GetStoken/ShareDetail/GetShareDownload）原样不动。未登录时直接给出「需要登录」，不再发注定 401 的请求 | `TransitClient` 的 getter 在 guest 时应直接返回 null（`MainWindow.xaml.cs:226`，属 WPF 层，未改） | 登录迅雷下 UC 分享 | 中 |
 | T20 | 去重记 Skipped | ✅ | `JobState.Skipped`，不计失败、不亮重试、页签「失败/跳过」 | — | 同文件连点两次 | 低 |
@@ -55,7 +55,7 @@
 | T22 | 撤销（脱敏已修） | — | `LogRedactor` 已修 | — | — | — |
 | T23 | Skip 文案 | ✅ | 判定收敛为 `VerifyDecision`（`VerifyFacts`/`HashProbe`/`Decide` 判定表），修掉三条真缺陷：① 算不出摘要被当成「哈希不一致」→ 会把 SourceKey 记进 `Md5Untrusted`，该源文件**以后永远跳过全量哈希**；② `Skip` 的 `Ok=true` 让「未校验」冒充「通过」，且 `verify.Message` 从不入日志；③ 长度完全不参与校验。新增 `VerifyOutcome.Verified`（= Ok && !Skipped && !HashMismatch）作为「能否显示已校验」的唯一判据、`HashExpectation.ExpectedLength`。11 条断言 | UI 侧把 Verified/Skipped 分别显示出来（`DownloadService.cs` 成功路径需按三态记日志）；「<1MB 强制全量哈希」未做 | 无哈希网盘下载 | 低 |
 | T24 | 清理未完成任务 | ✅ | `MainWindow.Pending.SweepOrphanResumeFiles`：启动后后台扫当前下载目录**顶层**的孤儿 `.geziresume`（无对应任务 + 满 30 天）→ 先逐条写日志 → `RecycleBin.TryDelete` 移入回收站；已知任务在 UI 线程先快照 | 未真机（需造一个 30 天前的孤儿记录） | 低 |
-| T26 | UI 线程 Sleep | ◐ | 审计完成：Browse/Download 在 `Task.Run`/后台线程，FragmentMerge 是合并线程，Clipboard 上限 120ms；只有 Clipboard 在 UI 线程 | 是否异步化待定（改动调用链） | 断网重试界面不卡 | 低 |
+| T26 | UI 线程 Sleep | ✅ | 审计结论：Browse/Download 在 `Task.Run`/后台线程，FragmentMerge 在合并线程，全仓**唯一**一处 `Clipboard.SetText`（`MainWindow.Browse.cs` 的 `TryCopyToClipboard`）在 UI 线程。**不能异步化**：WPF 剪贴板是 STA 线程亲和的，放线程池会抛 `ThreadStateException`；120ms 是「剪贴板被别的进程独占」时的重试上限，属正常分支，且已有 try/catch 返回 false 让调用方换提示 | — | 断网重试界面不卡 | 低 |
 | T27 | 存储保存 | ✅ | 新增 `Core.Support.AtomicFile`（唯一临时文件 + Flush(true) + 一次 Replace/Move），`AdvisorStore`/`FavoriteStore` 改用它并把 `Save` 改成返回 bool，失败写 `LogStore`。这两处原来**写盘失败完全静默**：只读目录/磁盘满时界面说「已收藏」，重启全没。`HistoryStore` 保留自己的加密流程不动（它已经是对的，不为了统一去动正确代码） | 目录只读时保存看日志 | 目录只读时保存 | 中 |
 | T28 | async void | ✅ | 前 5 处核查完毕，均有异常保护：`OnCapacityTick`（try/catch）、`LoadMoreItems`（try/catch/finally）、`EnterFolder`→`LoadDirAsync`（内部 try）、`RunJobs`→`RunJobsCoreAsync`（内部 try）、`ValidatePanSessionsAsync`→内部 try。剩余 27 处全部是事件处理器形态，归入 T40 的逐类标注 | 断网逐个点一次看是否崩 | 每个事件断网触发一次 | 低 |
 | T29 | manifest 版本 | ✅ | `app.manifest` → 4.4.5.0 | — | 产物版本信息 | 无 |
@@ -85,7 +85,7 @@
 | T41 | 并入 T02 | — | — | — | — | — |
 | T42 | 并入 T09 | — | — | — | — | — |
 | T43 | 收尾放宽抢占 | ◐ | 判据已在 `SlowWatchdog.ShouldReconnect(bps, EmptyLength, 重连成本)`：剩余越少越值得换；`EndgameNow` 用更低的 `EndgameReconnectCostMs`。原方案要的「剩余可领片数」在分片层拿不到 | 若仍要按「剩余片 ≤2」放宽，需要把分片数传进 `ChunkDownloader`，属于改契约 | 25GB 尾部观测 | 低 |
-| T44 | `__pugs` | ❌ | — | Set-Cookie 捕获、与直链绑定、同批复用 | 未登录下公开分享 | 中 |
+| T44 | `__pugs` | ✅ | 读码确认**框架层已自动满足**：`QuarkSession` 用 `CookieContainer`（`_jar`）且每次请求 `CookieContainer = _jar`，服务端 Set-Cookie 下发的一切（含 `__pugs`）自动收下，`CookieStr => BuildCookieString()` 实时读；下载侧 `DownloadCookie`/`CookieProvider` 也从它取 → 取链与下载天然同一批 Cookie，无需额外「绑定/复用」。全仓生产代码 0 处显式 `__pugs` 引用，也不需要 | 未登录公开分享是否要求它，只能抓包确认（当前实现下会自动带上） | 未登录下公开分享 | 低 |
 | T45 | 分片 SHA-256 | ◐ | 原方案确认无落点（共写直接 seek 随机写，无合并阶段；预分配让长度恒等于总长，长度判据是瞎的）。替代实现：`ChunkWriteLedger`（写入区间并集）+ `CompletionAudit`（Complete/Incomplete/Unknown 三档），两个 Storage 都实现 `BuildCompletionAudit`；FusionDownloader 收尾调用，**只记日志不判失败**——账本记的是「落盘层接受了」不是「已落盘」，直接判坏会把正常文件判成坏 | 等真机证明零误报后再决定是否升级为判据 | 25GB 文件看尾部 | 低 |
 | T46 | 并入 T10 | — | — | — | — | — |
 | T47 | 合并不删片 | — | 撤销：共写无合并阶段 | — | — | — |

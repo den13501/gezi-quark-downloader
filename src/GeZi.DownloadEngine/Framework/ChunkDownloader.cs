@@ -154,7 +154,13 @@ internal class ChunkDownloader
             _logger?.LogError(error, $"分片 {Chunk.Id} 连接被关闭，准备重试");
             return await ContinueWithDelay(downloadRequest, pause, cancelToken).ConfigureAwait(false);
         }
-        catch (Exception error) when (Chunk.CanTryAgainOnFailover() && error.IsMomentumError())
+        // 🚨 2026-12-04（T17）：**顺序不能反**。
+        //    CanTryAgainOnFailover() 会 FailoverCount++（真消耗重试预算），
+        //    而原来的写法把它放在 && 左边：任何异常（含参数错、磁盘错、取消）进来
+        //    都会先被吃掉一次预算，然后 IsMomentumError 为 false 再往外抛。
+        //    结果是「不是网络抖动的错误」把网络重试的寿命耗光，真正需要重试时已经没额度了。
+        //    改成先判类型（纯函数、无副作用），只有动量类错误才消耗预算。
+        catch (Exception error) when (error.IsMomentumError() && Chunk.CanTryAgainOnFailover())
         {
             _logger?.LogError(error, $"分片 {Chunk.Id} 下载出错，准备重试");
 
