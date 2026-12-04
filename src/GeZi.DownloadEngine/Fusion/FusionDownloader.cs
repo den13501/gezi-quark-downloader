@@ -886,6 +886,40 @@ namespace GeZi.DownloadEngine
                             actualLen < 0 ? "（读不到长度）"
                             : actualLen == package.TotalFileSize ? "（一致）" : "（不一致，走长度硬校验）"));
                     }
+                    // 🚨 2026-12-04（T45）：共写模式没有合并阶段，而且预分配让文件长度从第一秒就等于总长
+                    //    —— 长度核対在共写下是「瞎的」：漏写一段也照样相等。
+                    //    这里额外做一次「写入区间并集」审计，**只记日志、不判失败**：
+                    //    账本记的是「落盘层接受了」而不是「已落盘」，刷盘超时后可能丢包，
+                    //    直接拿它判坏会把正常文件判成坏的、触发无限重下。
+                    //    等真机数据证明零误报，再决定要不要升级成判据。
+                    if (log != null && package.TotalFileSize > 0)
+                    {
+                        try
+                        {
+                            CompletionAuditResult audit = null;
+                            var sharedStorage = package.Storage as SharedFileStorage;
+                            if (sharedStorage != null)
+                            {
+                                audit = sharedStorage.BuildCompletionAudit(package.TotalFileSize);
+                            }
+                            else
+                            {
+                                var seqStorage = package.Storage as SequentialFileStorage;
+                                if (seqStorage != null)
+                                {
+                                    audit = seqStorage.BuildCompletionAudit(package.TotalFileSize);
+                                }
+                            }
+                            if (audit != null && !audit.IsComplete)
+                            {
+                                log("落盘覆盖审计（不判失败）：" + audit.Reason);
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            log("落盘覆盖审计失败（不影响结果）：" + ex.Message);
+                        }
+                    }
                     // 🚨 2026-12-03（T08）：-1 = 文件不存在（TryFileLength 用 FileInfo，不打开文件）。
                     //    原来的 `actualLen >= 0 &&` 会把「文件没了」当成「下载成功」直接放行。
                     if (package.TotalFileSize > 0 && actualLen < 0)

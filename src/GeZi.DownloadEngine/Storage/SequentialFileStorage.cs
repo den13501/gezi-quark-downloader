@@ -166,6 +166,49 @@ public sealed class SequentialFileStorage : IChunkStorage
         get { lock (_gate) return _pendingBytes; }
     }
 
+    /// <summary>
+    /// 完成时的落盘覆盖审计（与 <see cref="SharedFileStorage.BuildCompletionAudit"/> 同义）。
+    /// <para>
+    /// 顺序写的覆盖范围天然就是「从 0 起的连续前缀」= <see cref="Length"/>，
+    /// 比共写的区间并集更简单也更严格；这里不需要额外记账。
+    /// </para>
+    /// </summary>
+    /// <param name="plannedBytes">计划写入的总字节数。</param>
+    /// <param name="trustedRanges">续传命中的已完成区域（本类已把它并入 _flushed，通常传 null 即可）。</param>
+    public CompletionAuditResult BuildCompletionAudit(long plannedBytes,
+        IReadOnlyList<ByteRange> trustedRanges = null)
+    {
+        long flushed;
+        lock (_gate) flushed = _flushed;
+
+        long fileLength = -1;
+        try
+        {
+            lock (_gate)
+            {
+                if (_file != null) fileLength = _file.Length;
+            }
+        }
+        catch
+        {
+            fileLength = -1;
+        }
+
+        var covered = flushed > 0
+            ? new[] { new ByteRange(0, flushed - 1) }
+            : Array.Empty<ByteRange>();
+
+        return CompletionAudit.Evaluate(new CompletionAuditInput
+        {
+            PlannedBytes = plannedBytes,
+            ActualFileLength = fileLength,
+            CoverageAvailable = true,
+            CoverageOverflowed = false,
+            CoveredRanges = covered,
+            TrustedRanges = trustedRanges,
+        });
+    }
+
     public async Task WriteAsync(long position, byte[] bytes, int length, bool fireAndForget = true)
     {
         if (length <= 0) return;
