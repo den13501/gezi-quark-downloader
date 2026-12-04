@@ -103,17 +103,22 @@ namespace GeZi.Core.Support
         }
 
         /// <summary>
-        /// 消息里有没有「确定失效」的措辞（提取码错、分享被取消、不存在）。
+        /// 消息里有没有「确定失效」的措辞（分享被取消、不存在）。
         /// <para>账号层面的句子一律先排除，见类型注释里那个「登录态已失效」的坑。</para>
+        /// <para>
+        /// ⚠️ 「提取码」**不能**单独算失效：服务端说「需要提取码」「请输入提取码」时，
+        /// 我们手上根本没有码，这时候是<b>判断不了</b>而不是链接坏了。只有
+        /// 「提到了提取码 + 明确说错误」才算（见 <see cref="LooksPasscodeError"/>）。
+        /// </para>
         /// </summary>
         public static bool LooksInvalidByWording(string message)
         {
             if (string.IsNullOrEmpty(message)) return false;
             if (LooksLikeAccountIssue(message)) return false;
+            if (LooksPasscodeError(message)) return true;
 
             string[] markers =
             {
-                "提取码", "密码不对", "密码错误", "password",
                 "已失效", "失效", "已取消", "取消分享", "不存在", "已删除",
                 "invalid", "not found", "not exist", "deleted",
             };
@@ -122,6 +127,48 @@ namespace GeZi.Core.Support
             {
                 if (message.IndexOf(m, StringComparison.OrdinalIgnoreCase) >= 0)
                     return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// 是不是「提取码给错了」——提到提取码 <b>且</b> 明确说错误。
+        /// <para>
+        /// 只提到提取码（「需要提取码」「请输入提取码」）返回 false：
+        /// 那是还没给码，不是码错了。
+        /// </para>
+        /// </summary>
+        public static bool LooksPasscodeError(string message)
+        {
+            if (string.IsNullOrEmpty(message)) return false;
+
+            string[] mentions = { "提取码", "passcode", "pass_code", "密码", "password" };
+            bool mentioned = false;
+            foreach (string m in mentions)
+            {
+                if (message.IndexOf(m, StringComparison.OrdinalIgnoreCase) >= 0) { mentioned = true; break; }
+            }
+            if (!mentioned) return false;
+
+            // 「还没给」的几种说法 —— 这些都不是错误，只是需要用户填
+            string[] missing =
+            {
+                "需要", "请输入", "未填", "为空", "缺少",
+                "required", "missing", "empty", "need", "please input", "please enter",
+            };
+            foreach (string m in missing)
+            {
+                if (message.IndexOf(m, StringComparison.OrdinalIgnoreCase) >= 0) return false;
+            }
+
+            string[] negative =
+            {
+                "错误", "不对", "无效", "不正确", "有误",
+                "incorrect", "invalid", "wrong", "mismatch", "error",
+            };
+            foreach (string m in negative)
+            {
+                if (message.IndexOf(m, StringComparison.OrdinalIgnoreCase) >= 0) return true;
             }
             return false;
         }

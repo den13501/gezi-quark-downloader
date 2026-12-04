@@ -5560,6 +5560,18 @@ namespace GeZi.SelfTest
                     == ShareProbeStatus.Invalid,
                 "提取码错是确定失效（且不能被 403 的「临时错误」规则吃掉）");
 
+            var needPass = new QuarkApiException("需要提取码才能访问", null, null, 403);
+            Check("probe.passcode_required_is_unknown",
+                GeZi.Core.Support.ShareProbeClassifier.FromApiException(needPass, "夸克").Status
+                    == ShareProbeStatus.Unknown,
+                "「需要提取码」是还没给码，不是链接失效");
+
+            var xunleiPass = new QuarkApiException("pass_code invalid", null, null, 400);
+            Check("probe.xunlei_passcode_wrong_is_invalid",
+                GeZi.Core.Support.ShareProbeClassifier.FromApiException(xunleiPass, "迅雷").Status
+                    == ShareProbeStatus.Invalid,
+                "迅雷的 pass_code 错也要判失效（四家共用一份判据）");
+
             var vague = new QuarkApiException("未知错误 xyz", null, null, 400);
             Check("probe.vague_is_unknown",
                 GeZi.Core.Support.ShareProbeClassifier.FromApiException(vague, "夸克").Status

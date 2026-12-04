@@ -431,7 +431,9 @@ namespace GeZi.Providers.Xunlei
                     };
                 }
 
-                // 服务端明确给了错误描述（分享被取消 / 不存在）⇒ 确定失效。
+                // 服务端给了错误描述、又没有文件列表 ⇒ 要么真失效，要么是限流/风控。
+                // 2026-12-04：原来「有 error_description 就算失效」，限流一回来就把
+                // 好分享写成「已失效」；现在交给同一份措辞判据裁决。
                 string err = PanJson.AsString(PanJson.Get(res, "error_description"))
                              ?? PanJson.AsString(PanJson.Get(res, "message"))
                              ?? PanJson.AsString(PanJson.Get(res, "error")) ?? "";
@@ -439,10 +441,18 @@ namespace GeZi.Providers.Xunlei
                     && PanJson.AsArray(PanJson.Get(res, "files")) == null
                     && PanJson.AsArray(PanJson.Get(res, "list")) == null)
                 {
+                    if (GeZi.Core.Support.ShareProbeClassifier.LooksInvalidByWording(err))
+                    {
+                        return new ShareProbeResult
+                        {
+                            Status = ShareProbeStatus.Invalid,
+                            Reason = "链接已失效",
+                        };
+                    }
                     return new ShareProbeResult
                     {
-                        Status = ShareProbeStatus.Invalid,
-                        Reason = "链接已失效",
+                        Status = ShareProbeStatus.Unknown,
+                        Reason = "迅雷云盘暂时判断不了，过会儿再试",
                     };
                 }
 
@@ -450,31 +460,11 @@ namespace GeZi.Providers.Xunlei
             }
             catch (QuarkApiException ex)
             {
-                string msg = ex != null && ex.Message != null ? ex.Message : "";
-                if (msg.IndexOf("提取码", StringComparison.Ordinal) >= 0
-                    || msg.IndexOf("pass_code", StringComparison.OrdinalIgnoreCase) >= 0)
-                {
-                    return new ShareProbeResult
-                    {
-                        Status = ShareProbeStatus.Invalid,
-                        Reason = "提取码不对",
-                    };
-                }
-                if (msg.IndexOf("失效", StringComparison.Ordinal) >= 0
-                    || msg.IndexOf("不存在", StringComparison.Ordinal) >= 0
-                    || msg.IndexOf("取消", StringComparison.Ordinal) >= 0)
-                {
-                    return new ShareProbeResult
-                    {
-                        Status = ShareProbeStatus.Invalid,
-                        Reason = "链接已失效",
-                    };
-                }
-                return new ShareProbeResult
-                {
-                    Status = ShareProbeStatus.Unknown,
-                    Reason = "网络没通，暂时判断不了",
-                };
+                // 2026-12-04：这里原来手写了一套措辞判据 —— 与夸克/UC/阿里同源的问题：
+                // `msg.Contains("失效")` 会把「登录态已失效」判成「链接已失效」，
+                // 而 429 限流、5xx、超时又完全没有对应分支（落到「网络没通」，结论对但文案误导）。
+                // 四家统一走 ShareProbeClassifier，判据只有一份。
+                return GeZi.Core.Support.ShareProbeClassifier.FromApiException(ex, "迅雷云盘");
             }
             catch (Exception)
             {
