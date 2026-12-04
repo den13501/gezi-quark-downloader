@@ -346,10 +346,11 @@ namespace GeZi
                                             .ConfigureAwait(false);
                                         verdict = (files != null && files.Count > 0) ? 1 : 2;
                                     }
-                                    catch (QuarkApiException)
+                                    catch (QuarkApiException ex)
                                     {
-                                        // 服务端明确拒绝（分享被删 / 子目录没了）= 失效。
-                                        verdict = 2;
+                                        // 服务端明确拒绝（分享被删 / 子目录没了）= 失效；
+                                        // 但 429/5xx/超时/登录态不是「明确拒绝」，一律不下结论（0）。
+                                        verdict = DeadShareVerdict(ex);
                                     }
                                     catch
                                     {
@@ -363,12 +364,14 @@ namespace GeZi
                                     verdict = 0;
                                 }
                             }
-                            catch (QuarkApiException)
+                            catch (QuarkApiException ex)
                             {
                                 // 🚨🚨 2026-10-26 修「明明失效却不显示已失效」：
-                                //   QuarkApiException 是服务端**明确拒绝**（分享不存在 / 已过期 /
-                                //   密码被改 / 文件被删），它恰恰是"失效"最硬的证据。
-                                verdict = 2;
+                                //   QuarkApiException 里「分享不存在 / 已过期 / 密码被改 / 文件被删」
+                                //   确实是"失效"最硬的证据。
+                                //   2026-12-04：可它同时带着 429/5xx/超时/401 —— 那几种不能再判失效
+                                //   （会被 SetShareValidity 永久写进 state.json，重启照旧标红）。
+                                verdict = DeadShareVerdict(ex);
                             }
                             catch
                             {

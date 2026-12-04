@@ -44,6 +44,25 @@ namespace GeZi
 {
     public partial class MainWindow : Window
     {
+        /// <summary>
+        /// 收藏 / 历史「探活」时后端抛出的异常 → 三态结论里的一个（0 = 不下结论，2 = 确定失效）。
+        /// <para>
+        /// 🚨 2026-12-04：这里原来只要抓到 <see cref="QuarkApiException"/> 就判 2（确定失效），
+        /// 而这个类型同时带着 429 限流、5xx、请求超时、401 登录态失效 —— 一次限流就把
+        /// 好好的链接标红，而且会经 <c>HistoryStore.SetShareValidity</c> **写进 state.json**，
+        /// 重启后照旧标红，用户只能重找一遍链接。
+        /// </para>
+        /// <para>
+        /// 判据交给 <see cref="ShareProbeClassifier"/>，与四家 <c>ProbeShareAsync</c> 同一份：
+        /// 只有措辞明确指向「分享本身失效」才判 2，分不清一律 0（不下结论、不落盘）。
+        /// </para>
+        /// </summary>
+        private static int DeadShareVerdict(QuarkApiException ex)
+        {
+            return ShareProbeClassifier.FromApiException(ex, "分享").IsInvalid ? 2 : 0;
+        }
+
+
         /// <summary>收藏夹面板是不是开着（Esc 关闭与打开逻辑都看它）。</summary>
         private bool FavoriteOpen
         {
@@ -264,10 +283,11 @@ namespace GeZi
                                             .ConfigureAwait(false);
                                         verdict = (files != null && files.Count > 0) ? 1 : 2;
                                     }
-                                    catch (QuarkApiException)
+                                    catch (QuarkApiException ex)
                                     {
-                                        // 服务端明确拒绝（分享被删 / 子目录没了）= 失效。
-                                        verdict = 2;
+                                        // 服务端明确拒绝（分享被删 / 子目录没了）= 失效；
+                                        // 但 429/5xx/超时/登录态不是「明确拒绝」，一律不下结论（0）。
+                                        verdict = DeadShareVerdict(ex);
                                     }
                                     catch
                                     {
@@ -281,11 +301,12 @@ namespace GeZi
                                     verdict = 0;
                                 }
                             }
-                            catch (QuarkApiException)
+                            catch (QuarkApiException ex)
                             {
-                                // QuarkApiException 是服务端**明确拒绝**（分享不存在 / 已过期 /
-                                // 提取码被改 / 文件被删），它恰恰是「失效」最硬的证据。
-                                verdict = 2;
+                                // QuarkApiException 里既有「分享不存在 / 已过期 / 提取码被改」
+                                // 这种**明确拒绝**（失效最硬的证据），也有 429/5xx/超时/401。
+                                // 2026-12-04：交给同一份判据分开 —— 后者不再写进 state.json。
+                                verdict = DeadShareVerdict(ex);
                             }
                             catch
                             {
