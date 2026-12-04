@@ -1399,6 +1399,7 @@ namespace GeZi.Providers.Aliyun
             if (files == null || files.Count == 0)
                 return new List<DownloadLink>();
 
+            PanLoginGuard.RequireLogin(PanKind.Aliyun, HasLoginCredential, "获取自有文件直链");
             await EnsureAccessTokenAsync(cancel).ConfigureAwait(false);
 
             var result = new List<DownloadLink>();
@@ -1455,6 +1456,7 @@ namespace GeZi.Providers.Aliyun
             if (fileIds == null || fileIds.Count == 0)
                 return;
 
+            PanLoginGuard.RequireLogin(PanKind.Aliyun, HasLoginCredential, "删除网盘文件");
             await EnsureAccessTokenAsync(cancel).ConfigureAwait(false);
 
             // 先删一遍；失败的收集起来，最后统一抛 —— 不能删一半就静默返回。
@@ -1540,6 +1542,7 @@ namespace GeZi.Providers.Aliyun
         public async Task<IReadOnlyList<QuarkFileEntry>> ListOwnDirAsync(
             string parentId, CancellationToken cancel = default)
         {
+            PanLoginGuard.RequireLogin(PanKind.Aliyun, HasLoginCredential, "读取网盘目录");
             await EnsureDeviceSessionAsync(cancel).ConfigureAwait(false);
 
             if (string.IsNullOrEmpty(OwnDriveId))

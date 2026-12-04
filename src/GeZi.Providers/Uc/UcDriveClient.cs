@@ -310,6 +310,8 @@ namespace GeZi.Providers.Uc
             if (files == null || files.Count == 0)
                 return new List<DownloadLink>();
 
+            PanLoginGuard.RequireLogin(PanKind.Uc, HasLoginCredential, "获取自有文件直链");
+
             var fids = new List<string>();
             foreach (var f in files)
                 fids.Add(f.Fid);

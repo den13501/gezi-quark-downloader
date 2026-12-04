@@ -601,6 +601,7 @@ namespace GeZi.Providers.Quark
         {
             try
             {
+                RequireLogin("查询网盘容量");
                 var res = await RequestAsync(HttpMethod.Get, _apiBase + "/1/clouddrive/member",
                     new Dictionary<string, string> { { "pr", _pr }, { "fr", "pc" } });
                 Check(res, "查询网盘容量");
@@ -719,6 +720,7 @@ namespace GeZi.Providers.Quark
         /// <summary>取自己网盘目录的一页（对应 <see cref="ListDirAsync"/> 的第 page 页）。</summary>
         public async Task<DirPage> ListDirPageAsync(string pdirFid, int page)
         {
+            RequireLogin("读取网盘目录");
             var query = new Dictionary<string, string>
             {
                 { "pr", _pr }, { "fr", "pc" }, { "uc_param_str", "" },
@@ -757,6 +759,7 @@ namespace GeZi.Providers.Quark
         public async Task<string> SaveShareAsync(IList<string> fidList, IList<string> tokenList,
             string toPdirFid, string pwdId, string stoken)
         {
+            RequireLogin("转存分享文件");
             var query = new Dictionary<string, string>
             {
                 { "pr", _pr }, { "fr", "pc" }, { "uc_param_str", "" }, { "app", "clouddrive" },
@@ -788,6 +791,7 @@ namespace GeZi.Providers.Quark
         public async Task<object> QueryTaskAsync(string taskId, int timeoutSeconds = 300,
             CancellationToken ct = default(CancellationToken))
         {
+            RequireLogin("查询转存任务");
             int retry = 0;
             var deadline = DateTime.UtcNow.AddSeconds(timeoutSeconds);
             while (DateTime.UtcNow < deadline)
@@ -868,6 +872,7 @@ namespace GeZi.Providers.Quark
 
         public async Task<List<QuarkFileEntry>> ListDirAsync(string pdirFid, int maxPages = 40)
         {
+            RequireLogin("读取网盘目录");
             var merged = new List<QuarkFileEntry>();
             int page = 1;
             while (page <= maxPages)
@@ -903,6 +908,7 @@ namespace GeZi.Providers.Quark
 
         public async Task<string> PathFidAsync(string path)
         {
+            RequireLogin("查询网盘目录");
             var res = await RequestAsync(HttpMethod.Post, _apiBase + "/1/clouddrive/file/info/path_list",
                 new Dictionary<string, string> { { "pr", _pr }, { "fr", "pc" } },
                 new { file_path = new[] { path }, @namespace = "0" });
@@ -922,6 +928,7 @@ namespace GeZi.Providers.Quark
 
         public async Task<string> MkdirAsync(string path)
         {
+            RequireLogin("创建网盘目录");
             var res = await RequestAsync(HttpMethod.Post, _apiBase + "/1/clouddrive/file",
                 new Dictionary<string, string> { { "pr", _pr }, { "fr", "pc" }, { "uc_param_str", "" } },
                 new { pdir_fid = "0", file_name = "", dir_path = path, dir_init_lock = false });
@@ -957,6 +964,9 @@ namespace GeZi.Providers.Quark
         /// </param>
         public async Task<List<DownloadLink>> GetDownloadAsync(IList<string> fids, bool collectAll = false)
         {
+            // T19：未登录/游客直接挡掉 —— 发一个注定失败的请求只会得到 401，
+            // 上层还得从 401 反推「其实没登录」，不如在这里就说清楚。
+            RequireLogin("获取自有文件直链");
             if (collectAll) return await GetDownloadCollectAllAsync(fids).ConfigureAwait(false);
 
             var attempts = new[]
@@ -1211,6 +1221,7 @@ namespace GeZi.Providers.Quark
 
         public async Task DeleteAsync(IList<string> fids)
         {
+            RequireLogin("删除网盘文件");
             var res = await RequestAsync(HttpMethod.Post, _apiBase + "/1/clouddrive/file/delete",
                 new Dictionary<string, string> { { "pr", _pr }, { "fr", "pc" }, { "uc_param_str", "" } },
                 new { action_type = 2, filelist = fids, exclude_fids = new string[0] });
@@ -1219,6 +1230,7 @@ namespace GeZi.Providers.Quark
 
         public async Task PurgeRecycleAsync(IList<string> fids)
         {
+            RequireLogin("清理回收站");
             var fidset = new HashSet<string>(fids);
             var records = new List<string>();
             for (int page = 1; page <= 20; page++)

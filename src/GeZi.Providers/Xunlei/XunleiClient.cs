@@ -803,6 +803,7 @@ namespace GeZi.Providers.Xunlei
         {
             if (fileIds == null || fileIds.Count == 0)
                 return;
+            PanLoginGuard.RequireLogin(PanKind.Xunlei, !string.IsNullOrEmpty(_panToken), "删除网盘文件");
             await BatchDeleteAsync(fileIds, cancel).ConfigureAwait(false);
         }
 
@@ -832,6 +833,8 @@ namespace GeZi.Providers.Xunlei
         {
             if (files == null || files.Count == 0)
                 return new List<DownloadLink>();
+
+            PanLoginGuard.RequireLogin(PanKind.Xunlei, !string.IsNullOrEmpty(_panToken), "获取自有文件直链");
 
             var result = new List<DownloadLink>();
             foreach (var f in files)
