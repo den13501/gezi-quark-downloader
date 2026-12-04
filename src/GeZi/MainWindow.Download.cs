@@ -2055,7 +2055,7 @@ namespace GeZi
             var miss = new List<LinkTarget>();
             foreach (var t in pending)
             {
-                var hit = _linkCache.GetLink(t.Fid);
+                var hit = LinkCacheForAccount.GetLink(t.Fid);
                 if (hit != null) { urls[t.Fid] = hit; cached++; }
                 else miss.Add(t);
             }
@@ -2187,7 +2187,7 @@ namespace GeZi
 
             // ---- 写回缓存：本次取到的链 + 哈希在 TTL 内可被后续操作复用 ----
             foreach (var kv in urls)
-                _linkCache.PutLink(kv.Value);
+                LinkCacheForAccount.PutLink(kv.Value);
 
             return urls;
         }
@@ -2412,7 +2412,7 @@ namespace GeZi
             // 先看一眼能省一次接口调用。但注意：下载器**是因为旧链失败才来刷新**的，
             // 所以这里必须**绕过命中缓存**，否则会把同一条坏链再喂回去 → 死循环。
             // 因此不用 _linkCache.Get，而是直接取新链后刷新缓存。
-            _linkCache.Invalidate(item.Fid);
+            LinkCacheForAccount.Invalidate(item.Fid);
 
             List<DownloadLink> links;
             if (item.FromShare && (kind == PanKind.Aliyun || kind == PanKind.Xunlei))
@@ -2446,7 +2446,7 @@ namespace GeZi
                     {
                         // 重取链又转存了一份 —— 记下来（含落盘），终态一起删。
                         NoteStored(item, kind, hit2.StoredId);
-                        _linkCache.Put(item.Fid, hit2.DownloadUrl);
+                        LinkCacheForAccount.Put(item.Fid, hit2.DownloadUrl);
                         return hit2.DownloadUrl;
                     }
                 }
@@ -2485,7 +2485,7 @@ namespace GeZi
                         item.Token = freshToken;
                     }, ct).ConfigureAwait(false);
                 if (url != null)
-                    _linkCache.Put(item.Fid, url);   // 新链写回缓存，供后续同类操作复用
+                    LinkCacheForAccount.Put(item.Fid, url);   // 新链写回缓存，供后续同类操作复用
                 return url;
             }
             else
@@ -2517,7 +2517,7 @@ namespace GeZi
                     PanKind storedKind = item.StoredKind == default(PanKind) ? item.PanKind : item.StoredKind;
                     NoteStored(item, storedKind, hit.StoredId);
                 }
-                _linkCache.PutLink(hit);   // 新链写回缓存，供后续同类操作复用
+                LinkCacheForAccount.PutLink(hit);   // 新链写回缓存，供后续同类操作复用
             }
             return u;
         }

@@ -129,6 +129,7 @@ namespace GeZi.SelfTest
         Run("link_fetch_fanout", TestLinkFetchFanout);
         Run("aliyun_poll_backoff", TestAliyunPollBackoff);
         Run("resume_progress_signature", TestResumeProgressSignature);
+        Run("link_cache_scope", TestLinkCacheScope);
         Run("link_age_preswitch", TestLinkAgePreswitch);
         Run("pack_redact", TestPackRedactor);
         Run("h2_connections", TestH2Connections);
@@ -5498,6 +5499,32 @@ namespace GeZi.SelfTest
         /// 锁住两条性质：① 位置/结构变化一定改变签名（否则会漏存进度）；
         /// ② 完全没变时签名稳定（否则这个优化等于没做）。
         /// </summary>
+        /// <summary>
+        /// 直链缓存的账号隔离（2026-12-04）：缓存 key 只有 fid，而链是拿某个账号的凭证签出来的。
+        /// 换号/删号后只要有一处忘了 Clear，同一个 fid 就会命中另一个账号的链 ——
+        /// 以前靠「fid 是随机串」的数据巧合保证，现在按作用域显式隔离。
+        /// </summary>
+        private static void TestLinkCacheScope()
+        {
+            var cache = new LinkCache();
+
+            cache.Scope = "acc-A";
+            cache.Put("fid1", "https://a.example/1");
+            Check("linkcache.hit_same_scope", cache.Get("fid1") == "https://a.example/1", "同作用域要命中");
+
+            cache.Scope = "acc-B";
+            Check("linkcache.miss_other_scope", cache.Get("fid1") == null,
+                "换账号后绝不能命中旧账号的链");
+
+            cache.Scope = "acc-A";
+            Check("linkcache.no_resurrect", cache.Get("fid1") == null,
+                "跨作用域命中失败后不能又复活旧条目（宁可重取链）");
+
+            cache.Put("fid2", "https://a.example/2");
+            cache.Clear();
+            Check("linkcache.clear", cache.Get("fid2") == null, "Clear 之后必须未命中");
+        }
+
         private static void TestResumeProgressSignature()
         {
             var chunks = new List<Chunk>();

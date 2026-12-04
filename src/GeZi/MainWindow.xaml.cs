@@ -614,6 +614,24 @@ namespace GeZi
         private readonly LinkCache _linkCache = new LinkCache();
 
         /// <summary>
+        /// 直链缓存的**唯一**访问入口：每次读写前把当前账号指纹同步给缓存。
+        /// <para>
+        /// 🚨 2026-12-04：缓存 key 只有 fid，而链是拿某个账号的凭证签出来的 ——
+        /// 换号/删号后只要有一处忘了 Clear，同一个 fid 就会命中另一个账号的链。
+        /// 现在每条记录记住写入时的作用域，作用域不符直接当未命中（见 LinkCache.Scope）。
+        /// 所有读写都走这里，别再直接摸 <see cref="_linkCache"/>。
+        /// </para>
+        /// </summary>
+        private LinkCache LinkCacheForAccount
+        {
+            get
+            {
+                _linkCache.Scope = DirCacheAccountTag;
+                return _linkCache;
+            }
+        }
+
+        /// <summary>
         /// 2026-11-21：一旦确认「取多次也拿不到不同的直链」，本轮就不再尝试建池。
         /// <para>
         /// 取链是最容易被 23018 风控盯上的动作。凑不出 2 条唯一链时如果每次自愈都再打

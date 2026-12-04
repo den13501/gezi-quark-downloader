@@ -18,17 +18,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using GeZi.Core.Models;
-using GeZi.Core.Support;
-using GeZi.Providers;
-using GeZi.Providers.Quark;
-using GeZi.Providers.Uc;
-using GeZi.Providers.Aliyun;
-using GeZi.Providers.Xunlei;
-using GeZi.Providers.Shared;
-using GeZi.Providers.Qr;
 
-using GeZi.Services;
-namespace GeZi
+namespace GeZi.Core.Support
 {
     /// <summary>
     /// 直链短时缓存。沿用早期原型定下的 `LINK_TTL = 600`（10 分钟）。
@@ -45,7 +36,7 @@ namespace GeZi
     /// 线程安全：取链发生在 UI 线程的 async 流程里，但 DownloadScheduler 的
     /// 续传回调（LinkRefresher）在后台线程 —— 所以加锁保护。
     /// </summary>
-    internal sealed class LinkCache
+    public sealed class LinkCache
     {
         /// <summary>
         /// 直链缓存有效期（秒）。取自 <see cref="LinkLifetime.CacheSeconds"/>，
@@ -56,6 +47,8 @@ namespace GeZi
         private sealed class Entry
         {
             public string Url;
+            /// <summary>写入时缓存所处的账号作用域（见 <see cref="Scope"/>）。</summary>
+            public string Scope;
             public string Md5;
             public string Sha1;
             public string Sha256;
@@ -71,6 +64,32 @@ namespace GeZi
         /// </para>
         /// </summary>
         private const int MaxEntries = 4096;
+
+        /// <summary>
+        /// 账号作用域（2026-12-04）。缓存里的直链是**拿某个账号的凭证签出来的**，
+        /// 而 key 只有 fid —— 架构上从没设防过：换号/删号后只要有一处忘了 Clear，
+        /// 同一个 fid 就会命中另一个账号的链（夸克的 fid 是随机串，撞不上，
+        /// 但这是「靠数据巧合保证正确」）。
+        /// <para>
+        /// 现在每条记录记住自己写入时的作用域，作用域不同的直接当未命中；
+        /// 改作用域本身会清空缓存（旧链对新账号本来也用不了）。
+        /// 调用方必须每次读写前把当前账号指纹赋给它（见 MainWindow.SyncLinkCache）。
+        /// </para>
+        /// </summary>
+        public string Scope
+        {
+            get { return _scope; }
+            set
+            {
+                string next = value ?? "";
+                if (string.Equals(_scope, next, StringComparison.Ordinal))
+                    return;
+                _scope = next;
+                Clear();
+            }
+        }
+
+        private string _scope = "";
 
         private readonly Dictionary<string, Entry> _map =
             new Dictionary<string, Entry>(StringComparer.Ordinal);
@@ -93,6 +112,12 @@ namespace GeZi
                 Entry e;
                 if (!_map.TryGetValue(fid, out e))
                     return null;
+                if (!string.Equals(e.Scope, _scope, StringComparison.Ordinal))
+                {
+                    // 不是这个账号写的 → 当成没有。宁可多取一次链，也不能把别家的链喂给下载器。
+                    _map.Remove(fid);
+                    return null;
+                }
                 if ((DateTime.UtcNow - e.Stamp).TotalSeconds > TtlSeconds)
                 {
                     _map.Remove(fid);
@@ -128,6 +153,7 @@ namespace GeZi
                 _map[link.Fid] = new Entry
                 {
                     Url = link.DownloadUrl,
+                    Scope = _scope,
                     Md5 = link.Md5,
                     Sha1 = link.Sha1,
                     Sha256 = link.Sha256,
