@@ -15,7 +15,6 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
 using System.Threading;
@@ -117,7 +116,8 @@ public sealed class IfRangeValidator : IContentValidator
 
     public Task<VerifyOutcome> VerifyAsync(string path, HashExpectation expect, CancellationToken cancel)
     {
-        if (expect == null || expect.IsEmpty)
+        // ⚠️ 长度也算「有期望」：只给了期望长度、没给哈希时，仍然要跑一遍长度核对。
+        if (expect == null || (expect.IsEmpty && expect.ExpectedLength <= 0))
         {
             return Task.FromResult(VerifyOutcome.Skip("未校验（接口未提供哈希）"));
         }
@@ -132,6 +132,25 @@ public sealed class IfRangeValidator : IContentValidator
 
     private static VerifyOutcome VerifyCore(string path, HashExpectation expect, CancellationToken cancel)
     {
+        // 🚨🚨 2026-12：判定全部收敛到 <see cref="VerifyDecision.Decide"/>。
+        //
+        // 这里只负责<b>采集事实</b>（文件在不在、多长、各算法的摘要算没算出来、相不相等），
+        // 不负责下结论。原来「什么算通过」是 if-else 内联在这儿的，
+        // 于是「算不出摘要」被写成「不一致」、长度根本不看 —— 见 VerifyDecision 的注释。
+        var facts = new VerifyFacts
+        {
+            FileExists = true,
+            ActualLength = TryGetLength(path),
+            ExpectedLength = expect != null ? expect.ExpectedLength : 0,
+        };
+
+        // 长度不符是硬事实：先判掉，省掉白算一遍全量哈希（大文件要上百秒）。
+        if (facts.ExpectedLength > 0 && facts.ActualLength >= 0
+            && facts.ActualLength != facts.ExpectedLength)
+        {
+            return VerifyDecision.Decide(facts);
+        }
+
         // 🚨🚨 2026-11-14 改：**多算法全试，不再「取第一个非空的就算」**。
         //
         // 原来的写法是互斥 if-else：给了 Sha256 就只算 SHA-256，不符直接判 Warn，
@@ -145,32 +164,21 @@ public sealed class IfRangeValidator : IContentValidator
         // 现在：按可信度从高到低逐个试，**任一匹配就算通过**。
         // 代价控制：只有前一个不符才会算下一个；SHA-256 本身不可能错，
         // 所以「接口给了 sha256」的正常情况仍然只算一遍。
-        var attempts = new List<KeyValuePair<string, string>>(3);
-        if (!string.IsNullOrEmpty(expect.Sha256)) attempts.Add(new KeyValuePair<string, string>("SHA-256", expect.Sha256));
-        if (!string.IsNullOrEmpty(expect.Sha1)) attempts.Add(new KeyValuePair<string, string>("SHA-1", expect.Sha1));
-        if (!string.IsNullOrEmpty(expect.Md5)) attempts.Add(new KeyValuePair<string, string>("MD5", expect.Md5));
+        if (!string.IsNullOrEmpty(expect.Sha256)) facts.Probes.Add(new HashProbe { Algorithm = "SHA-256", Expected = expect.Sha256 });
+        if (!string.IsNullOrEmpty(expect.Sha1)) facts.Probes.Add(new HashProbe { Algorithm = "SHA-1", Expected = expect.Sha1 });
+        if (!string.IsNullOrEmpty(expect.Md5)) facts.Probes.Add(new HashProbe { Algorithm = "MD5", Expected = expect.Md5 });
 
-        if (attempts.Count == 0)
-        {
-            return VerifyOutcome.Skip("未校验（接口未提供哈希）");
-        }
-
-        var mismatches = new List<string>(attempts.Count);
-
-        for (int i = 0; i < attempts.Count; i++)
+        foreach (HashProbe probe in facts.Probes)
         {
             cancel.ThrowIfCancellationRequested();
-            string algorithm = attempts[i].Key;
-            string expected = attempts[i].Value;
 
-            string actual;
             try
             {
-                using (var hash = CreateHash(algorithm))
+                using (var hash = CreateHash(probe.Algorithm))
                 using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, HashBufferSize, FileOptions.SequentialScan))
                 {
                     byte[] digest = hash.ComputeHash(fs);
-                    actual = ToHex(digest);
+                    probe.Actual = ToHex(digest);
                 }
             }
             catch (OperationCanceledException)
@@ -179,31 +187,42 @@ public sealed class IfRangeValidator : IContentValidator
             }
             catch (Exception ex)
             {
-                // 单个算法算不出来（比如文件被独占）不值得判死，记下来试下一个
-                mismatches.Add(algorithm + " 计算失败：" + ex.Message);
+                // 单个算法算不出来（比如文件被独占）不值得判死，记下来试下一个。
+                // 注意这里**只记原因，不写 Actual** —— VerifyDecision 据此把
+                // 「一次比较都没发生过」判成「未校验」，而不是「不一致」。
+                probe.Actual = null;
+                probe.Error = ex.Message;
                 continue;
             }
 
             cancel.ThrowIfCancellationRequested();
 
-            if (string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
+            if (probe.Matched)
             {
-                // 任一算法匹配即通过。首选算法第一次就过 → Message 留空（走默认文案）；
-                // 靠后面的算法才匹配 → 把「哪个算法救回来的」写进 Message，便于排查。
-                if (i == 0 && mismatches.Count == 0)
+                // 首选算法就过、且前面没有失败记录 → 直接收敛（不必再算剩下的算法）。
+                // 其余情况留给 Decide 决定文案（它知道是第几个算法救回来的）。
+                if (ReferenceEquals(probe, facts.Probes[0]))
                 {
-                    return VerifyOutcome.Pass(algorithm);
+                    return VerifyDecision.Decide(facts);
                 }
-                return VerifyOutcome.Pass(algorithm + "（多算法复核，其余算法不符）");
+                break;
             }
-
-            mismatches.Add(algorithm + " 不一致（期望 " + expected + "，实际 " + actual + "）");
         }
 
-        // 全部算法都不符**不直接判失败**：网盘接口给的哈希可能只是上传时的元数据，
-        // 与实际下发内容不符（实测夸克就是这样）。标记 HashMismatch，
-        // 交给上层抽样逐字节复核后再定性。
-        return VerifyOutcome.Warn(string.Join("；", mismatches));
+        return VerifyDecision.Decide(facts);
+    }
+
+    /// <summary>读文件长度；读不到返回 -1（判定时按「长度未知」处理，不误判）。</summary>
+    private static long TryGetLength(string path)
+    {
+        try
+        {
+            return File.Exists(path) ? new FileInfo(path).Length : -1;
+        }
+        catch
+        {
+            return -1;
+        }
     }
 
     /// <summary>

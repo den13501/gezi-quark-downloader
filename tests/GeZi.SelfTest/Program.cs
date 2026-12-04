@@ -169,6 +169,8 @@ namespace GeZi.SelfTest
         Run("pending_canresume", TestPendingCanResume);
         Run("retry_policy", TestRetryPolicy);
         Run("verify_multi_algorithm", TestVerifyMultiAlgorithm);
+        Run("verify_decision", TestVerifyDecision);
+        Run("verify_expected_length", TestVerifyExpectedLength);
         Run("advisor_engine", TestAdvisorEngine);
         Run("update_asset", TestUpdateAsset);
             }
@@ -2078,6 +2080,142 @@ namespace GeZi.SelfTest
                 }, System.Threading.CancellationToken.None).GetAwaiter().GetResult();
                 Check("verify.no_hash_skip", none.Ok && none.Skipped,
                     "没有哈希时必须 Skip（不是失败）");
+            }
+            finally
+            {
+                try { if (System.IO.File.Exists(path)) System.IO.File.Delete(path); } catch { }
+            }
+        }
+
+        /// <summary>
+        /// 2026-12（T23）：判定收敛成纯函数后的回归。
+        ///
+        /// <para>
+        /// 钉死五类基本事实各自唯一的结果，外加一条最关键的反例：
+        /// <b>「算不出摘要」绝不能写成「不一致」</b> —— 后者会把一次临时的文件占用
+        /// 判成元数据不可信，进而让这个源文件以后永远跳过全量哈希。
+        /// </para>
+        /// </summary>
+        private static void TestVerifyDecision()
+        {
+            GeZi.DownloadEngine.Validation.VerifyFacts Facts(
+                long actual, long expected, params GeZi.DownloadEngine.Validation.HashProbe[] probes)
+            {
+                var f = new GeZi.DownloadEngine.Validation.VerifyFacts
+                {
+                    FileExists = true,
+                    ActualLength = actual,
+                    ExpectedLength = expected,
+                };
+                if (probes != null) f.Probes.AddRange(probes);
+                return f;
+            }
+
+            GeZi.DownloadEngine.Validation.HashProbe Probe(string algo, string expect, string actual, string error = "")
+            {
+                return new GeZi.DownloadEngine.Validation.HashProbe
+                {
+                    Algorithm = algo,
+                    Expected = expect,
+                    Actual = actual,
+                    Error = error,
+                };
+            }
+
+            // ① 哈希一致 → 通过，且必须是「有正面证据」
+            var hashOk = GeZi.DownloadEngine.Validation.VerifyDecision.Decide(
+                Facts(4096, 4096, Probe("SHA-256", "aabb", "aabb")));
+            Check("verifydec.hash_match",
+                hashOk.Ok && hashOk.Verified && !hashOk.Skipped && !hashOk.HashMismatch,
+                "哈希一致必须判通过，且 Verified=true（这是界面能写「已校验」的唯一依据）");
+
+            // ② 哈希不一致 → 交上层复核，不是「通过」
+            var hashBad = GeZi.DownloadEngine.Validation.VerifyDecision.Decide(
+                Facts(4096, 4096, Probe("SHA-256", "aabb", "ccdd")));
+            Check("verifydec.hash_mismatch",
+                hashBad.Ok && hashBad.HashMismatch && hashBad.NeedsReview && !hashBad.Verified,
+                "哈希不一致必须 HashMismatch=true 且 Verified=false（交给抽样复核，不能显示已校验）");
+
+            // ③ 无哈希 → 未校验，绝不能冒充通过
+            var noHash = GeZi.DownloadEngine.Validation.VerifyDecision.Decide(Facts(4096, 4096));
+            Check("verifydec.no_hash_skip",
+                noHash.Ok && noHash.Skipped && !noHash.Verified,
+                "没有哈希必须 Skip 且 Verified=false（「未校验」不等于「通过」）");
+
+            // ④ 长度不符 → 硬失败（哪怕哈希一致）
+            var shortFile = GeZi.DownloadEngine.Validation.VerifyDecision.Decide(
+                Facts(4095, 4096, Probe("SHA-256", "aabb", "aabb")));
+            Check("verifydec.length_mismatch",
+                !shortFile.Ok && !shortFile.HashMismatch,
+                "长度不符必须直接判失败（长度是唯一不依赖服务端元数据的硬事实），不能因为哈希对上就放行");
+
+            // ⑤ 空文件：空内容哈希一致 → 通过；期望长度非 0 → 失败
+            var emptyOk = GeZi.DownloadEngine.Validation.VerifyDecision.Decide(
+                Facts(0, 0, Probe("MD5", "d41d8cd98f00b204e9800998ecf8427e", "d41d8cd98f00b204e9800998ecf8427e")));
+            Check("verifydec.empty_file_pass",
+                emptyOk.Ok && emptyOk.Verified,
+                "空文件的空内容哈希一致时必须通过（不能把 0 字节当成「读失败」）");
+            var emptyBad = GeZi.DownloadEngine.Validation.VerifyDecision.Decide(Facts(0, 4096));
+            Check("verifydec.empty_file_expected_nonzero",
+                !emptyBad.Ok,
+                "空文件碰上非零期望长度必须判失败");
+
+            // ⑥ 🚨 核心反例：三个算法全部算不出来（一次比较都没发生）→ 未校验，不是不一致
+            var computeFailed = GeZi.DownloadEngine.Validation.VerifyDecision.Decide(
+                Facts(4096, 4096,
+                    Probe("SHA-256", "aabb", null, "文件被占用"),
+                    Probe("MD5", "ccdd", null, "文件被占用")));
+            Check("verifydec.compute_failure_not_mismatch",
+                computeFailed.Ok && computeFailed.Skipped && !computeFailed.HashMismatch && !computeFailed.Verified,
+                "全部算法计算失败必须判「未校验」，绝不能判「不一致」（否则会污染元数据不可信缓存）");
+
+            // ⑦ 一半算不出来、一半算出来但不符 → 仍然是不一致（真的比较过）
+            var partial = GeZi.DownloadEngine.Validation.VerifyDecision.Decide(
+                Facts(4096, 4096,
+                    Probe("SHA-256", "aabb", null, "文件被占用"),
+                    Probe("MD5", "ccdd", "eeee")));
+            Check("verifydec.partial_compare_mismatch",
+                partial.HashMismatch && partial.Ok,
+                "只要真的比较过一次且不符，就必须报不一致");
+        }
+
+        /// <summary>
+        /// 2026-12（T23）：真实文件上的长度判据 —— 哈希对但长度不对时必须拦下。
+        /// </summary>
+        private static void TestVerifyExpectedLength()
+        {
+            string path = System.IO.Path.Combine(
+                AppDomain.CurrentDomain.BaseDirectory,
+                "gezi_self_verify_len_" + Guid.NewGuid().ToString("N") + ".bin");
+            try
+            {
+                byte[] data = new byte[4096];
+                for (int i = 0; i < data.Length; i++) data[i] = (byte)(i % 251);
+                System.IO.File.WriteAllBytes(path, data);
+
+                string realMd5;
+                using (var md5 = System.Security.Cryptography.MD5.Create())
+                    realMd5 = BitConverter.ToString(md5.ComputeHash(data)).Replace("-", "").ToLowerInvariant();
+
+                var validator = GeZi.DownloadEngine.Validation.IfRangeValidator.Instance;
+
+                var lenOk = validator.VerifyAsync(path, new GeZi.DownloadEngine.Validation.HashExpectation
+                {
+                    Md5 = realMd5,
+                    ExpectedLength = data.Length,
+                }, System.Threading.CancellationToken.None).GetAwaiter().GetResult();
+                Check("verify.expected_length_pass",
+                    lenOk.Ok && lenOk.Verified,
+                    "长度与哈希都对时必须通过（不能因为新增长度判据就误杀正常文件）");
+
+                var lenBad = validator.VerifyAsync(path, new GeZi.DownloadEngine.Validation.HashExpectation
+                {
+                    Md5 = realMd5,
+                    ExpectedLength = data.Length + 1,
+                }, System.Threading.CancellationToken.None).GetAwaiter().GetResult();
+                Check("verify.expected_length_mismatch",
+                    !lenBad.Ok && !lenBad.HashMismatch,
+                    "哈希对但长度不符时必须判失败（尾部被追加/截断都算没下完）");
             }
             finally
             {

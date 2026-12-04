@@ -53,6 +53,16 @@ public sealed class HashExpectation
 
     public string Md5 { get; set; }
 
+    /// <summary>
+    /// 接口声明的文件长度；<b>0 表示未提供</b>（不参与判定）。
+    /// <para>
+    /// 🚨 2026-12 新增：原来长度完全不参与校验，于是「哈希相符但文件被尾部追加」和
+    /// 「没有哈希、文件短一截」两种情况都能报「完成」。长度是唯一不依赖服务端元数据的
+    /// 硬事实，必须给它一个位置。
+    /// </para>
+    /// </summary>
+    public long ExpectedLength { get; set; }
+
     public bool IsEmpty =>
         string.IsNullOrEmpty(Sha256) &&
         string.IsNullOrEmpty(Sha1) &&
@@ -82,6 +92,21 @@ public sealed class VerifyOutcome
     /// </para>
     /// </summary>
     public bool HashMismatch { get; set; }
+
+    /// <summary>
+    /// 有<b>正面证据</b>：真的算过哈希且相符（长度若提供也必须相符）。
+    /// <para>
+    /// 🚨 2026-12 新增，是界面/日志判断「能不能写『已校验』」的<b>唯一</b>正确判据。
+    /// 在此之前大家都只看 <see cref="Ok"/>，而 <c>Ok</c> 对「未校验」也是 true ——
+    /// 结果就是「没验证过」被当成「验证通过」显示。
+    /// </para>
+    /// </summary>
+    public bool Verified => Ok && !Skipped && !HashMismatch;
+
+    /// <summary>
+    /// 算过哈希但不符，需要上层抽样复核后再定性（不等于文件损坏）。
+    /// </summary>
+    public bool NeedsReview => Ok && HashMismatch;
 
     public static VerifyOutcome Pass(string algorithm)
     {
