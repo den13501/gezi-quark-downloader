@@ -217,6 +217,7 @@
 | UC 的 OpenSSL 通道补节流/退避 | `QuarkSession.SendWithRetryAsync<T>` 重载：发送与状态码由调用方给，语义与 HttpClient 通道一致；`<=0` 也算可重试 | UC 域名 100% 走 OpenSSL 桥，绕开了令牌桶和 5xx/429 退避 —— 「限流靠令牌桶」这个前提对 UC 一直是假的 |
 | `AllChunksDone` 环绕取样 | 记住「上次发现未完成片的下标」，下次从那里绕一圈（`TryFindUnfinishedChunk`，纯函数可测） | 收尾时几千片全完成、只剩几片在飞，每个空转 worker 每轮都从头扫几千个元素，正好压在最慢的收尾段 |
 | DPAPI 字段记忆化 | `ProtectField`/`UnprotectField` 两个方向各 4096 条的缓存，满了整体清空 | state.json「Load 整份→改→Save 整份」，2000 个任务一次保存 = 1.6 万次 DPAPI 往返；签名去重只减调用次数，减不掉单次成本 |
+| 续传快照「没进展就不写」 | `ProgressSignatureOf`（位置和+异或+片数+起止偏移）先算几微秒的签名，与上次相同就整轮跳过写盘；收尾保存永远真写，清空续传时签名归零 | 原来每 3 秒都遍历全表+排序+写盘+fsync，4096 片时几毫秒到几十毫秒全在下载线程上；收尾只剩几片在飞、CDN 卡住时纯浪费 |
 | 阿里转存省掉两次白跑 | ① `GeZi` 中转根目录 id 按客户端实例缓存（原来每个文件列一次根目录，20 文件 = 20 次请求，正好和 4 路并发一起撞限流）② 轮询从固定 1 秒×15 改成 120→240→480→960→1000ms 自适应，**总上限仍是 15 秒** | 实测转存通常 0.3~1 秒可见，固定 1 秒等于平均白等半秒、20 文件一批最坏 5 分钟 |
 | 阿里/迅雷批量取链并发化 | `LinkFetchFanout`：4 路有限并发（上限 8），结果按输入顺序、每文件独立成败；部分失败经 `DiagSink` 记一条 | 原来 `foreach + await` 串行，20 个文件 = 20 次 RTT；而且**一个文件失败整批作废**（`PostJsonAsync` 一抛就中断）。两家没有批量取直链接口，并发化是唯一能做的 |
 | 转存副本按 id 对账清理 | 迅雷 `handedOffIds` 逐个对账；阿里把 `storedFolder` 提到 try 外、catch 里补清理；清理统一 `CancellationToken.None` | 原来「有一个成功就算全部交接」，其余副本永不删；取消时用已置位的 token 去删，等于没删 |
@@ -234,7 +235,6 @@
 | `_settings` 直读改快照注入 | 几十处直接读全局设置 | 中 | 中 | M |
 | 集成测试宿主（T57 UI 部分） | 只有 `pan-probe` 无 UI 探针 | 高（唯一防回归手段） | 中 | L |
 | 交接文档进 CI 校验 | `docs/handoff` 是唯一权威但没人校验它与代码一致 | 低 | 低 | S |
-| `SaveResumeSnapshotAsync` 增量保存 | 每 3 秒遍历全部分片并排序，几千片时开销明显 | 中 | 中 | M |
 | **`LogStore.Append` 每行三次分配 + 一次 stat** | 每行 `new FileStream`+`new StreamWriter`+`new UTF8Encoding`，再加 `new FileInfo().Length`；下载 worker 线程同步抢全局锁 | 高 | 低 | S |
 | **`HistoryStore` 的 JSON 往返** | DPAPI 成本已由记忆化消除（见已做表）；剩下的「每次整份 JSON 序列化/反序列化」仍是 O(N)，2000 任务一次约几毫秒，暂不动 —— 再压只能改落盘时机，需真机验证 | 中 | 中 | M |
 | **`ResumePendingBatchAsync` 489 行** | 凭证解析 / 分享 ID 回溯 / 三种取链分支 / 线程重分配 / UI 编组全在一个方法里，只能真机组合验证 | 高 | 中 | L |
