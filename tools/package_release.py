@@ -302,6 +302,8 @@ def run_repo_health_checks(repo_root: str) -> None:
     空 catch 增加了、台账引用的文件改名了 —— 这两类腐坏如果没人看，
     下次排查就会照着错的线索走。
     """
+    import subprocess as _sp
+
     checks = [
         ("空 catch 门禁", "audit_empty_catch.py", ["--check"]),
         ("交接文档一致性", "check_handoff.py", []),
@@ -311,9 +313,10 @@ def run_repo_health_checks(repo_root: str) -> None:
         if not os.path.isfile(path):
             continue
         try:
-            proc = subprocess.run(
+            proc = _sp.run(
                 [sys.executable, path] + extra,
-                cwd=repo_root, capture_output=True, text=True, timeout=120)
+                cwd=repo_root, capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=120)
             tail = ""
             if proc.stderr:
                 lines = [ln for ln in proc.stderr.strip().splitlines() if ln.strip()]
