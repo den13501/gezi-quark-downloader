@@ -1996,7 +1996,18 @@ namespace GeZi
                     if (!string.IsNullOrEmpty(now)
                         && !string.Equals(now, accountKey, StringComparison.Ordinal)
                         && GeZi.Core.Support.AccountIdentity.Comparable(now, accountKey))
+                    {
+                        // 🚨 2026-12-04（T67）：账号切走了 ≠ 没有凭据。
+                        //   多账号并存时，A 账号的任务在 B 成为当前账号后仍在跑；
+                        //   这里原来一律 return null → 引擎退回任务快照里那份旧 Cookie，
+                        //   而快照的 __puus 早已轮换 → 401 → 界面报「登录已失效」。
+                        //   正确做法：回 AccountStore 找 A 自己的档案——切走时它被保存过，
+                        //   里面的 Cookie 至少和快照一样新，多数情况更新。
+                        string saved = TryCookieFromAccountStore(kind, accountKey);
+                        if (!string.IsNullOrEmpty(saved))
+                            return saved;
                         return null;
+                    }
                 }
 
                 if (kind == PanKind.Quark || kind == PanKind.Uc)
@@ -2019,6 +2030,36 @@ namespace GeZi
             {
                 return null;
             }
+        }
+
+        /// <summary>
+        /// 按账号指纹（<see cref="GeZi.Core.Support.AccountIdentity"/> 产出的 raw:/pus:/aid: 串）
+        /// 从账号档案里取该账号自己的 Cookie；找不到返回 null。
+        /// <para>
+        /// 🚨 2026-12-04（T67）：只用于「账号已切走、但该账号仍保存在本机」的续期场景。
+        /// 原来这种情况一律拿不到 Cookie，界面就报「登录已失效」，而用户只是切了账号。
+        /// 阿里/迅雷的指纹是 <c>aid:</c>（账号 id），档案里没有可用 Cookie → 返回 null，
+        /// 行为与原来一致（它们走 token 签名，本来就不该给 Cookie）。
+        /// </para>
+        /// </summary>
+        private string TryCookieFromAccountStore(PanKind kind, string accountTag)
+        {
+            if (string.IsNullOrEmpty(accountTag)) return null;
+            try
+            {
+                foreach (var p in AccountStore.LoadAll(kind))
+                {
+                    if (p == null || string.IsNullOrEmpty(p.Cookie)) continue;
+                    if (string.Equals(AccountStore.StableCookieFingerprint(p.Cookie), accountTag,
+                            StringComparison.Ordinal))
+                        return p.Cookie;
+                }
+            }
+            catch (Exception ex)
+            {
+                LogDetail("按账号档案取 Cookie 失败(" + kind + "): " + ex.Message);
+            }
+            return null;
         }
 
         private bool HasPanCredential(PanKind kind)

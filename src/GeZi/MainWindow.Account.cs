@@ -1198,6 +1198,11 @@ namespace GeZi
                 if (AccountStore.Remove(acc.PanKind, acc.Key, out removeError))
                 {
                     Log("已删除本机保存的账号「" + acc.DisplayName + "」");
+                    // 🚨 2026-12-04（T68）：删号必须连直链缓存一起清。
+                    //   缓存里的链是拿这个账号的凭证签出来的，账号删了它们照样能下载，
+                    //   等于「账号删了还能继续用」；而且缓存 key 只有 fid，
+                    //   同一文件换账号会直接命中旧链。删号是低频操作，整体清空最稳。
+                    _linkCache.Clear();
                     // 删的是当前账号 → 把配置里的 Cookie 一起清掉，否则"账号还在"
                     if (isCurrent)
                     {
