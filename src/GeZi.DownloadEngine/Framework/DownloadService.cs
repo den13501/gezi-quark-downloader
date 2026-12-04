@@ -627,8 +627,18 @@ public class DownloadService : AbstractDownloadService
         var isCancelled = state == DownloadStatus.Stopped;
         Package.IsSaveComplete = state == DownloadStatus.Completed;
         Status = state;
-        // 任务终态（完成/取消/失败）必须强制刷盘，不能因为处于暂停而跳过
-        await (Package?.Storage?.FlushAsync(force: true) ?? Task.FromResult(0)).ConfigureAwait(false);
+        // 任务终态（完成/取消/失败）必须强制刷盘，不能因为处于暂停而跳过。
+        // 🚨 2026-12-04（T07 配套修复）：这里**必须吞掉** FlushTimeoutException ——
+        //   本方法在「取消」「失败」两条路径上也会被调用，而刷盘超时是收尾路径的失败。
+        //   不吞的话，用户点取消会收到一条"刷盘超时"异常，把真实的取消原因盖掉。
+        try
+        {
+            await (Package?.Storage?.FlushAsync(force: true) ?? Task.FromResult(0)).ConfigureAwait(false);
+        }
+        catch (FlushTimeoutException flushEx)
+        {
+            _logger?.LogWarning("终态刷盘超时（已忽略，保留原终态 " + state + "）：" + flushEx.Message);
+        }
         await (_logger?.FlushAsync() ?? Task.FromResult(0)).ConfigureAwait(false);
         OnDownloadFileCompleted(new AsyncCompletedEventArgs(error, isCancelled, Package));
     }
@@ -1015,7 +1025,16 @@ public class DownloadService : AbstractDownloadService
         int okCount = 0;
         for (int i = 0; i < written.Length; i++) okCount += written[i];
 
-        await Package.Storage.FlushAsync(force: true).ConfigureAwait(false);
+        // 🚨 2026-12-04（T07 配套修复）：moov 优先是「锦上添花」，它自己的刷盘超时
+        //   绝不能把整条下载判死（本方法全程都按"不影响下载"处理）。
+        try
+        {
+            await Package.Storage.FlushAsync(force: true).ConfigureAwait(false);
+        }
+        catch (FlushTimeoutException flushEx)
+        {
+            _logger?.LogWarning("moov 优先：刷盘超时（不影响下载）：" + flushEx.Message);
+        }
 
         if (okCount == pieces)
         {
