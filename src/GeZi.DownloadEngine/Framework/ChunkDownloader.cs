@@ -208,6 +208,16 @@ internal class ChunkDownloader
         finally
         {
             _logger?.LogDebug($"分片 {Chunk.Id} 下载方法退出");
+
+            // 🚨 2026-12-04（优化）：退订配置变更。
+            //    原来只在构造里 +=、全工程没有一处 -=：
+            //    4096 片就是 4096 个委托挂在同一个 DownloadConfiguration 上，
+            //    而 PreemptRound 每 2 秒改一次 DynamicSlowThresholdBps 会全量广播 ——
+            //    每个 handler 第一句还无条件写一条 LogDebug（字符串拼接 + 日志队列），
+            //    并且把每个实例手里的 _sourceStream（已释放的连接）钉在内存里。
+            //    分片下载结束即退订，生命周期与实例一致。
+            try { _configuration.PropertyChanged -= ConfigurationPropertyChanged; } catch { }
+
             await Task.Yield();
         }
     }

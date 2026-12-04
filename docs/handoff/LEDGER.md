@@ -209,6 +209,8 @@
 |---|---|---|
 | `LinkCache` 容量治理 | 4096 条上限：先清过期、再按写入时间丢最旧 1/4 | 原来只写不清理，过期条目只在被再次访问时删；批量下几千个文件会留几千条永不访问的带签名 URL |
 | 日志去重字典上限 | 2048 个 key，超限整体清空一次 | `_logDupSince`/`_logDupCount` 只增不减，key 含文件名/路径；清空代价只是合并计数重来 |
+| 每线程 `Random` | `[ThreadStatic]` + Guid 种子 | 全局共享的 `Random` 非线程安全，并发会持续返回 0；`__dt` 恒 0 更像机器流量 |
+| `ChunkDownloader` 退订 | 分片下载结束时 `-=` `PropertyChanged` | 原来只在构造里 `+=`，4096 片 = 4096 个委托，每 2 秒全量广播 + 字符串分配 + 钉住已释放连接 |
 | `AtomicFile` 收口 | `AdvisorStore`/`FavoriteStore` 共用，失败写 `LogStore` | 消重 + 落盘失败不再静默 |
 | 包内清单与时间戳自检 | `verify_zip_package`，失败删包并非 0 退出 | 装错包是最难发现的一类问题 |
 
@@ -226,3 +228,13 @@
 | 集成测试宿主（T57 UI 部分） | 只有 `pan-probe` 无 UI 探针 | 高（唯一防回归手段） | 中 | L |
 | 交接文档进 CI 校验 | `docs/handoff` 是唯一权威但没人校验它与代码一致 | 低 | 低 | S |
 | `SaveResumeSnapshotAsync` 增量保存 | 每 3 秒遍历全部分片并排序，几千片时开销明显 | 中 | 中 | M |
+| **UC 请求绕过节流与 5xx 退避** | `QuarkSession.ThrottleAsync` 只在 `SendWithRetryAsync` 里调；`UcDriveClient`/`QuarkClient` 在 `NeedsOpenSsl` 时直接走 `RequestViaOpenSslAsync`（无节流、无重试），UC 域名 100% 命中 → 「限流靠令牌桶」这个前提对 UC 是假的 | 高 | 中 | S |
+| **迅雷转存清理漏洞** | 只要有一个文件取链成功就 `handedOff=true`，其余已转存文件永不被删；取消时还用已被取消的 token 去删、异常被吞 | 高 | 低 | S |
+| **阿里每文件建临时目录 + 15×1s 轮询** | 单文件 ≥6 请求、最坏 15 秒；20 文件一批最坏 5 分钟 | 高 | 中 | L |
+| **阿里/迅雷自有取链是 N+1** | 两个 `GetOwnDownloadLinksAsync` 都是 foreach 逐文件一发，夸克/UC 同一批只发 1 个 | 高 | 低 | M |
+| **`AllChunksDone()` 每次全表扫** | 收尾期每个空转 worker 每轮都调，3000 worker × 4096 片 ≈ 每秒数千万次元素访问，正好压在最慢的收尾段 | 高 | 低 | S |
+| **`ConcurrentStream` 合并缓冲每次 new 16~64MB** | 直接进 LOH，9.5GB 约 150 次，每次都可能触发阻塞式 GC | 高 | 中 | S |
+| **`HistoryStore` 每次变化整份读写** | 每帧 `SyncPending` 都要整份读+DPAPI 解密+加密写，2000 文件批次 O(N²)，全在 UI 线程 | 高 | 低 | M |
+| **`LogStore.Append` 每行三次分配 + 一次 stat** | 每行 `new FileStream`+`new StreamWriter`+`new UTF8Encoding`，再加 `new FileInfo().Length`；下载 worker 线程同步抢全局锁 | 高 | 低 | S |
+| **`ResumePendingBatchAsync` 489 行** | 凭证解析 / 分享 ID 回溯 / 三种取链分支 / 线程重分配 / UI 编组全在一个方法里，只能真机组合验证 | 高 | 中 | L |
+| **「给一条任务取直链」四份实现** | `OwnLinksAsync` / `FetchUrlsWithRetryAsync` / 续传循环 / `RefreshLinkAsyncForPending`，各自维护「哪家走哪个客户端」，UC 403 因此分别回归过一次 | 高 | 中 | L |

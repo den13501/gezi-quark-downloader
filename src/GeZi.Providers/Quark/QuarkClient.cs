@@ -39,7 +39,26 @@ namespace GeZi.Providers.Quark
         private readonly QuarkSession _session;
         private string _accountSig;
 
-        private static readonly Random Rng = new Random();
+        // 🚨 2026-12-04（优化）：Random 在 .NET Framework 里**不是线程安全的**。
+        //    同一个客户端实例会被多个批次并发使用（4 批 × 每批多分片），
+        //    并发 Next() 会破坏内部状态，之后可能持续返回 0 —— 而 __dt 是反爬参数，
+        //    恒为 0 反而更像机器流量（正是最不该出现的样子）。
+        //    改成每线程一个实例，种子用 Guid 保证同一毫秒内启动的线程不共享序列。
+        [ThreadStatic] private static Random _rng;
+
+        private static Random Rng
+        {
+            get
+            {
+                Random r = _rng;
+                if (r == null)
+                {
+                    r = new Random(Guid.NewGuid().GetHashCode());
+                    _rng = r;
+                }
+                return r;
+            }
+        }
 
         /// <summary>
         /// 这个客户端服务的网盘。
