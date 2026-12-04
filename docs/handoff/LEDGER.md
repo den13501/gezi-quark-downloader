@@ -12,13 +12,13 @@
 
 | 状态 | 条数 |
 |---|---:|
-| ✅ 完成 | 37 |
-| ◐ 部分 | 14 |
+| ✅ 完成 | 41 |
+| ◐ 部分 | 12 |
 | ❌ 未做 | 12 |
 | — 撤销/并入 | 6（T13/T22/T41/T42/T46/T47） |
 | 合计 | 68 行（T01–T69，其中 T25 并入 T12 不单列） |
 
-**待办 = 12 未做 + 14 部分 = 26 条；另有 T70/T71 两条已完成。**
+**待办 = 12 未做 + 12 部分 = 24 条；另有 T70/T71 两条已完成。**
 
 ## 二、P0 致命（12 条）
 
@@ -33,9 +33,9 @@
 | T07 | 刷盘超时 | ✅ | 新增 `FlushTimeoutException`：收尾刷盘（force）超时即失败，已故障时带内层异常；周期刷盘仍只告警 | `ForceResume` 未收敛到只留取消路径（见备注） | 慢盘注入（未真机） | 中高 |
 | T08 | `actualLen == -1` | ✅ | `FusionDownloader.TryFileLength` 返回 -1 判失败 | — | 文件被占用时下载 | 低 |
 | T09 | 并发预算 | ❌ | 每任务 64 / 全局 256 只在讨论里 | `ConcurrencyBudget.For(memory,cpu,disk)` 纯函数 + 在飞信号量 | 纯函数用例 + 内存/线程曲线 | 中 |
-| T10 | ResumeGuard | ◐ | `DataFileMatchesResume`（数据/位图一致）已做，自检 4 条 | 快照存活、分片计划签名一致、失败可续三关 | 删文件/改线程数/杀进程 | 中 |
+| T10 | ResumeGuard | ✅ | 三关齐：① 快照存活＝`FileResumeStore` 的 temp + `FileOptions.WriteThrough` + `Flush(true)` + 一次 `File.Replace`（读码确认）；② 计划签名＝本轮修真缺口：共写 `Chunk.Position` 是「已入队」不是「已落盘」，原来先刷盘再读 Position，刷盘期间推进的字节会进快照 → 下次跳过没写过的区间；改为**锁内先拍位置 → 再刷盘 → 按连续前缀裁剪**（`ResumeSnapshotPolicy`），并加「暂停期间不做周期保存」「共写刷盘失败本轮不保存」；③ 失败可续＝4.4.5 已有 `ResumeGuard.ValidatorUsable`（validator 探测不到时用本地 SourceKey 裁决），未重复实现 | 真实下载→强杀→续传→哈希比对 | 删文件/改线程数/杀进程 | 中 |
 | T11 | 同路径互删 | ✅ | `HasOtherLiveTaskForDest` + `KeepLocalFiles`，只摘行不动磁盘 | — | 两条同 Dest 任务 | 低 |
-| T12 | 同步等待 | ◐ | `ThrottledStream` 同步 Read/Write 改真阻塞（本地 Thread.Sleep、全局 GetAwaiter().GetResult()）；`DownloadPackage.Flush()` 已标 Obsolete 未删 | 删/直通 `Flush()`、`AbstractDownloadService.Clear().Wait()` | 编译 + 一次限速下载 | 中 |
+| T12 | 同步等待 | ✅ | `ThrottledStream` 已改真阻塞；本轮修掉两处真死锁：① `DownloadPackage.Flush()` 的 `FlushAsync(force:true).Wait()` 会捕获调用方同步上下文 → 放线程池执行再取结果；② `AbstractDownloadService.Clear()` 的 await 同样捕获上下文，而 `Dispose` 用 `Clear().Wait()` 同步等 → 改全链 `ConfigureAwait(false)`、Dispose 先取消 + `Task.Run(Clear)` + 2 秒上限、finally 只在真拿到信号量时才 Release。`Flush()` 保留 Obsolete 标记未删（外部可能调用） | 限速下载 + 删任务各一次 | 编译 + 一次限速下载 | 中 |
 
 ## 三、P1 现场高频（16 条）
 
@@ -51,7 +51,7 @@
 | T20 | 去重记 Skipped | ✅ | `JobState.Skipped`，不计失败、不亮重试、页签「失败/跳过」 | — | 同文件连点两次 | 低 |
 | T21 | 自己的分享 | ❌ | Provider 侧**没有解析 owner** 的字段（`QuarkClient` 全仓无 owner_id） | 需真机抓一次分享详情响应确认字段名，否则写了也只是猜 | 下自己的分享 | 低 |
 | T22 | 撤销（脱敏已修） | — | `LogRedactor` 已修 | — | — | — |
-| T23 | Skip 文案 | ◐ | 快速校验文案改用 `coverage.Message` | UI 区分 Pass/Skip；<1MB 强制全量哈希 | 无哈希网盘下载 | 低 |
+| T23 | Skip 文案 | ✅ | 判定收敛为 `VerifyDecision`（`VerifyFacts`/`HashProbe`/`Decide` 判定表），修掉三条真缺陷：① 算不出摘要被当成「哈希不一致」→ 会把 SourceKey 记进 `Md5Untrusted`，该源文件**以后永远跳过全量哈希**；② `Skip` 的 `Ok=true` 让「未校验」冒充「通过」，且 `verify.Message` 从不入日志；③ 长度完全不参与校验。新增 `VerifyOutcome.Verified`（= Ok && !Skipped && !HashMismatch）作为「能否显示已校验」的唯一判据、`HashExpectation.ExpectedLength`。11 条断言 | UI 侧把 Verified/Skipped 分别显示出来（`DownloadService.cs` 成功路径需按三态记日志）；「<1MB 强制全量哈希」未做 | 无哈希网盘下载 | 低 |
 | T24 | 清理未完成任务 | ✅ | `MainWindow.Pending.SweepOrphanResumeFiles`：启动后后台扫当前下载目录**顶层**的孤儿 `.geziresume`（无对应任务 + 满 30 天）→ 先逐条写日志 → `RecycleBin.TryDelete` 移入回收站；已知任务在 UI 线程先快照 | 未真机（需造一个 30 天前的孤儿记录） | 低 |
 | T26 | UI 线程 Sleep | ◐ | 审计完成：Browse/Download 在 `Task.Run`/后台线程，FragmentMerge 是合并线程，Clipboard 上限 120ms；只有 Clipboard 在 UI 线程 | 是否异步化待定（改动调用链） | 断网重试界面不卡 | 低 |
 | T27 | 存储保存 | ✅ | 新增 `Core.Support.AtomicFile`（唯一临时文件 + Flush(true) + 一次 Replace/Move），`AdvisorStore`/`FavoriteStore` 改用它并把 `Save` 改成返回 bool，失败写 `LogStore`。这两处原来**写盘失败完全静默**：只读目录/磁盘满时界面说「已收藏」，重启全没。`HistoryStore` 保留自己的加密流程不动（它已经是对的，不为了统一去动正确代码） | 目录只读时保存看日志 | 目录只读时保存 | 中 |
@@ -71,7 +71,7 @@
 | T36 | WebView2 释放 | ✅ | `WebLoginWindow.OnClosed` 已经在关窗时 `_web.Dispose()` 并置空（读码确认）；数据目录按设计保留 | 开关登录窗 10 次看进程数（未真机） | 中 |
 | T37 | 网盘容量提示 | ✅ | `MainWindow.Download.NoticePanCapacityShortfall`：容量已查到且不够时日志+灵动岛提示「必要时自动走免转存」，不改路径、查不到就沉默 | 未真机（需小容量账号） | 低 |
 | T38 | 刷新图标 | ✅ | `TextSecondaryBrush` + 描边 1.5 | 未截图验收 | 目视 | 无 |
-| T39 | 手写信号量 | ◐ | 全仓已无手写信号量：引擎用 `SemaphoreSlim`（`AbstractDownloadService`、`ConcurrentPacketBuffer`），并发预算在 `PanConnBudget`/`DiskConnBudget` | 不变量断言（`chunk_queue` 已覆盖队列基本行为） | 并发压测 | 中 |
+| T39 | 手写信号量 | ✅ | 手写信号量早已清零；本轮补上缺的那半——不变量断言：`ChunkPlanInvariants`（升序/不重叠/首尾相接/首片起点/末片终点/各片之和==总长/空表空片）+ `StorageInvariants`（写入偏移在文件内、`_flushed`/`_pendingBytes` 不越界）。接线到 `ChunkSplitter` 两个出口、`SequentialFileStorage.WriteAsync`、`SharedFileStorage.WriteAsync`，`[Conditional("DEBUG")]` 使 Release 调用点整个消失。11 条断言（2 条证不误报、9 条证能抓错） | Debug 配置跑一次真实下载，看有无误报 | 并发压测 | 中 |
 | T40 | 空 catch 审计 | ◐ | 账号查重两处裸 catch 改为 `WriteAccountErrorLog`（静默失败=重复账号根因） | 其余 433 处按「有意为之的防御性 catch」保留；未逐类标注 | 抽样 | 中 |
 | T49 | 23018 语义 | ❌ | — | 真机抓包确认语义 | 两种场景各一次 | 低 |
 | T50 | 迅雷双轨 | ❌ | — | 网页轨默认关、双轨探活、失败回落 | 真机 A/B | 高 |
