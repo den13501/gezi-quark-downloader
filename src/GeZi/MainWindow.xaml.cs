@@ -1185,6 +1185,10 @@ namespace GeZi
                 // 弹窗失败必须留下痕迹，否则用户只看到「没弹」而无从排查。
                 Log("未完成任务提示打开失败：" + ex.Message);
             }
+
+            // 2026-12-04（T24）：孤儿续传记录只在「本轮任务清单已确定」之后才扫，
+            // 否则会把还在恢复队列里的记录当成没人要的。全程后台线程 + 回收站。
+            try { SweepOrphanResumeFiles(); } catch (Exception ex) { LogDetail("清理孤儿续传记录未执行：" + ex.Message); }
         }
 
 

@@ -547,6 +547,98 @@ namespace GeZi
         }
 
 
+
+        /// <summary>
+        /// 清理**孤儿续传记录**（T24，2026-12-04）：目标文件对应的任务已经不存在、
+        /// 且 30 天没有动过的 `.geziresume`。
+        ///
+        /// <para>
+        /// 为什么不直接删：判据是我们自己推的（没有任务 + 够老），万一把一条还能续的记录
+        /// 判成孤儿，用户就永久丢了进度。所以：① 先逐条写日志，② 删除走**回收站**
+        /// （<see cref="GeZi.Core.Support.RecycleBin"/>），③ 只扫当前下载目录的**顶层**
+        /// （不递归几十万文件），④ 30 天以内一律不碰。
+        /// </para>
+        /// <para>
+        /// 跑在后台线程：目录可能有大量文件，启动路径上不能做重 I/O。
+        /// </para>
+        /// </summary>
+        private void SweepOrphanResumeFiles()
+        {
+            string outDir;
+            try { outDir = EffectiveOutDir(); }
+            catch { return; }
+            if (string.IsNullOrWhiteSpace(outDir)) return;
+
+            // UI 线程先把「已知任务」快照下来，后台线程只读这份快照。
+            var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                foreach (var t in _tasks)
+                {
+                    string d = t?.Job?.Dest;
+                    if (!string.IsNullOrEmpty(d)) known.Add(d);
+                }
+                var pending = HistoryStore.GetPending();
+                if (pending != null)
+                {
+                    foreach (var p in pending)
+                    {
+                        if (p != null && !string.IsNullOrEmpty(p.Dest)) known.Add(p.Dest);
+                    }
+                }
+            }
+            catch { }
+
+            var th = new Thread(() =>
+            {
+                try
+                {
+                    if (!Directory.Exists(outDir)) return;
+
+                    var orphans = new List<string>();
+                    foreach (string f in Directory.GetFiles(outDir, "*.geziresume"))
+                    {
+                        string dest = f.Substring(0, f.Length - ".geziresume".Length);
+                        if (known.Contains(dest)) continue;
+
+                        DateTime mtime;
+                        try { mtime = File.GetLastWriteTimeUtc(f); } catch { continue; }
+                        if ((DateTime.UtcNow - mtime).TotalDays < 30) continue;   // 30 天以内不碰
+
+                        orphans.Add(f);
+                    }
+
+                    if (orphans.Count == 0) return;
+
+                    LogFromWorker(string.Format(
+                        "发现 {0} 个超过 30 天、且没有对应任务的续传记录，将移入回收站（可在回收站还原）：",
+                        orphans.Count));
+                    foreach (string f in orphans)
+                        LogFromWorker("  - " + Path.GetFileName(f));
+
+                    int moved = 0, failed = 0;
+                    foreach (string f in orphans)
+                    {
+                        if (GeZi.Core.Support.RecycleBin.TryDelete(f)) moved++;
+                        else failed++;
+                    }
+
+                    LogFromWorker(string.Format(
+                        "续传记录清理完成：移入回收站 {0} 个{1}。",
+                        moved,
+                        failed > 0 ? "，失败 " + failed + " 个（被占用或权限不足，下次启动再试）" : ""));
+                }
+                catch (Exception ex)
+                {
+                    LogFromWorker("清理孤儿续传记录时出错：" + ex.Message);
+                }
+            });
+            th.IsBackground = true;
+            th.Name = "gezi-orphan-resume-sweep";
+            th.Start();
+        }
+
+
         private void ShowPendingOnStartup()
         {
             List<PendingTask> all;
