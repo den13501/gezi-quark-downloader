@@ -51,8 +51,10 @@ namespace GeZi
         private static void CloseWriterLocked()
         {
             if (_writer == null && _writerStream == null) return;
-            try { _writer?.Dispose(); } catch { }
-            try { _writerStream?.Dispose(); } catch { }
+            // 关句柄失败没有可做的事：文件可能已被外部删除、磁盘可能已掉线。
+            // 也不能在这里写日志 —— Append 的失败分支会调回本方法，日志会自激。
+            try { _writer?.Dispose(); } catch { /* 静默：见上 */ }
+            try { _writerStream?.Dispose(); } catch { /* 静默：见上 */ }
             _writer = null;
             _writerStream = null;
             _writerPath = null;
