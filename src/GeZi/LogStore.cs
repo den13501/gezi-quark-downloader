@@ -42,6 +42,45 @@ namespace GeZi
         private static string _path;
         private static bool _pathResolved;
 
+        /// <summary>长期持有的写句柄（见 <see cref="Append"/> 里 2026-12-04 的说明）。</summary>
+        private static FileStream _writerStream;
+        private static StreamWriter _writer;
+        private static string _writerPath;
+
+        /// <summary>关掉写句柄。滚动/归档/清空/删除之前**必须**先调，否则文件被自己占着。</summary>
+        private static void CloseWriterLocked()
+        {
+            if (_writer == null && _writerStream == null) return;
+            try { _writer?.Dispose(); } catch { }
+            try { _writerStream?.Dispose(); } catch { }
+            _writer = null;
+            _writerStream = null;
+            _writerPath = null;
+        }
+
+        /// <summary>确保写句柄指向 <paramref name="path"/>；失败返回 false（这一行丢掉）。</summary>
+        private static bool EnsureWriterLocked(string path)
+        {
+            if (_writer != null && string.Equals(_writerPath, path, StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            CloseWriterLocked();
+            try
+            {
+                // FileShare.ReadWrite：诊断包导出/用户用记事本打开时也能继续写
+                _writerStream = new FileStream(path, FileMode.Append, FileAccess.Write,
+                                               FileShare.ReadWrite);
+                _writer = new StreamWriter(_writerStream, new UTF8Encoding(false));
+                _writerPath = path;
+                return true;
+            }
+            catch
+            {
+                CloseWriterLocked();
+                return false;
+            }
+        }
+
         /// <summary>日志文件路径：优先与 config 同目录，取不到就退回 LocalAppData。</summary>
         public static string FilePath
         {
@@ -82,18 +121,30 @@ namespace GeZi
                     // 2026-12-04（针对「软件卡死」）：原来每写一行都 `new FileInfo().Length`
                     // 做一次 stat，还在全局锁里 —— 下载 worker 每写一条日志就多一次系统调用，
                     // UI 线程写日志时排在同一把锁后面。改成每 200 行看一次大小。
-                    if (++_linesSinceRoll >= 200)
+                    if (++_linesSinceRoll >= PerLineSizeCheckEveryLines)
                     {
                         _linesSinceRoll = 0;
                         RollIfTooBig(path);
                     }
-                    // FileShare.ReadWrite：诊断包导出/用户用记事本打开时也能继续写
-                    using (var fs = new FileStream(path, FileMode.Append, FileAccess.Write,
-                                                   FileShare.ReadWrite))
-                    using (var w = new StreamWriter(fs, new UTF8Encoding(false)))
+
+                    // 2026-12-04：句柄长期持有，不再一行一次 open/close。
+                    // 原来每行 `new FileStream` + `new StreamWriter` + `new UTF8Encoding`
+                    // 三次分配、两次系统调用（CreateFile/CloseHandle），全在**全局锁**里 ——
+                    // 512 并发的下载 worker 每写一条日志都要排队等这三下。
+                    // 每行仍然 Flush（见下），所以「强杀进程后最后一行还在」这条保证不变。
+                    if (!EnsureWriterLocked(path)) return;
+                    try
                     {
-                        w.Write(line);
-                        w.Write(Environment.NewLine);
+                        _writer.Write(line);
+                        _writer.Write(Environment.NewLine);
+                        // StreamWriter.Flush 会连底层 FileStream 一起刷到内核 —— 不靠关句柄保命
+                        _writer.Flush();
+                    }
+                    catch
+                    {
+                        // 磁盘满 / 文件被外部删掉 / 句柄失效：丢掉这一行，关掉句柄，
+                        // 下一行重新打开（拿不到就继续丢，绝不影响下载）。
+                        CloseWriterLocked();
                     }
                 }
             }
@@ -165,6 +216,10 @@ namespace GeZi
                     var fi = new FileInfo(cur);
                     if (!fi.Exists || fi.Length == 0) return;
                     if (fi.LastWriteTime.Date >= DateTime.Today) return;   // 今天写的，不动
+
+                    // 改名之前必须放下写句柄：Windows 上被我们自己占着的文件 move 不掉
+                    CloseWriterLocked();
+
                     string stamp = fi.LastWriteTime.ToString("yyyyMMdd");
                     string dir = Path.GetDirectoryName(cur);
                     string archive = Path.Combine(dir, "GeZi-" + stamp + ".log");
@@ -302,12 +357,20 @@ namespace GeZi
         /// <summary>距上次检查文件大小的行数（见 <see cref="Append"/> 的说明）。</summary>
         private static int _linesSinceRoll;
 
+        /// <summary>每写这么多行才 stat 一次日志文件大小。</summary>
+        private const int PerLineSizeCheckEveryLines = 200;
+
         private static void RollIfTooBig(string path)
         {
             try
             {
                 var fi = new FileInfo(path);
                 if (!fi.Exists || fi.Length <= MaxBytes) return;
+
+                // 自己正拿着写句柄：先关掉，否则下面 FileMode.Create 会跟自己打架，
+                // 而且旧的写位置在截断后已经失效。
+                CloseWriterLocked();
+
                 long keep = MaxBytes / 2;
                 long start = fi.Length - keep;
                 byte[] buf;
@@ -386,6 +449,8 @@ namespace GeZi
             {
                 lock (Gate)
                 {
+                    // 句柄在自己手上时删不掉（Windows 语义），先放下
+                    CloseWriterLocked();
                     if (File.Exists(path)) File.Delete(path);
                 }
             }
