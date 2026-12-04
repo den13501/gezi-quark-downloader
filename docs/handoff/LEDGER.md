@@ -227,6 +227,10 @@
 | 阿里/迅雷批量取链并发化 | `LinkFetchFanout`：4 路有限并发（上限 8），结果按输入顺序、每文件独立成败；部分失败经 `DiagSink` 记一条 | 原来 `foreach + await` 串行，20 个文件 = 20 次 RTT；而且**一个文件失败整批作废**（`PostJsonAsync` 一抛就中断）。两家没有批量取直链接口，并发化是唯一能做的 |
 | 转存副本按 id 对账清理 | 迅雷 `handedOffIds` 逐个对账；阿里把 `storedFolder` 提到 try 外、catch 里补清理；清理统一 `CancellationToken.None` | 原来「有一个成功就算全部交接」，其余副本永不删；取消时用已置位的 token 去删，等于没删 |
 | 分享探测三态化 | `ShareProbeClassifier`：先看 HTTP 状态码（408/429/5xx 可重试；401/403 算账号层面），再看**指向分享本身**的措辞；账号层面的句子（「登录态已失效」）先被 `LooksLikeAccountIssue` 挑走，分不清一律 `Unknown`。夸克/UC/阿里三家 `ProbeShareAsync` 换成它，空 token 也改 `Unknown` | 原来 `catch (QuarkApiException) → Invalid`，一次限流/5xx/超时/401 就把好分享写成「已失效」落进 state.json，重启照旧显示，用户只能重找链接；措辞判据若不区分主语，改密码会让所有任务一起变「已失效」 |
+| 日志落盘句柄常驻 | `LogStore` 长期持有 `FileStream`+`StreamWriter`，每行写完仍 `Flush`；滚动/跨天归档/清空先放下句柄再动文件，写失败关句柄下一行重开。本机对照（20000 行 × 67 字符）：**3351.2 ms / 193750 KB → 44.0 ms / 9 KB**，两份文件字节数一致 | 原来每行三次分配 + 两次系统调用，全在全局锁里；512 并发 worker 与 UI 线程排队抢同一把锁。上次只把 stat 降成每 200 行一次，open/close 还在 |
+| 迅雷探测收敛 | `XunleiClient.ProbeShareAsync` 的异常分支改为 `ShareProbeClassifier.FromApiException`；服务端 `error_description` 也不再「非空即失效」，只认指向分享本身的措辞 | 手写判据里 `Contains("失效")` 会把「登录态已失效」判成「链接已失效」，限流也没有分支 —— 与夸克/UC/阿里刚修掉的是同源问题，第四家不能留自己的版本 |
+| 提取码判据细化 | 分类器新增 `LooksPasscodeError`：提到提取码**且**明确说错误才算失效；「需要提取码才能访问」是还没给码 → `Unknown` | 原来「提到提取码」就判 Invalid：用户没填码，界面直接说分享没了 |
+| 取链路线判据纯函数化 | 新增 `GeZi.Core.Support.LinkRoutePolicy`：`IsProviderKind` / `ChannelOf` / `Decide` / `DecideRefresh`，四份取链实现改调它，`OwnIsQuarkLike`/`UsesProvider` 也由它派生；15 条 `route.*` 断言 | 同一判据在四份实现里各写一遍，且写成过 `PanKind != 0` 与 `== Aliyun || == Xunlei` 两种互相矛盾的形态，对 UC 结论相反 —— 2026-11-02 的 UC 续传 403 就是这么来的（只有一份改对了） |
 
 ### 待做（按收益/风险排序）
 
@@ -240,17 +244,16 @@
 | `_settings` 直读改快照注入 | 几十处直接读全局设置 | 中 | 中 | M |
 | 集成测试宿主（T57 UI 部分） | 只有 `pan-probe` 无 UI 探针 | 高（唯一防回归手段） | 中 | L |
 | 交接文档进 CI 校验 | `docs/handoff` 是唯一权威但没人校验它与代码一致 | 低 | 低 | S |
-| **`LogStore.Append` 每行三次分配 + 一次 stat** | 每行 `new FileStream`+`new StreamWriter`+`new UTF8Encoding`，再加 `new FileInfo().Length`；下载 worker 线程同步抢全局锁 | 高 | 低 | S |
 | **`HistoryStore` 的 JSON 往返** | DPAPI 成本已由记忆化消除（见已做表）；剩下的「每次整份 JSON 序列化/反序列化」仍是 O(N)，2000 任务一次约几毫秒，暂不动 —— 再压只能改落盘时机，需真机验证 | 中 | 中 | M |
 | **`ResumePendingBatchAsync` 489 行** | 凭证解析 / 分享 ID 回溯 / 三种取链分支 / 线程重分配 / UI 编组全在一个方法里，只能真机组合验证 | 高 | 中 | L |
-| **「给一条任务取直链」四份实现** | `OwnLinksAsync` / `FetchUrlsWithRetryAsync` / 续传循环 / `RefreshLinkAsyncForPending`，各自维护「哪家走哪个客户端」，UC 403 因此分别回归过一次 | 高 | 中 | L |
+| **「给一条任务取直链」四份实现合并** | 判据已收敛（`LinkRoutePolicy`，2026-12-04 已做），**四段实现里重复的重试/兜底/缓存逻辑**仍各一份：`OwnLinksAsync` / `FetchUrlsWithRetryAsync` / 续传循环 / `RefreshLinkAsyncForPending` | 高 | 中 | L |
 | **夸克/UC 转存失败不降级免转存** | 非容量类失败（接口报错、目录里已有同名）仍整条失败，不走 `get_share_link_download_url`；需先确认该接口对哪些文件有效 | 中 | 中（接口可用性未抓包） | M |
 
 ## 十四、用户反馈三症状：根因与处置（2026-12-04）
 
 | 症状 | 根因（按证据强度排序） | 处置 |
 |---|---|---|
-| **卡死，但下载还在进行** | ① `Dispose().Clear().Wait()` 同步上下文死锁（**已修**）；② UI 线程被持久化 IO 拖住：`HistoryStore` 每次待续变化整份读+DPAPI 解密+加密写（**DPAPI 部分已修**：字段记忆化；剩下的 JSON 往返待评估）；③ `LogStore.Append` 每行 `new FileInfo().Length` 一次 stat + `new FileStream`/`StreamWriter`/`UTF8Encoding` 三次分配，且**全局锁**与下载 worker 抢（**本轮降频**：每 200 行才 stat） | 死锁已修；日志 stat 降频；`HistoryStore` 内存缓存列入待做 |
+| **卡死，但下载还在进行** | ① `Dispose().Clear().Wait()` 同步上下文死锁（**已修**）；② UI 线程被持久化 IO 拖住：`HistoryStore` 每次待续变化整份读+DPAPI 解密+加密写（**DPAPI 部分已修**：字段记忆化；剩下的 JSON 往返待评估）；③ `LogStore.Append` 每行 `new FileInfo().Length` 一次 stat + `new FileStream`/`StreamWriter`/`UTF8Encoding` 三次分配，且**全局锁**与下载 worker 抢（**已修**：stat 降到每 200 行一次；2026-12-04 再改成句柄常驻，实测 76 倍提速） | 死锁已修；日志 stat 降频；`HistoryStore` 内存缓存列入待做 |
 | **开启软件后网络卡顿** | 启动瞬间四家**串行**校验（每家 1.5~3 秒，夸克/UC 走 OpenSSL 桥更慢），与首屏渲染、更新检查、自动续传同时抢网络/CPU | **本轮**：校验延后 2.5 秒再跑，错开启动高峰 |
 | **内存占用过高** | ① `LinkCache` 只写不清理（**已修**：4096 上限）；② 日志去重字典只增不减（**已修**：2048 上限）；③ `ChunkDownloader` 订阅 `PropertyChanged` 从不退订，4096 片=4096 个委托并钉住已释放连接（**已修**）；④ UI 日志队列无上限，生产快于消费时无界堆积（**本轮修**：20000 条上限）；⑤ `ConcurrentStream` 合并缓冲每次 new 16~64MB 直接进 LOH（**已修**：4MB 复用片） | 5 项已修 |
 
