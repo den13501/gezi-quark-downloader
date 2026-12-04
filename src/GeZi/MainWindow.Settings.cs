@@ -794,9 +794,12 @@ namespace GeZi
                 string media = DiskMedia.Describe(kind) + (usb ? "，走 USB 总线" : "");
 
                 AppDialog.Show(this,
+                    // 2026-12-04（T52）：原来这里写「落盘方式：共写（先按大小预分配，再分段写入）」——
+                    // 落盘方式早就下架成恒共写、设置页也没有对应控件了，
+                    // 这句话会让人以为「是不是有个模式我没设」。改成说明「不需要选」。
                     "下载目录已改为：" + dir + Environment.NewLine
                         + "检测到：" + media + Environment.NewLine
-                        + "落盘方式：共写（先按大小预分配，再分段写入）。",
+                        + "写入方式：自动，按文件大小分段写入（不需要选择模式）。",
                     "磁盘检测", MessageBoxButton.OK);
             }
             catch (Exception ex)
