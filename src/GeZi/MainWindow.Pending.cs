@@ -1260,7 +1260,7 @@ namespace GeZi
             // 🚨 2026-11-02：兜底也走**探活版**，别直接拿配置快照。
             //   快照里的 __puus 可能已过期（约 3 小时轮换），
             //   直接用会签出无效直链 → CDN 403。
-            if (_activeKind == PanKind.Quark || _activeKind == PanKind.Uc)
+            if (OwnIsQuarkLike)
             {
                 var fresh = await EnsureLiveQuarkClientAsync(_activeKind, CancellationToken.None)
                     .ConfigureAwait(true);
@@ -1275,8 +1275,7 @@ namespace GeZi
             // ⚠️ 只在**当前账号是夸克系**时才用夸克 Cookie 建客户端；
             //    登录着阿里/迅雷时 _settings.Cookie 可能是空的或别的账号的，
             //    硬拿它建夸克客户端只会制造一个必然失败的请求。
-            if (!string.IsNullOrEmpty(_settings.Cookie)
-                && (_activeKind == PanKind.Quark || _activeKind == PanKind.Uc))
+            if (!string.IsNullOrEmpty(_settings.Cookie) && OwnIsQuarkLike)
             {
                 try
                 {

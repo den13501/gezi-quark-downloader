@@ -868,7 +868,9 @@ namespace GeZi
             if (!FromShare)
                 return PendingSource.OwnDrive;
 
-            if (PanKindValue == 2 || PanKindValue == 3)
+            // 2026-12-04：判据改用 LinkRoutePolicy（与四份取链实现同一份）——
+            // 这里原来是 `PanKindValue == 2 || == 3`，同一个事实的第 N 份拷贝。
+            if (LinkRoutePolicy.IsProviderKind(PanKindValue))
                 return PendingSource.ShareProvider;
 
             return string.IsNullOrEmpty(SavedFid)
