@@ -158,7 +158,7 @@
 
 ### 5. `ResumePendingBatchAsync` 拆分
 
-**现状**：`MainWindow.Pending.cs:1532` 起，**约 610 行**（台账旧记 489，已增长），到 `:2140` 左右。内含：账号指纹校验、45 秒 `CancellationTokenSource`、四条取链分支、线程分配 `myAlloc/allocIdx`、失败原因与跳过列表、`needReparse` 收集、UI 编组。
+**现状**：`MainWindow.Pending.cs:1532-2133`，**602 行**。台账旧记的 489 是旧版本的真实值，不是口径差异 —— 审计逐版量过：`c28fca5`/`e3d511c` 时 490 行，`c8b90bd`（存量直链落盘）一口气加到 589 行，本轮又 +3。增长主因是「存量直链兜底」整段（1863-1886）塞进了单任务流程中段。内含：账号指纹校验、45 秒 `CancellationTokenSource`、四条取链分支、线程分配 `myAlloc/allocIdx`、失败原因与跳过列表、`needReparse` 收集、UI 编组。
 
 **难点**：十几个局部变量被多个段落共享（`captured`、`allocIdx`、`knownSizes`、`skipped`、`needReparse`、`client`、`failWhy/failLogin/accHint`），直接拆会变成十几个 `out` 参数 —— 那是拿一种屎山换另一种。
 
@@ -172,7 +172,7 @@
 
 ### 6. 拆 `MainWindow`
 
-**现状**：13 个 partial，共 **24575 行**：`Download 3074 / Pending 2704 / Tasks 2686 / Account 2532 / Browse 2200 / xaml 2041 / Log 1366 / History 1038 / Settings 972 / Misc 940 / QrLogin 928 / Favorites 857 / Island 450`。
+**现状**（审计实测，2026-12-04）：**22 个 partial + 1 个主文件，共 24575 行 / 494 个方法 / 165 个字段**。最大的几个：`Download 3074 / Pending 2704 / Tasks 2686 / Account 2532 / Browse 2200 / xaml 2041（其中 98 个字段声明 + 493 行构造函数）/ Log 1366`。这两个数都比台账旧记的大（旧记「1905 行 + 12 个 partial」）。
 
 **问题**：不是「文件长」，而是**共享可变状态太多** —— 十几个 partial 都在改 `_client`/`_ownProvider`/`_panKind`/`_activeKind`/`_settings`，任何拆分都要先冻结这些状态。
 
@@ -187,7 +187,7 @@
 
 ### 7. 拆 `DownloadService`（4012 行）/ `FusionDownloader`（1979 行）
 
-**现状**：调度、续传、校验、清理、事件、统计混在一个类里；`DownloadService.cs` 现在 **4012 行**（台账旧记 3888）。
+**现状**：调度、续传、校验、清理、事件、统计混在一个类里；`DownloadService.cs` 实测 **4013 行 / 57 个方法 / 27 个字段**（台账旧记 3888）。注意：引擎侧的**持久化已经抽成 Store 了**（`Resume/IResumeStore.cs` 接口 + `FileResumeStore` 实现 + `NullResumeStore` 空实现，经 `DownloadConfiguration` 注入），剩下的是「判定与状态构造」，不是「把持久化抽出去」。
 
 **改法（最小第一步）**：把「收尾校验与清理」抽成 `CompletionAuditor`（已有 `CompletionAudit` 雏形），把「分片记账」抽成 `ChunkLedger`。
 
@@ -326,3 +326,44 @@
 | 四份取链实现 | 五段（还有 `OwnLinksForKindAsync`，`Download.cs:2581`） |
 | 日志入口都在 `MainWindow.Log.cs` | 汇聚点在 `MainWindow.Download.cs:98` 的 `EnqueueLog` |
 | `SpeedTier` 天花板 2048/4096 | 实际 512/1024/3000（已改注释，提交 `e2b940c`） |
+
+### 6.5 拆分边界（智能体 27）
+
+**三个数都不对**（按实测改正，上文已同步）：
+
+| 项 | 旧说法 | 实测 |
+|---|---|---|
+| `MainWindow.xaml.cs` | 约 1905 行 | **2041 行** |
+| partial 数 | 12 个 | **22 个** |
+| MainWindow 总量 | 约 2 万行 | **24575 行 / 494 方法 / 165 字段** |
+| `DownloadService.cs` | 3888 行 | **4013 行 / 57 方法 / 27 字段** |
+
+**为什么拆了 22 个文件还是拆不动**：`MainWindow.xaml.cs` 里 966 行是注释、727 行是代码，主体是 **98 个字段声明 + 493 行构造函数**。也就是说，它几乎不承载逻辑，承载的是**状态**；按方法拆 partial 拆的是方法，状态没动。
+
+**三个「谁都改」的公共可变状态**（拆不动的根因）：
+1. `_settings`：18 个文件读、**10 个文件就地改**，394 处属性访问里 **100 处是赋值**；
+2. pan/share 上下文簇：11 个字段、8 个 partial 共同读写，本质是「当前浏览哪家 / 当前分享属于哪家 / 当前登录是哪家」三个维度混在 11 个字段里，**没有类型**；
+3. `_pendingLightSig` / `_pendingSuppress`：声明在 `xaml.cs`，却被 `Download.cs`、`Tasks.cs`、`Pending.cs` 三处直接改 —— 典型的「partial 之间隐式依赖」，编译器不报错。
+
+**依赖链与 AGENTS.md 不一致**（需要你知道）：`AGENTS.md:12` 写的是 `Core ← DownloadEngine ← Providers ← Application ← GeZi`，但 csproj 实测 `GeZi.Application`、`GeZi.DownloadEngine`、`GeZi.Providers` **各自只引用 Core**，三者是兄弟关系。这直接决定「抽出来的类放哪个项目」。我没有改 AGENTS.md（那是你的铁律文件），先记在这里。
+
+**最小第一步（推荐）**：只抽「纯数据/纯判定」，不动 UI 结构 —— `ThreadAllocator` 已抽；接着抽 `PendingSourceRules`、`RetryDecision`、`ShareUrlRules`。每抽一个，`MainWindow` 里只留一行转发。
+
+### 6.6 续传拆分（智能体 28）
+
+**段落地图**：602 行切成 18 段（S1 前置门 → S18 finally），每段的起止行号、依赖的局部变量、是否 await 都列了。三个结构性事实：
+
+1. **45 秒是单条超时，不是整批**：`using` 从 1628 包到 1965，catch 在外，所以一条超时只跳一条；
+2. **线程落点不一致**：1836 是全方法**唯一**没有 `ConfigureAwait(false)` 的 await，夸克/UC 自有分支之后的代码跑在 UI 线程，其余三个分支在线程池；
+3. **`captured`（1958）是冗余的**：C# 5+ 闭包捕获不会串，删掉不改语义。
+
+**真正的难点是三个耦合**：
+- `p` 是**可变落盘记录**，五个分支都会写它（PwdId/Passcode/StartFid/Stoken/Token/Size/ResumeHint）—— 抽方法时若克隆或按值传，写回就丢，而且只在**下次重启**才暴露成「又要重新解析分享」；
+- `client` 是**跨任务、所有权不明**的可变引用（借来的不能 Dispose；1754 自建的既没进缓存也没人 Dispose）；
+- `alloc` 是**按原下标的位置契约**（改成遍历「成功列表」会整体错位，正是 2026-11-02「只剩 4 路」那个 bug 的形态）。
+
+**方案**：两个对象而不是一个大 ctx —— 批次级 `ResumeContext`（Tasks/PreAlloc/Client）+ 单条 `PendingResolve`（Url/Size/FailWhy/FailLogin/AccHint/NeedReparse/Skip/Cached）。不变式（今天成立，可作断言）：**每条任务恰好落在 {Jobs, Skipped, NeedReparse} 之一**，守恒日志 `Jobs + Skipped + NeedReparse == Tasks.Count`。
+
+**迁移 5 步**，从第 2 步开始能加断言（`ResumeRoutePolicy` 纯函数，16 组真值表）；第 3 步起是函数级搬运，只能靠真机 + 守恒日志。
+
+**它指出的一个已存在文案漂移**（我本轮改动带来的副作用，记录在案）：`f7a95c3` 之后，夸克自有网盘的 45 秒取消会被 `QuarkClient` 转译成 `QuarkApiException`，用户看到「请求已取消（上层超时或终止）」，而不是原来那句「45 秒无响应」。两条都诚实，但文案不统一，下次改文案时一起收。
