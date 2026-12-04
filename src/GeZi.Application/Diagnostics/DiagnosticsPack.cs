@@ -138,7 +138,11 @@ namespace GeZi.Services
                         || kv.Key.StartsWith("落盘方式", StringComparison.Ordinal)
                         || kv.Key.StartsWith("并发连接数", StringComparison.Ordinal)
                         || kv.Key.StartsWith("全局连接预算", StringComparison.Ordinal)
-                        || kv.Key.StartsWith("当前网盘", StringComparison.Ordinal))
+                        || kv.Key.StartsWith("当前网盘", StringComparison.Ordinal)
+                        // 2026-12-04：资源快照放摘要第一屏 —— 用户报「内存高/卡」时，
+                        // 打开包就该看到工作集、句柄、线程这几个数，不用去 info.txt 里翻。
+                        || kv.Key.StartsWith("资源快照", StringComparison.Ordinal)
+                        || kv.Key.StartsWith("最近慢操作", StringComparison.Ordinal))
                     {
                         sb.Append(kv.Key).Append(": ").Append(kv.Value ?? "").Append('\n');
                     }
