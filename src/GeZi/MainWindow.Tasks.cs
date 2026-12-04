@@ -2040,7 +2040,7 @@ namespace GeZi
                     }
                 }
 
-                if (kind == PanKind.Quark || kind == PanKind.Uc)
+                if (LinkRoutePolicy.ChannelOf(kind) == LinkChannel.QuarkLike)
                 {
                     // 与 DownloadCookie 的语义对齐：优先用**这家网盘的客户端**里的活会话
                     //（分享时它是 ShareClient，自有网盘时是 _client，两者都按 kind 取得到）
@@ -2231,7 +2231,7 @@ namespace GeZi
                 long used;
                 long total;
 
-                if (kind == PanKind.Quark || kind == PanKind.Uc)
+                if (LinkRoutePolicy.ChannelOf(kind) == LinkChannel.QuarkLike)
                 {
                     QuarkClient c;
                     if (!_quarkCache.TryGetValue(kind, out c) || c == null)
@@ -2392,7 +2392,7 @@ namespace GeZi
                             continue;
                         bool ok = false;
                         string nick = "";
-                        if (kind == PanKind.Quark || kind == PanKind.Uc)
+                        if (LinkRoutePolicy.ChannelOf(kind) == LinkChannel.QuarkLike)
                         {
                             string cookie = kind == PanKind.Quark ? _settings.Cookie : _settings.UcCookie;
                             // 🚨 刻意不用 using：验证通过的实例要留下来做「启动预热」，

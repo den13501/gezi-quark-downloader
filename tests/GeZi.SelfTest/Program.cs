@@ -5599,6 +5599,12 @@ namespace GeZi.SelfTest
             Check("route.xunlei_is_provider",
                 LinkRoutePolicy.ChannelOf(PanKind.Xunlei) == LinkChannel.Provider,
                 "迅雷走 provider");
+            Check("route.no_save_only_quark_like",
+                LinkRoutePolicy.SupportsNoSaveDirectLink(PanKind.Quark)
+                && LinkRoutePolicy.SupportsNoSaveDirectLink(PanKind.Uc)
+                && !LinkRoutePolicy.SupportsNoSaveDirectLink(PanKind.Aliyun)
+                && !LinkRoutePolicy.SupportsNoSaveDirectLink(PanKind.Xunlei),
+                "免转存直链只有夸克/UC 有；这是与通道判据并列的另一个事实，不能合并");
             Check("route.int_overload_matches_enum",
                 LinkRoutePolicy.ChannelOf(1) == LinkChannel.QuarkLike
                 && LinkRoutePolicy.ChannelOf(3) == LinkChannel.Provider,

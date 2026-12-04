@@ -89,6 +89,19 @@ namespace GeZi.Core.Support
             return IsProviderKind((PanKind)panKindValue);
         }
 
+        /// <summary>
+        /// 这条网盘支不支持「免转存直链」（游客额度那条路）。
+        /// <para>
+        /// ⚠️ 与 <see cref="IsProviderKind"/> 今天恰好是同一个集合，但这是**另一个事实**：
+        /// 哪天阿里/迅雷开放了免转存直链，只该改这里，不该顺手把通道判据一起改掉 ——
+        /// 两件事耦合在一起，就是又一个「改一处、漏一处」的源头。
+        /// </para>
+        /// </summary>
+        public static bool SupportsNoSaveDirectLink(PanKind kind)
+        {
+            return kind == PanKind.Quark || kind == PanKind.Uc;
+        }
+
         /// <summary>这条网盘属于哪条通道。</summary>
         public static LinkChannel ChannelOf(PanKind kind)
         {

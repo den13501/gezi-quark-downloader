@@ -1732,7 +1732,7 @@ namespace GeZi
             {
                 // 🚨 文案按网盘区分：阿里/迅雷必须转存才有直链，扯「游客额度」纯属误导；
                 //    夸克/UC 才有免转存（游客额度）这条路。
-                bool canFree = srcKind == PanKind.Quark || srcKind == PanKind.Uc;
+                bool canFree = LinkRoutePolicy.SupportsNoSaveDirectLink(srcKind);
                 Log(canFree
                     ? "没有取得直链（分享者可能关闭直链或游客额度限制）"
                     : "没有取得直链（" + PanUrlParser.DisplayNameOf(srcKind)
@@ -2583,7 +2583,7 @@ namespace GeZi
             if (files == null || files.Count == 0)
                 return new List<DownloadLink>();
 
-            if (kind == PanKind.Quark || kind == PanKind.Uc)
+            if (LinkRoutePolicy.ChannelOf(kind) == LinkChannel.QuarkLike)
             {
                 var client = ClientForKind(kind);
                 if (client == null)

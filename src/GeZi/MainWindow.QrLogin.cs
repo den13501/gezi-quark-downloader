@@ -393,7 +393,7 @@ namespace GeZi
                 var win = new WebLoginWindow(kind,
                     captured =>
                     {
-                        if (kind == PanKind.Quark || kind == PanKind.Uc)
+                        if (LinkRoutePolicy.ChannelOf(kind) == LinkChannel.QuarkLike)
                         {
                             _ = ApplyLoginAsync(captured, kind);
                             Log(PanUrlParser.DisplayNameOf(kind) + " 内嵌注册完成，已自动登录。");

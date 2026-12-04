@@ -597,7 +597,7 @@ namespace GeZi
                 _startFid = _curFid;
                 await LoadDirAsync(_curFid);
                 // 🚨 别对阿里/迅雷说「免转存」—— 它们必须转存才能取直链（用户已明确指出这句误导）。
-                bool canFree = shareRef.Kind == PanKind.Quark || shareRef.Kind == PanKind.Uc;
+                bool canFree = LinkRoutePolicy.SupportsNoSaveDirectLink(shareRef.Kind);
                 Log("解析成功（" + panName + (canFree ? "，支持免转存" : "，下载时自动转存")
                     + "）。双击文件夹进入子目录；选中文件后点「下载选中」即可下载。");
                 // 从收藏夹点进来的（收藏的是分享里的某个文件）→ 进目录后自动定位到那个文件
@@ -647,7 +647,7 @@ namespace GeZi
         private static string RootShareFidOf(PanKind kind, string startFid)
         {
             // 子目录 fid 只对夸克/UC 有意义；其它两家即便抓到了也不该用。
-            if (kind == PanKind.Quark || kind == PanKind.Uc)
+            if (LinkRoutePolicy.ChannelOf(kind) == LinkChannel.QuarkLike)
                 return string.IsNullOrEmpty(startFid) ? "0" : startFid;
 
             switch (kind)
