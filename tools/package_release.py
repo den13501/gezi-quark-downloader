@@ -25,6 +25,7 @@ import os
 import re
 import shutil
 import sys
+import time
 import zipfile
 
 # ---------------------------------------------------------------------------
@@ -249,6 +250,51 @@ def build_sbom(version: str, staged: list[str]) -> dict:
     }
 
 
+def verify_zip_package(zip_path: str, stage_files: dict, prefix: str, out_dir: str) -> None:
+    """包内清单与时间戳自检（2026-12-04，T01）。
+
+    zip 是发布物，漏文件/多文件是最难发现的一类问题：用户装完以为「改了没生效」，
+    实际是包里少了一个 dll。时间戳同理 —— zip 是 DOS 2 秒粒度，差 1 秒正常，
+    差 20 秒说明打进去的是旧文件。
+
+    任何一条不满足都直接失败（退出码非 0），不产出「看起来成功」的包。
+    """
+    expected = set(prefix + os.path.basename(p) for p in stage_files.values())
+    expected.add(prefix)  # 显式目录条目
+    for extra in ("SHA256SUMS.txt", "sbom.json"):
+        expected.add(prefix + extra)
+
+    with zipfile.ZipFile(zip_path) as z:
+        names = set(z.namelist())
+        missing = expected - names
+        extra_names = names - expected
+        if missing:
+            raise SystemExit("包内缺少文件: " + ", ".join(sorted(missing)))
+        if extra_names:
+            raise SystemExit("包内多出文件: " + ", ".join(sorted(extra_names)))
+
+        bad = []
+        for name in sorted(names):
+            if not name.lower().endswith((".exe", ".dll", ".config")):
+                continue
+            src = stage_files.get(os.path.basename(name))
+            if not src or not os.path.isfile(src):
+                continue
+            zi = z.getinfo(name)
+            # DOS 时间按本地时区解释；mktime 用结构体，末位夏令时标记留 -1 让系统判断
+            zip_ts = time.mktime(zi.date_time + (0, 0, -1))
+            src_ts = os.path.getmtime(src)
+            if abs(zip_ts - src_ts) > 2:
+                bad.append("%s（包内 %s / 源 %s）" % (
+                    name,
+                    time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(zip_ts)),
+                    time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(src_ts))))
+        if bad:
+            raise SystemExit("包内时间戳与源文件相差超过 2 秒:\n" + "\n".join(bad[:10]))
+
+    print("包内清单与时间戳自检通过（%d 项）" % len(expected))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="打包 GeZi 发布产物")
     parser.add_argument("--from-build", action="store_true",
@@ -430,6 +476,16 @@ def main() -> int:
             if os.path.isfile(full):
                 z.write(full, arcname=prefix + extra)
     shutil.move(tmp_zip, zip_path)
+
+    # 2026-12-04（T01）：包内清单与时间戳自检。失败会删掉这个包，绝不产出「看起来成功」的发布物。
+    try:
+        verify_zip_package(zip_path, stage_files, prefix, out_dir)
+    except SystemExit:
+        try:
+            os.remove(zip_path)
+        except OSError:
+            pass
+        raise
     log("写出 " + zip_path)
 
     # 4) zip 自身的哈希，供发布页展示
