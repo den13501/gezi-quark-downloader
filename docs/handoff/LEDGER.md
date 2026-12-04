@@ -231,6 +231,8 @@
 | 迅雷探测收敛 | `XunleiClient.ProbeShareAsync` 的异常分支改为 `ShareProbeClassifier.FromApiException`；服务端 `error_description` 也不再「非空即失效」，只认指向分享本身的措辞 | 手写判据里 `Contains("失效")` 会把「登录态已失效」判成「链接已失效」，限流也没有分支 —— 与夸克/UC/阿里刚修掉的是同源问题，第四家不能留自己的版本 |
 | 提取码判据细化 | 分类器新增 `LooksPasscodeError`：提到提取码**且**明确说错误才算失效；「需要提取码才能访问」是还没给码 → `Unknown` | 原来「提到提取码」就判 Invalid：用户没填码，界面直接说分享没了 |
 | 取链路线判据纯函数化 | 新增 `GeZi.Core.Support.LinkRoutePolicy`：`IsProviderKind` / `ChannelOf` / `Decide` / `DecideRefresh`，四份取链实现改调它，`OwnIsQuarkLike`/`UsesProvider` 也由它派生；15 条 `route.*` 断言 | 同一判据在四份实现里各写一遍，且写成过 `PanKind != 0` 与 `== Aliyun || == Xunlei` 两种互相矛盾的形态，对 UC 结论相反 —— 2026-11-02 的 UC 续传 403 就是这么来的（只有一份改对了） |
+| 探活结论的**消费端**也三态化 | 收藏页/解析历史各有两处 `catch (QuarkApiException) → verdict = 2`，改成 `DeadShareVerdict(ex)` 走同一份分类器；只有措辞明确指向分享本身才判 2，分不清一律 0（不下结论、不落盘） | 上一轮只修了探测端等于只修一半：verdict 2 会经 `HistoryStore.SetShareValidity` **写进 state.json**，一次限流把好链接永久标红，重启照旧 —— 正是用户报的症状 |
+| 「夸克系」事实收口到底 | 16 处调用点全部改调 `LinkRoutePolicy`（4 份取链实现 + 2 个属性 + `ResolveSource` + 续传 2 处 + 客户端选择/扫码登录/会话校验/容量 5 处）；「免转存能力」单列为 `SupportsNoSaveDirectLink`，与通道判据分开 | 同一个事实有 16 份手写拷贝，其中诞生过两种互相矛盾的形态（`!= 0` 与 `== Aliyun \|\| == Xunlei`），UC 续传 403 就是这么来了两次；能力与通道今天同集合但是两件事，混在一起就是下一颗雷 |
 
 ### 待做（按收益/风险排序）
 
