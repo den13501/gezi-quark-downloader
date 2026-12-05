@@ -60,7 +60,7 @@ using ShapePath = System.Windows.Shapes.Path;   // 避免与 System.IO.Path 撞�
 
 namespace GeZi
 {
-    public partial class MainWindow : Window
+    public partial class MainWindow : Window, IStoredCleanupHost
     {
         private readonly ObservableCollection<ShareFileItem> _files = new ObservableCollection<ShareFileItem>();
 
@@ -923,6 +923,10 @@ namespace GeZi
             _capacityTimer.Start();
 
             _settings = SettingsStore.Load();
+
+            // 转存清理的记账/清扫都在这个服务里，它只通过 IStoredCleanupHost 回宿主取客户端与日志。
+            // 必须晚于 _settings：AutoClean 判据与 LoadStoredJournal 都依赖设置已就绪。
+            _cleanupService = new StoredCleanupService(this);
 
             // 2026-11-21：h2 通道的默认值从「只有环境变量」改成「配置文件」。
             // 之前双击启动永远走 h1、只有跑特定脚本才是 h2，同一份配置下两种通道混着跑，

@@ -39,115 +39,30 @@ namespace GeZi
     /// </summary>
     public partial class MainWindow
     {
-        /// <summary>待清理记录，形如 <c>"2|fileId"</c>（前段是 PanKind 的整数值）。</summary>
-        private readonly HashSet<string> _storedJournal =
-            new HashSet<string>(StringComparer.Ordinal);
+        /// <summary>转存清理（2026-12-05 收口到 StoredCleanupService；字段与实现都在那边）。</summary>
+        private readonly StoredCleanupService _cleanupService;
 
-        private bool _storedJournalLoaded;
-
-        /// <summary>「GeZi.cleanup.txt 读失败」标志：为 true 时**一律不写回**，避免空集合抹掉崩溃恢复记录。</summary>
-        private bool _storedJournalLoadFailed;
-        private bool _storedSweepStarted;
-
-        /// <summary>
-        /// 目标路径 → 下载条目。任务终态时靠它找回 <see cref="DownloadItem.StoredIds"/>。
-        /// <para>
-        /// 为什么不用 dest 直接存 id 列表：直链过期重取链时 <c>RefreshLinkAsync</c> 会往
-        /// **同一个 DownloadItem 实例**里追加新 id，共享实例才能自动累积。
-        /// </para>
-        /// </summary>
-        private readonly Dictionary<string, DownloadItem> _itemByDest =
-            new Dictionary<string, DownloadItem>(StringComparer.OrdinalIgnoreCase);
-
-        /// <summary>登记「这个目标路径对应哪个下载条目」，供终态清理反查。</summary>
         private void TrackItemForDest(string dest, DownloadItem item)
-        {
-            if (string.IsNullOrEmpty(dest) || item == null) return;
-            _itemByDest[dest] = item;
-        }
+            => _cleanupService.TrackItemForDest(dest, item);
 
-        private static string StoredJournalPath
-        {
-            get
-            {
-                string dir = null;
-                try { dir = Path.GetDirectoryName(typeof(MainWindow).Assembly.Location); }
-                catch
-                {
-                    // 单文件发布或影子复制时 Assembly.Location 可能为空或抛异常，下一行立刻退回 AppDomain.CurrentDomain.BaseDirectory，日志路径始终有值。
-                }
-                if (string.IsNullOrEmpty(dir)) dir = AppDomain.CurrentDomain.BaseDirectory;
-                return Path.Combine(dir ?? ".", "GeZi.cleanup.txt");
-            }
-        }
-
-        private static string StoredRecord(PanKind kind, string id)
-        {
-            return ((int)kind).ToString() + "|" + id;
-        }
-
-        private void LoadStoredJournal()
-        {
-            if (_storedJournalLoaded) return;
-            _storedJournalLoaded = true;
-            try
-            {
-                if (!File.Exists(StoredJournalPath)) return;
-                foreach (string line in File.ReadAllLines(StoredJournalPath, Encoding.UTF8))
-                {
-                    string s = (line ?? "").Trim();
-                    if (s.Length > 2 && s.IndexOf('|') > 0)
-                        _storedJournal.Add(s);
-                }
-            }
-            catch (Exception ex)
-            {
-                // 读失败绝不能当成「没有记录」：置标志后 SaveStoredJournal 直接返回，
-                // 否则下一次 NoteStored 会用空集合重写文件，把历史崩溃恢复记录永久抹掉。
-                _storedJournalLoadFailed = true;
-                LogDetail("[转存] 恢复日志读取失败，本次运行不写回（避免覆盖原记录）: "
-                    + ex.GetType().Name + " " + ex.Message);
-            }
-        }
-
-        private void SaveStoredJournal()
-        {
-            // 读失败过就别写：手上的 _storedJournal 不完整，写回等于删记录（见 LoadStoredJournal）。
-            if (_storedJournalLoadFailed) return;
-            try
-            {
-                if (_storedJournal.Count == 0)
-                {
-                    if (File.Exists(StoredJournalPath)) File.Delete(StoredJournalPath);
-                    return;
-                }
-                var sb = new StringBuilder();
-                foreach (string rec in _storedJournal) sb.AppendLine(rec);
-                File.WriteAllText(StoredJournalPath, sb.ToString(), Encoding.UTF8);
-            }
-            catch (Exception ex)
-            {
-                // 写失败时这次转存只留在内存：崩溃/强杀后启动清扫找不到它，云端会留下无主文件。
-                // 不能因此让转存流程失败，但必须在日志里留下「哪次没落盘」。
-                LogDetail("[转存] 恢复日志写入失败（崩溃后可能漏清理）: "
-                    + ex.GetType().Name + " " + ex.Message);
-            }
-        }
-
-        /// <summary>
-        /// 把一次转存记进 item，并落盘到日志（防崩溃漏清理）。
-        /// 取链成功时调用；直链过期重取链时会再调一次。
-        /// </summary>
         private void NoteStored(DownloadItem item, PanKind kind, string storedId)
-        {
-            if (item == null || string.IsNullOrEmpty(storedId)) return;
-            item.StoredKind = kind;
-            item.AddStored(storedId);
+            => _cleanupService.NoteStored(item, kind, storedId);
 
-            LoadStoredJournal();
-            if (_storedJournal.Add(StoredRecord(kind, storedId)))
-                SaveStoredJournal();
-        }
+        private Task CleanupStoredForDestAsync(string dest)
+            => _cleanupService.CleanupStoredForDestAsync(dest);
+
+        private Task SweepStaleStoredAsync()
+            => _cleanupService.SweepStaleStoredAsync();
+
+        // —— IStoredCleanupHost：只交出服务真正需要的四样，别的一概不暴露 ——
+        IPanProvider IStoredCleanupHost.ResolveProvider(PanKind kind) => ResolveProviderForCleanup(kind);
+
+        bool IStoredCleanupHost.IsLoggedInAny => IsLoggedInAny;
+
+        // 老代码判的是「拿不到设置就当开着」；这条语义必须原样保留（设置读失败时用户没关过开关）。
+        bool IStoredCleanupHost.AutoClean => _settings == null || _settings.AutoClean;
+
+        void IStoredCleanupHost.LogDetail(string msg) => LogDetail(msg);
 
         /// <summary>按网盘分组取一个可用的客户端（优先当前实例 / 缓存实例，最后临时新建）。</summary>
         private IPanProvider ResolveProviderForCleanup(PanKind kind)
@@ -160,125 +75,6 @@ namespace GeZi
 
             try { return CreateProviderFor(kind); }
             catch { return null; }
-        }
-
-        /// <summary>
-        /// 任务终态清理入口：按目标路径找到对应条目并清理它的临时转存。
-        /// 用后即摘，避免字典常驻。
-        /// </summary>
-        private async Task CleanupStoredForDestAsync(string dest)
-        {
-            if (string.IsNullOrEmpty(dest)) return;
-            DownloadItem item;
-            if (!_itemByDest.TryGetValue(dest, out item)) return;
-            _itemByDest.Remove(dest);
-            await CleanupStoredForItemAsync(item).ConfigureAwait(true);
-        }
-
-        /// <summary>
-        /// 任务终态清理：删掉这个任务为取链而转存的所有副本。
-        /// 失败只记日志 —— 清理是收尾工作，绝不能因此把已完成的任务标成失败。
-        /// </summary>
-        private async Task CleanupStoredForItemAsync(DownloadItem item)
-        {
-            if (item == null || item.StoredIds.Count == 0) return;
-
-            // 🚨🚨 2026-11-02 修「设置里的『下载完成后自动清理转存文件』对阿里/迅雷无效」。
-            //
-            //   根因：转存清理有**两条独立路径** ——
-            //     ① CleanupTransferredAsync（夸克/UC 那条，看 _settings.AutoClean）；
-            //     ② 本方法（阿里/迅雷那条，走 provider.CleanupStoredAsync）——
-            //        **完全没检查 AutoClean**，无条件删。
-            //   用户关掉这个开关后，阿里/迅雷的转存副本照样被删，设置形同虚设。
-            //
-            //   ⚠️ 但要注意：**关掉开关不等于不清理内存记账**。
-            //     上面那两行 Clear / 落盘必须照常执行 —— 否则 item.StoredIds 会一直挂着，
-            //     下次任务终态又会被重复处理，日志里刷一堆无意义的记录。
-            //     所以判据放在**取完 ids、清完记账之后**，只跳过真正的网络删除。
-            var ids = item.StoredIds.ToList();
-            item.StoredIds.Clear();
-
-            LoadStoredJournal();
-            foreach (string id in ids) _storedJournal.Remove(StoredRecord(item.StoredKind, id));
-            SaveStoredJournal();
-
-            // 记账已清完（见方法开头），这里才决定要不要真的去网盘删。
-            if (_settings == null || !_settings.AutoClean)
-            {
-                LogDetail("已保留网盘转存文件 " + ids.Count + " 个（"
-                    + PanUrlParser.DisplayNameOf(item.StoredKind) + "，可在设置里关闭自动清理）");
-                return;
-            }
-
-            IPanProvider provider = ResolveProviderForCleanup(item.StoredKind);
-            if (provider == null)
-            {
-                LogDetail("临时转存清理跳过（" + PanUrlParser.DisplayNameOf(item.StoredKind) + " 无可用客户端）");
-                return;
-            }
-
-            try
-            {
-                await provider.CleanupStoredAsync(ids).ConfigureAwait(true);
-                LogDetail("已清理临时转存 " + ids.Count + " 项（" + PanUrlParser.DisplayNameOf(item.StoredKind) + "）");
-            }
-            catch (Exception ex)
-            {
-                LogDetail("临时转存清理失败（" + PanUrlParser.DisplayNameOf(item.StoredKind) + "）: " + ex.Message);
-            }
-        }
-
-        /// <summary>
-        /// 启动兜底：上一次运行崩溃 / 被强杀时来不及清理的转存，在登录态就绪后扫一遍删掉。
-        /// 只跑一次；必须在**至少一家网盘登录成功后**才调，否则客户端没凭证删不掉。
-        /// </summary>
-        private async Task SweepStaleStoredAsync()
-        {
-            if (_storedSweepStarted) return;
-            if (!IsLoggedInAny) return;
-
-            LoadStoredJournal();
-            if (_storedJournal.Count == 0) return;
-
-            _storedSweepStarted = true;
-
-            // 先按 kind 分组，避免为每家网盘反复建客户端。
-            var byKind = new Dictionary<PanKind, List<string>>();
-            foreach (string rec in _storedJournal.ToList())
-            {
-                int sep = rec.IndexOf('|');
-                if (sep <= 0) continue;
-                int k;
-                if (!int.TryParse(rec.Substring(0, sep), out k)) continue;
-                PanKind kind = (PanKind)k;
-                List<string> list;
-                if (!byKind.TryGetValue(kind, out list))
-                {
-                    list = new List<string>();
-                    byKind[kind] = list;
-                }
-                list.Add(rec.Substring(sep + 1));
-            }
-
-            foreach (var kv in byKind)
-            {
-                IPanProvider provider = ResolveProviderForCleanup(kv.Key);
-                if (provider == null) continue;   // 这家还没登录，留着下次再清
-                try
-                {
-                    await provider.CleanupStoredAsync(kv.Value).ConfigureAwait(true);
-                    foreach (string id in kv.Value)
-                        _storedJournal.Remove(StoredRecord(kv.Key, id));
-                    LogDetail("启动清理遗留临时转存 " + kv.Value.Count + " 项（"
-                        + PanUrlParser.DisplayNameOf(kv.Key) + "）");
-                }
-                catch (Exception ex)
-                {
-                    LogDetail("启动清理临时转存失败（" + PanUrlParser.DisplayNameOf(kv.Key) + "）: " + ex.Message);
-                }
-            }
-
-            SaveStoredJournal();
         }
     }
 }
