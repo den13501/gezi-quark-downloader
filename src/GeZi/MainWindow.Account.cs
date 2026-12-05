@@ -2442,6 +2442,14 @@ namespace GeZi
                 {
                     Log("阿里云盘设备会话未建立：" + aliForNote.DeviceSessionNote);
                     LogDetail("已登录（设备会话未建立，网盘列表可能打不开）");
+                    // 2026-12-05（用户要求）：这个失败很常见——阿里端「登录设备」到上限，
+                    // 只写日志的话用户根本不知道为什么登录了却用不了。改成灵动岛提示，
+                    // 直接告诉他去哪清。
+                    bool deviceLimit = aliForNote.DeviceSessionNote.IndexOf("登录设备", StringComparison.Ordinal) >= 0
+                        || aliForNote.DeviceSessionNote.IndexOf("result", StringComparison.OrdinalIgnoreCase) >= 0;
+                    ShowIslandNotice(deviceLimit
+                        ? "阿里登录设备已到上限，请清理后再登录使用"
+                        : "阿里设备会话未建立，网盘列表可能打不开");
                 }
 
                 if (!ShareMode)
