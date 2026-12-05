@@ -134,6 +134,12 @@ namespace GeZi.Providers.Quark
         }
 
         /// <summary>转存/列目录/删除前的统一挡板：游客实例直接给出明确错误，不发注定 401 的请求。</summary>
+        /// <summary>
+        /// 诊断日志出口（宿主在启动时接到详细日志）。默认 null = 不产生任何输出。
+        /// 只用于「值一次真机响应就能定论」的字段/键名探测，不写业务数据。
+        /// </summary>
+        public static Action<string> Diag;
+
         private void RequireLogin(string operation)
         {
             PanLoginGuard.RequireLogin(_kind, HasLoginCredential, operation);
@@ -704,7 +710,30 @@ namespace GeZi.Providers.Quark
                 var res = await RequestAsync(HttpMethod.Get,
                     _apiBase + "/1/clouddrive/share/sharepage/detail", query, cancel: cancel);
                 Check(res, "读取分享列表");
-                var list = AsArray(Get(AsDict(Get(AsDict(res), "data")), "list"));
+                var dataNode = AsDict(Get(AsDict(res), "data"));
+                // T21：Provider 侧一直没有「分享者是谁」的字段，只能靠真机响应确认。
+                // 这里只把**第一页的键名**写进详细日志（不写值），一次实机分享就能定字段名。
+                if (page == 1 && Diag != null && dataNode != null)
+                {
+                    try
+                    {
+                        var keys = new List<string>();
+                        foreach (var kv in dataNode) keys.Add(kv.Key);
+                        Diag("分享详情 data 键: " + string.Join(",", keys.ToArray()));
+                        var shareNode = AsDict(Get(dataNode, "share"));
+                        if (shareNode != null)
+                        {
+                            var sk = new List<string>();
+                            foreach (var kv in shareNode) sk.Add(kv.Key);
+                            Diag("分享详情 data.share 键: " + string.Join(",", sk.ToArray()));
+                        }
+                    }
+                    catch
+                    {
+                        // 探测失败绝不能影响取列表
+                    }
+                }
+                var list = AsArray(Get(dataNode, "list"));
                 int added = 0;
                 if (list != null)
                 {
