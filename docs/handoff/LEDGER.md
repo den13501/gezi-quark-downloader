@@ -330,3 +330,79 @@
 **仍未对齐的两项（写明原因，不装作已做）**：
 1. 阿里/迅雷**没有令牌桶节流**：它们的接口量与分片数据量都不靠高频 API 撑，加节流只会在取链时凭空变慢；现在是「撞到限流再退避」。若真机出现持续 429，再补节流。
 2. UC 的 OpenSSL 通道与夸克的 h2 通道**行为不同源**：UC 那条桥是同步阻塞实现，超时靠 `timeoutSeconds`，取消无法中断在途请求（已在 `SendWithRetryAsync<T>` 里用令牌兜住重试次数，但打断不了单次发送）。
+
+
+## 十七、UI 宿主与空 catch 清零（2026-12-05 第二批）
+
+### A. `BeginInvoke` 重载写反：四条路径从来没跑过
+
+`BeginInvoke(delegate, DispatcherPriority.X)` 命中的是 `BeginInvoke(Delegate, params object[])`
+—— 优先级被当成**委托参数**传进去，执行时抛 `TargetParameterCountException`，异常被外层
+catch 吞掉，于是这些回调**一次都没执行过**，界面上表现为「代码写了但没反应，日志也没有一行」：
+
+| 位置 | 原本应该发生的事 | 实际 |
+|---|---|---|
+| `MainWindow.xaml.cs`（Loaded） | 登录后询问「要不要继续未完成任务」 | `ShowPendingAfterLoginAsync` **从未被调用**，询问永不出现 |
+| 同处 | 启动检查更新 | 从未跑过 → 更新提示长期失效且无痕 |
+| `MainWindow.Tasks.cs` | 任务为空时刷新空状态 | 从未跑过（列表清空后仍显示上一次的空状态文案） |
+| `MainWindow.Browse.cs` | 右键菜单异步关闭 | 从未跑过 → 菜单可能留在屏幕上 |
+
+`DiagProbe.LagWatch` 是同一类错误：`Invoke(priority, (Action)(() => {}), TimeSpan)` 命中
+`Invoke(priority, delegate, object)`，TimeSpan 被当委托参数，抛的不是 `TimeoutException`，
+**卡顿探测从未生效**，`[卡顿]` 日志永远不会有。改成 `InvokeAsync` + 带超时的 `Wait`，
+超时才 `Abort` 并抛 `TimeoutException`。
+
+结论：这四条修好之后会**开始出现**以前没有的行为（登录后的待续提示、更新提示、空状态刷新、
+菜单关闭），属于修复而不是新增毛病，真机第一次看到不必当成回归。
+
+### B. 无窗口 UI 宿主 `--uihost`
+
+`GeZi-download.exe --uihost`：构造 `MainWindow` 但**永不 `Show()`**，用 `DispatcherTimer`
+驱动的 `PushFrame` 泵 3 轮启动期消息（策略快照、面板重建、异步初始化都在这跑），
+按结果退出：0 = 窗口构造成功且 `Content` 非空；1 = 泵消息抛异常；2 = 构造失败。
+阶段日志写 `%TEMP%\gezi-uihost.log`。
+
+宿主自己在成型过程中踩了两个坑（都写在代码注释里，防止后人再踩）：
+
+1. 第一版同样把 `BeginInvoke(delegate, priority)` 写反 —— 跑起来就是
+   `TargetParameterCountException` + 超时，绕了一圈才发现问题在自己身上；
+2. 用 `DispatcherPriority.Background` 的回调去结束 `DispatcherFrame` 会被启动期更高优先级的
+   渲染/输入任务饿死，帧永不退出 —— 改成 `DispatcherTimer`（Send 优先级）定时结束。
+
+第三个坑：**在从未 `Show()` 过的窗口上调 `Close()` 会卡死**（进程 159MB 常驻、日志停在
+「泵第 3 轮完成」之后）。冒烟的目的是「构造 + 启动期初始化能不能跑通」，关闭路径本来就有
+真机双击覆盖，所以宿主不调 `Close()`，直接 `Application.Shutdown(code)` 收尾。
+
+实测输出（Windows 桌面，非真机双击）：
+`MainWindow 构造完成 → Content=ok → 泵 3 轮完成 → UIHOST_OK`，进程退出码 0。
+
+### C. 空 catch：327 → 0
+
+三组并行审计（A 93 / B 92 / C 120 行，共 305 处）逐条读上下文后写中文说明，脚本按 catch
+自身的花括号定位插入；`src/GeZi.Application` 等剩余 25 处（含 `LagWatch` 的超时 catch）单独补齐。
+
+第一版脚本按「行内第一个 `{`」定位，遇到 `try { … } catch { }` 这种一行两对花括号的写法会把
+注释插到 try 块上，并把 `H2Bench.Append` 里的一段失败日志挤掉。已全部回滚重做，并用
+「逐文件字符流对比 HEAD」确认**没有第二处代码丢失**（唯一一处丢失就是 H2Bench 那段，已复原）。
+
+门禁基线 `tools/empty_catch_baseline.json`：421 → 327 → **0**。以后任何一处新增空 catch
+都会让打包门禁非 0 退出（应急 `--allow-health-warnings`）。
+
+### D. C/D 类静默失败（审计报的「不能只加注释」）
+
+| 位置 | 原来 | 现在 |
+|---|---|---|
+| `SettingsStore.Load/SaveCore` | 失败只写 `LastError`，而它全项目零读取点 —— 设置没存上，用户和日志都不知道 | 落 Detail（异常类型 + 路径） |
+| `MainWindow.Cleanup` 转存恢复日志 | 读失败后空集合会被写回，把崩溃恢复记录永久抹掉 | `_storedJournalLoadFailed` 时本次运行不写回；写失败落 Detail |
+| `AccountStore.SetPrimary` | 标记写盘失败无痕 | 进 `account-errors.log` |
+| `AccountStore.SetRemark` | `void`，失败后调用方仍报「已改为」 | 返回 `bool`；失败记日志，界面改为「没能保存」 |
+| `MainWindow.RefreshCapacityAsync` | 失败静默 | Detail（带网盘名） |
+| `UpdateService` 启动检查 | 断网/接口改版静默 | 对用户仍静默，Detail 留痕 |
+| `H2Bench` DNS / body | 报告里看不出这一轮数据是否可信 | `dns=ERR`、`body=<读取失败:类型>` |
+
+### E. 验证边界（诚实版）
+
+- 已实测：`dotnet build -t:Rebuild` 0 error CS；`GeZi.SelfTest.exe` 末行 `SELFTEST_OK`；
+  `audit_empty_catch.py --check` 0/0 且退出码 0；`--uihost` 输出 `UIHOST_OK` 退出码 0。
+- 未验证：上面四条行为修复要真机双击才看得见；`--uihost` 只覆盖「构造 + 启动期」，
+  删除/取消/入队等交互场景尚未接进宿主（清单第 ⑧ 项）。
