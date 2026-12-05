@@ -125,7 +125,7 @@
 
 **问题**：`Settings` 是可变对象，跨线程读可能读到半更新状态；而且「当前生效值」和「配置里的值」不是一回事（例如 `Who`、`Cookie`、`Threads` 运行期会变）。
 
-**进度（2026-12-05）**：Step 1~3 已做 —— `DownloadPolicy` 类型 + 17 条断言、4 个捕获点接线、6 个判据改读快照。剩下 Step 4（批处理入口取一次策略）与 Step 6（凭证/身份拆 `LiveCredentials`、`Save` 改序列化副本），以及 98 处就地写点的清理。
+**进度（2026-12-05）**：Step 1~4 已做 —— `DownloadPolicy` 类型 + 17 条断言、4 个捕获点接线、6 个判据改读快照、三个批处理入口各取一次策略。剩下 Step 6（凭证/身份拆 `LiveCredentials`、`Save` 改序列化副本）与 98 处就地写点的清理。
 
 **改法**：区分两类字段 ——
 - **配置类**（`OutDir`、`Theme`、`MaxTotalSpeedKb`、`AutoClean`、`AltLinks`…）：构造 `SettingsSnapshot`（不可变），在设置保存后重建并注入；
@@ -369,3 +369,20 @@
 **迁移 5 步**，从第 2 步开始能加断言（`ResumeRoutePolicy` 纯函数，16 组真值表）；第 3 步起是函数级搬运，只能靠真机 + 守恒日志。
 
 **它指出的一个已存在文案漂移**（我本轮改动带来的副作用，记录在案）：`f7a95c3` 之后，夸克自有网盘的 45 秒取消会被 `QuarkClient` 转译成 `QuarkApiException`，用户看到「请求已取消（上层超时或终止）」，而不是原来那句「45 秒无响应」。两条都诚实，但文案不统一，下次改文案时一起收。
+
+### 6.7 两套取链收敛（智能体 29）
+
+**结论与直觉相反**：**Adapter 不是收敛目标**。
+
+- Adapter（`QuarkProviderAdapter`）并不是它注释里写的「只做字段翻译」—— 列分享、取分享直链、探测、删除四个能力都在它里面自己编排网络调用；真正的字段翻译只占一小段。
+- **生产主链路根本不走 Adapter**：夸克/UC 的分享解析、目录翻页、批量取链、换链、续传全部走 `ShareClient`/`_client`（`QuarkClient`）；`_panProvider` 对夸克/UC 恒为 null。Adapter 唯一活跃的生产路径是「解析历史/收藏夹时的探测」。
+- 所以实际是**三层**：Adapter 编排、`QuarkClient` 网络原语、`MainWindow` 取链编排（重解析在 `Download.cs:2979`，不在 Client）。
+- **正确方向是向下收敛**：把编排下沉到 `QuarkClient`，Adapter 变薄；**不要**反过来让 UI 改走 Adapter —— 那会丢掉 5 轮重试、自动重解析、45 秒预算和任务上下文。
+
+### 6.8 无窗口 UI 宿主（智能体 31）
+
+**结论：可行**，但「无窗口」要精确定义为「构造 `MainWindow`、永不 `Show()`」。构造函数里没有任何一行依赖 HWND；它需要的是 STA 线程 + 加载了 App.xaml 资源的 `Application` + 跑起来的 `Dispatcher`。依赖 HWND 的都在 `Loaded` 里（托盘、圆角、续传弹窗、更新检查），三个场景都不触发。
+
+**一个硬阻塞**：`OnTaskDeleteLocal` 无条件弹模态 `AppDialog.ShowDialog`（`MainWindow.Tasks.cs:935-942`）—— 不把这个确认框抽象成可注入的委托，无窗口宿主一进「删除」场景就卡死。
+
+**下一步**：先把确认框抽成 `Func<..., bool>`（默认真弹框，宿主注入恒 true），再建 `tests/GeZi.UiHost`，三个场景（入队 3 个 / 取消 1 个 / 删除 1 个），退出码 0/非 0 约定。

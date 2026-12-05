@@ -234,6 +234,11 @@
 | 日志分级判据进 Core | 新增 `GeZi.Core.Support.LogClassify`（`LogLevel` / `IsDiagnosticOnly` / `Of` / `PrefixOf`）；`MainWindow.IsDiagnosticOnly` 只留转发，`EnqueueLog` 用 `Of`/`PrefixOf` 算 trace 与落盘前缀；自检 +28 条 `log.*` 断言 | 这套规则原来在 WPF 类里三处各写一遍，自检引用不到 —— 前缀写错一个字符日志就静默换档，用户只看到「详细里没有我要的行」 |
 | 下载策略快照 `DownloadPolicy` | `GeZi.DownloadEngine.Planning.DownloadPolicy`：14 个配置类字段（并发/档位/per-pan/机械盘/限速/严格校验/自动清理/目录/分片根/历史分片目录/AltLinks），`MaxParallelFor`/`ThreadsFor`/`DefaultThreadsFor`/`ThreadsOverrideFor`/`TotalSpeedCapBytes`/`SlowFloorFor` 六个判据搬进去；自检 +17 条 `policy.*` 断言 | 这四组规则原来直接读可变的 `_settings` 且全在 WPF 类里 —— 自检引用不到，「夸克 512 / UC 256 / 阿里 64 / 迅雷 16」这些实测拐点从来没有断言保护；凭证/身份/冷却计数明确不许进快照 |
 | 快照接线（4 个捕获点） | 启动（`LoadSettingsToUi` 之后）、`ApplySettings`、`OnMaxTotalSpeedChanged`、`OnSpeedTierChanged` 四处 `RebuildPolicy()`；六个判据改读 `UiPolicy`；每版记一条「策略 vN」详细日志 | 后两条设置路径**不走** `ApplySettings`，漏一个就是「改了设置不生效」；后台读可变对象还可能读到半更新组合 |
+| 日志落盘收口 `FileLog` | 6 处旁路（AdvisorStore/FavoriteStore/HistoryStore/App.LogFatal/H2Bench×3）统一走 `FileLog.Write`：级别前缀 + 脱敏一处实现；MainWindow 队列与引擎调试落盘也改走它 | 其中 4 处**没有脱敏**：GeZi.log 是用户会主动发出去的文件，而直链查询串里带 CDN 签名（阿里 Signature=/夸克 UC sign=/迅雷 auth_key=），拿到的人在有效期内能下别人的文件 |
+| 续传分派纯函数 `ResumeRoutePolicy` | `Decide(PendingSource, PanKind)`：来源优先、只有 OwnDrive 才看网盘类型；`PendingSource` 枚举搬到 `GeZi.Core.Api`；自检 +10 条 `resume.*` | 这段三层 if/else 埋在 602 行方法里，四个分支各自对应过一次真机事故（阿里分享「分享 ID 为空」、UC 自有 403 两次、自有任务进分享实现） |
+| 密钥文件不再被覆盖（静默数据损坏） | `SecretProtector.LoadOrCreateEntropy`：密钥文件**存在**就绝不覆盖 —— 读不出来退回内置熵并留痕（`DiagSink` 接到 `FileLog`），只有首次运行才生成；新增 `SecretProtector.DiagSink` | 原来读失败就生成新密钥覆盖：AV 锁文件、ACL 变化、文件被截断都会走到这条路，覆盖后所有既有密文永久解不开，表现是「账号一夜之间全掉线」而日志零线索 |
+| 空 catch 标注推进 | Core 12 处逐条标注；Providers + DownloadEngine 82 处由审计逐条给文案后补齐（73 自动 + 9 手工）；基线 421 → **327** | 空 catch 是静默失败源头，但「都加日志」会刷屏；按 A 资源收尾/B 安全回退/C 应当留痕/E 纯诊断分类后逐条写依据，才能既降数字又不骗人 |
+| 批处理入口用策略快照 | `StartDownloadFromItems` / `BuildJobs` / `ResumePendingBatchAsync` 三个入口各取一次 `DownloadPolicy`，`StrictVerify`/`PartsRoot`/`AllPartsRoots` 改读快照 | 原来这三条路径在 await 之后直接读可变 `_settings`：一批跑到一半用户改设置，同批会混用两版值（一半旧分片根、一半新分片根），日志看不出来 |
 | 打包体检改成拦包 | `run_repo_health_checks(strict=True)`：空 catch 增加或交接文档引用失效 → 非 0 退出、不出包；应急用 `--allow-health-warnings` | 只告警等于没检查：12-04~12-05 十几个包每次都是一边警告一边产出，警告在滚动输出里看不见 |
 | 转存失败不再整批跳过 | 非容量类失败按批记下，循环后按 `LinkRoutePolicy.SupportsNoSaveDirectLink` 判断：夸克/UC 走 `NoSaveGetItemsAsync` 兜底并播报；阿里/迅雷如实说明必须转存；兜底失败只记详细日志、取消原样上抛 | 原来只 `Log` 一句 `continue` —— 这一批 50 个文件直接没了，而夸克/UC 本来就有免转存直链，用户完全不必重来 |
 | 续传取链的 45 秒预算生效 | `RequestAsync`/`RequestCoreAsync`/`GetDownloadAsync`/`GetDownloadCollectAllAsync` 全链加 `CancellationToken`，与内部 30 秒超时 `CreateLinkedTokenSource` 合流；续传那一支传 `linkCts.Token` | 审计核对：预算原本传不进取链（无 ct 参数），而夸克会话 HttpClient 是 `Timeout.InfiniteTimeSpan` —— 实际只剩 30s×3 入口×3 重试，单条任务最坏等几分钟，界面一直「正在续传」 |
@@ -250,8 +255,8 @@
 | 拆 `MainWindow` | 1905 行 + 12 个 partial | 最高 | 高 | L |
 | 拆 `DownloadService`（3888 行）/`FusionDownloader`（1979 行） | 调度+续传+校验+清理混在一起 | 高 | 高 | L |
 | 收敛两套取链 | `QuarkProviderAdapter` 与 `QuarkClient` 各一套；UC 删除也两套 | 中 | 中 | M |
-| 412 处空 catch 逐类标注 | 已有 `tools/audit_empty_catch.py` | 中 | 低 | M |
-| 三个日志入口收敛成 `ILogSink` | 判据已进 Core（`LogClassify`，2026-12-05 已做）；仍缺「内存队列 / 文件 / 诊断包」三个 sink 的拆分与 5 条旁路的收编 | 中 | 低 | M |
+| 空 catch 逐类标注 | 基线已从 421 降到 **327**（Core/Providers/DownloadEngine 全部标完）；剩 327 处集中在 `src/GeZi`（318 处） | 中 | 低 | M |
+| 日志收敛 | 判据进 Core（`LogClassify`）+ 落盘收口 `FileLog`（6 处旁路全部收编，2026-12-05 已做）；剩 `AppendEngineDebugToDisk` 与队列/诊断包三者的 sink 化 | 低 | 低 | S |
 | `_settings` 直读改快照注入 | **配置子集已快照**（`DownloadPolicy`, 2026-12-05）：5 个判据改读快照。剩两步：① 批处理路径入口取一次策略（`BuildJobs`/续传/`AllPartsRoots`）；② 凭证/身份拆成 `LiveCredentials`（12 凭证 + 8 身份，每次写入重建），并把 `SettingsStore.Save` 改成序列化副本（现在会临时改共享对象） | 中 | 中 | M |
 | 集成测试宿主（T57 UI 部分） | 只有 `pan-probe` 无 UI 探针 | 高（唯一防回归手段） | 中 | L |
 | 交接文档进 CI 校验 | 打包已是**硬失败**（2026-12-05）；仓库里仍无 `.github/workflows`，等有 CI 宿主再挂 | 低 | 低 | S |
