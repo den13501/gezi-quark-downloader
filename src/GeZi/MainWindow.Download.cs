@@ -351,7 +351,7 @@ namespace GeZi
             if (UsesProvider)
                 return FetchOtherPanDirPageAsync(fid, page);
 
-            return ShareClient.ShareDetailPageAsync(_pwdId, _stoken, fid, page);
+            return ShareClient.ShareDetailPageAsync(_share.PwdId, _share.Stoken, fid, page);
         }
 
 
@@ -362,10 +362,10 @@ namespace GeZi
             if (page > 1)
                 return one;     // 已经把整份目录取回来了，没有第二页
 
-            if (_panProvider == null || _panShareRef == null)
+            if (_share.Provider == null || _share.ShareRef == null)
                 throw new InvalidOperationException("多网盘客户端未就绪。");
 
-            var entries = await _panProvider.ListShareAsync(_panShareRef, fid)
+            var entries = await _share.Provider.ListShareAsync(_share.ShareRef, fid)
                 .ConfigureAwait(false);
 
             // 字段搬运统一走 Core 的 PanEntryMapper（可被自测覆盖）
@@ -429,7 +429,7 @@ namespace GeZi
             }
             else
             {
-                items = await ShareClient.ShareDetailAsync(_pwdId, _stoken, fid);
+                items = await ShareClient.ShareDetailAsync(_share.PwdId, _share.Stoken, fid);
             }
 
             long sum = 0;
@@ -883,7 +883,7 @@ namespace GeZi
         private void ExportLinksFromDialog(Window owner, List<DownloadItem> items,
             LinkExporter.Format format)
         {
-            if (!IsLoggedInAny && _panProvider == null) { NoticeNeedLogin("导出直链需要先登录或解析分享，已切到登录页"); return; }
+            if (!IsLoggedInAny && _share.Provider == null) { NoticeNeedLogin("导出直链需要先登录或解析分享，已切到登录页"); return; }
 
             var list = new List<LinkExporter.Item>();
             int skipped = 0;
@@ -940,7 +940,7 @@ namespace GeZi
         /// 按**文件大小比例**把总连接预算分给这一批任务，返回与入参等长的线程数数组。
         /// </summary>
         /// <param name="kind">
-        /// 这一批任务来自哪家网盘。**必须传任务的真实来源**（分享看 <c>_panKind</c>、
+        /// 这一批任务来自哪家网盘。**必须传任务的真实来源**（分享看 <c>_share.Kind</c>、
         /// 我的网盘看 <c>_activeKind</c>，统一走 <see cref="DownloadPanKind"/>），
         /// 不能传「当前登录账号」。
         /// </param>
@@ -1086,8 +1086,8 @@ namespace GeZi
             // 2026-12-05：这一批用的策略在**入口取一次**，之后不再读可变的 _settings ——
             // 否则用户在这批跑到一半时改设置，同一条链上会混用两版值。
             DownloadPolicy policy = UiPolicy;
-            // 🚨 归属判定必须用 DownloadPanKind（分享看 _panKind、我的网盘看 _activeKind）。
-            // 以前这里直接用 _panKind，而 _panKind **只在「解析分享」时被赋值**，
+            // 🚨 归属判定必须用 DownloadPanKind（分享看 _share.Kind、我的网盘看 _activeKind）。
+            // 以前这里直接用 _share.Kind，而 _share.Kind **只在「解析分享」时被赋值**，
             // 「我的网盘」路径从不赋值 ⇒ 恒等于初值 Quark。三个后果：
             //   ① 任务分组全归「夸克」；
             //   ② 迅雷拿夸克的 0（不限流）→ 256 并发 → 大面积 503 失败；
@@ -1156,12 +1156,12 @@ namespace GeZi
                     ResumeCannotRefresh = item.FromShare,
                     Pending = new PendingInfo
                     {
-                        PwdId = _pwdId, Stoken = _stoken, Passcode = item.Passcode,
+                        PwdId = _share.PwdId, Stoken = _share.Stoken, Passcode = item.Passcode,
                         Fid = item.Fid, Token = item.Token, FromShare = item.FromShare,
                         // 🚨 2026-11-03：把「原始分享链接」和「转存后 fid」也带进续传记录。
                         //   链接是百分百兜底（PwdId 丢了还能重解析），
                         //   SavedFid 决定取链该用哪个 fid（转存后文件在网盘里）。
-                        ShareUrl = item.ShareUrl ?? _shareUrl,
+                        ShareUrl = item.ShareUrl ?? _share.ShareUrl,
                         SavedFid = item.SavedFid,
                         RelDir = item.RelDir ?? "", Dest = dest, Size = item.Size,
                         Md5 = item.Md5, Sha1 = item.Sha1, Sha256 = item.Sha256,
@@ -1232,7 +1232,7 @@ namespace GeZi
         private async Task StartDownloadAsync(List<ShareFileItem> selected,
             CancellationToken ct = default(CancellationToken), bool forceNoSave = false)
         {
-            if (!IsLoggedInAny && _panProvider == null)
+            if (!IsLoggedInAny && _share.Provider == null)
             {
                 // 🚨 2026-10-26：原来这里只往日志写一行「请先登录或解析分享」，
                 //   用户点了「下载」看起来毫无反应（日志在下方不起眼）。
@@ -1263,7 +1263,7 @@ namespace GeZi
                 // 🚨 归属判定必须在**任何 await 之前**取好快照。
                 // 原因有两个：① DownloadPanKind 内部读 ShareModeRadio.IsChecked，
                 // 而 WPF 控件只能在 UI 线程访问，await 之后可能已经在线程池线程上；
-                // ② 同 StartDownloadFromItems 的注释 —— _panKind 在「我的网盘」路径恒为 Quark。
+                // ② 同 StartDownloadFromItems 的注释 —— _share.Kind 在「我的网盘」路径恒为 Quark。
                 PanKind srcKind = DownloadPanKind;
                 ct.ThrowIfCancellationRequested();
                 // 把选中的文件夹递归展开成文件列表（保留相对目录）
@@ -1885,7 +1885,7 @@ namespace GeZi
                     // 续传上下文：写进「未完成任务」记录后，程序重启也能重取链接着下。
                     Pending = new PendingInfo
                     {
-                        PwdId = _pwdId, Stoken = _stoken,
+                        PwdId = _share.PwdId, Stoken = _share.Stoken,
                         Passcode = item.Passcode,   // 从 item 拿（await 之后不在 UI 线程）
                         Fid = item.Fid, Token = item.Token,
                         FromShare = item.FromShare, RelDir = item.RelDir ?? "",
@@ -1897,7 +1897,7 @@ namespace GeZi
                         // 🚨 2026-11-14：同第一处 —— 记下账号指纹，避免换账号后续传串号。
                         AccountTag = ComputeAccountTag((int)srcKind),
                         // 🚨 2026-11-03：同第一处 —— 链接与转存 fid 都要落进续传记录。
-                        ShareUrl = item.ShareUrl ?? _shareUrl,
+                        ShareUrl = item.ShareUrl ?? _share.ShareUrl,
                         SavedFid = item.SavedFid,
                     },
                 });
@@ -1940,7 +1940,7 @@ namespace GeZi
                         }
                         else
                         {
-                            children = await ShareClient.ShareDetailAsync(_pwdId, _stoken, it.Fid);
+                            children = await ShareClient.ShareDetailAsync(_share.PwdId, _share.Stoken, it.Fid);
                         }
                     }
                     catch (OperationCanceledException)
@@ -1994,10 +1994,10 @@ namespace GeZi
                 //    上层只需要把「从分享取链」这个意图交给它，不要在这里替它做转存决策。
                 // ⚠️ 只把**阿里 / 迅雷**分流出去。UC 不在此列：UC 与夸克同源，
                 //    走的就是下面这套夸克链路（只是 Cookie 与域名换成 UC 的，
-                //    见 OnParseClick 里 _shareClient 的构造），转存 / 免转存两条路都通。
-                if (_panKind == PanKind.Aliyun || _panKind == PanKind.Xunlei)
+                //    见 OnParseClick 里 _share.Client 的构造），转存 / 免转存两条路都通。
+                if (_share.Kind == PanKind.Aliyun || _share.Kind == PanKind.Xunlei)
                 {
-                    LogDetail("按「" + PanUrlParser.DisplayNameOf(_panKind) + "」的取链方式入队。");
+                    LogDetail("按「" + PanUrlParser.DisplayNameOf(_share.Kind) + "」的取链方式入队。");
                     return await NoSaveGetItemsAsync(files, ct);
                 }
 
@@ -2013,7 +2013,7 @@ namespace GeZi
                 // ⚠️ 这里必须按**当前分享属于哪家**取 Cookie，不能用夸克那份：
                 //    UC 分享时夸克 Cookie 可能是空的（用户只登了 UC），
                 //    用 _settings.Cookie 判断会把「已登录的 UC」当成游客。
-                string shareCookie = _panKind == PanKind.Uc
+                string shareCookie = _share.Kind == PanKind.Uc
                     ? _settings.UcCookie
                     : _settings.Cookie;
                 bool loggedIn = !string.IsNullOrEmpty(shareCookie);
@@ -2092,7 +2092,7 @@ namespace GeZi
             // 「走哪条取链路」只有一份判据（LinkRoutePolicy）：原来这段 if 链里散着
             // `fromShare && ShareMode && UsesProvider` 这类组合，与续传换链那份实现已经分叉过一次
             // （UC 被判成「其他网盘」→ CDN 403）。
-            switch (LinkRoutePolicy.Decide(transit, fromShare, ShareMode, _panKind, _activeKind))
+            switch (LinkRoutePolicy.Decide(transit, fromShare, ShareMode, _share.Kind, _activeKind))
             {
                 case LinkFetchRoute.Transit:
                     // 转存到中转文件夹后的取链：文件属于**当前分享那一家**的账号（夸克或 UC），
@@ -2103,11 +2103,11 @@ namespace GeZi
                 case LinkFetchRoute.PanProviderShare:
                     // 阿里/迅雷分享：provider 的免转存取链。
                     return await LinkFetchGateway
-                        .FetchProviderShareAsync(_panProvider, _panShareRef, batch).ConfigureAwait(true);
+                        .FetchProviderShareAsync(_share.Provider, _share.ShareRef, batch).ConfigureAwait(true);
 
                 case LinkFetchRoute.QuarkShare:
                     return await LinkFetchGateway
-                        .FetchQuarkShareAsync(ShareClient, _pwdId, _stoken, batch).ConfigureAwait(true);
+                        .FetchQuarkShareAsync(ShareClient, _share.PwdId, _share.Stoken, batch).ConfigureAwait(true);
 
                 default:
                 {
@@ -2267,7 +2267,7 @@ namespace GeZi
                 return null;
 
             // 🚨 2026-11-22：换链一律用**任务自己的**上下文（item 上的快照）。
-            //   原来这里读的是 MainWindow 的全局 `_pwdId` / `_stoken` / `_panKind` / `_client`，
+            //   原来这里读的是 MainWindow 的全局 `_share.PwdId` / `_share.Stoken` / `_share.Kind` / `_client`，
             //   而那几个是「界面现在停在哪」—— 用户在任务运行期间又解析了一个分享、
             //   或切到另一家网盘/另一个账号，全局值就被覆盖了。
             //   这条任务再去换链，等于拿别人的凭证取自己的文件：
@@ -2293,7 +2293,7 @@ namespace GeZi
             if (item.FromShare && (kind == PanKind.Aliyun || kind == PanKind.Xunlei))
             {
                 // 非夸克系分享：用**这条任务所属网盘**的 provider，分享引用按任务自己的字段重建。
-                // 🚨 2026-11-22：原来是 `UsesProvider`（读全局 _panKind）+ `_panProvider` / `_panShareRef`，
+                // 🚨 2026-11-22：原来是 `UsesProvider`（读全局 _share.Kind）+ `_share.Provider` / `_share.ShareRef`，
                 //   用户解析别的分享后，这里就会拿错网盘的客户端和别人的分享去取链。
                 // 这些客户端的取链接口每次都重新换 token，天然支持"过期重取"，
                 // 不需要夸克那套 GetShareLinkWithReResolveAsync（重解析分享换 stoken）。
@@ -2325,7 +2325,7 @@ namespace GeZi
                 }
                 catch (Exception ex)
                 {
-                    LogDetail("刷新直链失败（" + PanUrlParser.DisplayNameOf(_panKind) + "）: " + ex.Message);
+                    LogDetail("刷新直链失败（" + PanUrlParser.DisplayNameOf(_share.Kind) + "）: " + ex.Message);
                 }
                 return null;
             }
@@ -2337,7 +2337,7 @@ namespace GeZi
                 // 当前会话后续取链都用新值（下载器回调在线程池线程，不能读 PassBox，
                 // 所以提取码从 item 字段拿）。
                 // 🚨 2026-11-22：改用 item 自己的 PwdId/Stoken 与按任务网盘取的 client。
-                //   原来传的是全局 `_pwdId` / `_stoken` / `ShareClient`，
+                //   原来传的是全局 `_share.PwdId` / `_share.Stoken` / `ShareClient`，
                 //   用户解析别的分享之后这里就会拿别人的分享 id 去取链。
                 var shareClient = ClientForKind(kind);
                 if (shareClient == null)
@@ -2352,7 +2352,7 @@ namespace GeZi
                     item.StartFid, item.ShareRelDir,
                     (freshStoken, freshToken) =>
                     {
-                        // 新凭证只回写这条任务，**绝不再动全局 _stoken** ——
+                        // 新凭证只回写这条任务，**绝不再动全局 _share.Stoken** ——
                         // 全局那份可能已经是另一个分享的了，写回去就是串台。
                         item.Stoken = freshStoken;
                         item.Token = freshToken;
@@ -2424,7 +2424,7 @@ namespace GeZi
 
         /// <summary>
         /// 按任务自己的字段重建分享引用（阿里/迅雷分享换链要用）。
-        /// 不能再用全局 <c>_panShareRef</c> —— 那是"当前解析的这个分享"。
+        /// 不能再用全局 <c>_share.ShareRef</c> —— 那是"当前解析的这个分享"。
         /// </summary>
         private PanShareRef BuildShareRefForItem(DownloadItem item)
         {

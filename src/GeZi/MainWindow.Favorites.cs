@@ -603,7 +603,7 @@ namespace GeZi
                         NoticeFavorite("这段文字里没认出分享链接，收藏不了");
                         return;
                     }
-                    kind = _panKind;
+                    kind = _share.Kind;
                     shareId = info.PwdId;
                     passcode = info.Passcode;
                     startFid = string.IsNullOrEmpty(info.StartFid) ? "0" : info.StartFid;
@@ -660,18 +660,18 @@ namespace GeZi
                     return;
                 }
 
-                string shareId = _panShareRef != null ? _panShareRef.ShareId : _pwdId;
+                string shareId = _share.ShareRef != null ? _share.ShareRef.ShareId : _share.PwdId;
                 if (string.IsNullOrEmpty(shareId))
                 {
                     NoticeFavorite("还没解析出分享，没法收藏文件");
                     return;
                 }
 
-                var kind = _panShareRef != null ? _panShareRef.Kind : _panKind;
-                string passcode = _panShareRef != null ? (_panShareRef.Passcode ?? "") : (_passcode ?? "");
-                string startFid = string.IsNullOrEmpty(_startFid) ? "0" : _startFid;
+                var kind = _share.ShareRef != null ? _share.ShareRef.Kind : _share.Kind;
+                string passcode = _share.ShareRef != null ? (_share.ShareRef.Passcode ?? "") : (_share.Passcode ?? "");
+                string startFid = string.IsNullOrEmpty(_share.StartFid) ? "0" : _share.StartFid;
 
-                // 当前浏览路径在分享内的相对目录（相对分享进入点 _startFid）。
+                // 当前浏览路径在分享内的相对目录（相对分享进入点 _share.StartFid）。
                 // ⚠️ 不能用 _files 里的 RelDir —— 那个字段只在递归收集（CollectFilesAsync）
                 //    时填，列表页显示的行它是空的。
                 string relDir = CurrentShareRelDir();

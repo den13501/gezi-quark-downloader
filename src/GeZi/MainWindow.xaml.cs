@@ -188,20 +188,18 @@ namespace GeZi
         /// <summary>当前分享会话（解析出的网盘/凭证/子目录/中转目录都归它）。字段初始化器，无依赖。</summary>
         private readonly ShareSession _share = new ShareSession();
 
-        private QuarkClient _shareClient { get => _share.Client; set => _share.Client = value; }
-
 
         /// <summary>分享路径统一从这里取客户端（当前账号是夸克时就是 <see cref="_client"/>）。</summary>
         private QuarkClient ShareClient
         {
-            get { return _shareClient ?? _client; }
+            get { return _share.Client ?? _client; }
         }
 
 
         /// <summary>
         /// 「转存到自己网盘再取直链」这条路径该用哪个客户端（null = 当前分享不属于夸克系，没有转存这条路）。
         /// <para>
-        /// 🚨 判据必须是<b>当前分享属于哪家</b>（<see cref="_panKind"/>），
+        /// 🚨 判据必须是<b>当前分享属于哪家</b>（<c>_share.Kind</c>），
         /// 而<b>不是</b>当前登录的账号（<see cref="_activeKind"/>）。
         /// </para>
         /// <para>
@@ -216,7 +214,7 @@ namespace GeZi
         {
             get
             {
-                PanKind kind = ShareMode ? _panKind : _activeKind;
+                PanKind kind = ShareMode ? _share.Kind : _activeKind;
                 if (kind != PanKind.Quark && kind != PanKind.Uc)
                     return null;
                 var c = ShareMode ? ShareClient : _client;
@@ -237,25 +235,11 @@ namespace GeZi
         /// </summary>
         private System.Threading.Tasks.Task _startupLoginTask;
 
-        private string _pwdId { get => _share.PwdId; set => _share.PwdId = value; }
-
-        private string _stoken { get => _share.Stoken; set => _share.Stoken = value; }
-
-        private string _shareUrl { get => _share.ShareUrl; set => _share.ShareUrl = value; }
-
-
-        private PanKind _panKind { get => _share.Kind; set => _share.Kind = value; }
-
-        private IPanProvider _panProvider { get => _share.Provider; set => _share.Provider = value; }
-
-
-        private PanShareRef _panShareRef { get => _share.ShareRef; set => _share.ShareRef = value; }
-
 
         /// <summary>
         /// **当前登录的账号属于哪个网盘**（账号卡片、「我的网盘」都跟着它走）。
         /// <para>
-        /// 与 <see cref="_panKind"/> 是两件事：那个是"正在解析的分享属于谁"，
+        /// 与 <c>_share.Kind</c> 是两件事：那个是"正在解析的分享属于谁"，
         /// 这个是"我自己的账号是谁"。两者可以不同 —— 比如登录着 UC，
         /// 却在解析一个夸克分享。
         /// </para>
@@ -345,7 +329,7 @@ namespace GeZi
 
 
         /// <summary>
-        /// 这条下载「来自哪家网盘」—— 分享下载看 <see cref="_panKind"/>，自有网盘下载看 <see cref="_activeKind"/>。
+        /// 这条下载「来自哪家网盘」—— 分享下载看 <c>_share.Kind</c>，自有网盘下载看 <see cref="_activeKind"/>。
         /// <para>
         /// 🚨 下面几个下载头（Referer / UserAgent / Origin / UseOpenSsl / Cookie）必须用它，
         /// <b>不能直接用 <see cref="_activeKind"/></b>：那是「当前登录账号」，
@@ -353,7 +337,7 @@ namespace GeZi
         /// </para>
         /// <para>
         /// 历史 bug（2026-10-25 用户实测）：登录着夸克、去下阿里分享时，
-        /// <c>_activeKind</c> 是 Quark 而 <c>_panKind</c> 是 Aliyun，
+        /// <c>_activeKind</c> 是 Quark 而 <c>_share.Kind</c> 是 Aliyun，
         /// 于是 <see cref="OwnDownloadReferer"/> 返回 null → 请求一个 Referer 都不带 →
         /// 阿里 OSS 直链（签名里含 <c>x-oss-additional-headers=referer</c>）直接回
         /// <c>400 AuthorizationArgumentError</c>，界面显示「HTTP 400: Bad Request」。
@@ -365,7 +349,7 @@ namespace GeZi
         /// </summary>
         private PanKind DownloadPanKind
         {
-            get { return ShareMode ? _panKind : _activeKind; }
+            get { return ShareMode ? _share.Kind : _activeKind; }
         }
 
 
@@ -528,13 +512,13 @@ namespace GeZi
             get
             {
                 // 阿里/迅雷的直链是 OSS 预签名，带了 Cookie 反而可能被判非法请求。
-                // 判据用 DownloadPanKind（分享看 _panKind、自有看 _activeKind），
+                // 判据用 DownloadPanKind（分享看 _share.Kind、自有看 _activeKind），
                 // 不能只看 ShareMode —— 自有网盘下阿里时 _client 是 null，
-                // ShareClient 会回落到残留的 _shareClient（可能是夸克），把夸克 Cookie 发出去。
+                // ShareClient 会回落到残留的 _share.Client（可能是夸克），把夸克 Cookie 发出去。
                 PanKind kind = DownloadPanKind;
                 if (kind == PanKind.Aliyun || kind == PanKind.Xunlei) return "";
                 // ⚠️ 用 ShareClient 而不是 _client：UC 分享时真正取链的客户端是
-                //    _shareClient（带 UC Cookie），_client 可能挂着**夸克**账号 ——
+                //    _share.Client（带 UC Cookie），_client 可能挂着**夸克**账号 ——
                 //    拿夸克 Cookie 去请求 UC 的 CDN 只会 401。
                 var c = ShareMode ? ShareClient : _client;
                 return c != null ? c.CookieStr : "";
@@ -559,10 +543,10 @@ namespace GeZi
         /// <summary>
         /// 当前分享是否由**独立 provider**（阿里 / 迅雷）承载。
         /// <para>
-        /// 🚨 这里**不能**写成「不是夸克」（<c>_panKind != PanKind.Quark</c>）：
+        /// 🚨 这里**不能**写成「不是夸克」（<c>_share.Kind != PanKind.Quark</c>）：
         /// UC 虽然也是"另一家网盘"，但它在数据层与夸克同源 —— 走的是
-        /// <see cref="_shareClient"/> / <see cref="_client"/> 这套 QuarkClient 链路，
-        /// 只是 Cookie 与域名换成 UC 的，<see cref="_panProvider"/> 对它**始终是 null**。
+        /// <c>_share.Client</c> / <see cref="_client"/> 这套 QuarkClient 链路，
+        /// 只是 Cookie 与域名换成 UC 的，<c>_share.Provider</c> 对它**始终是 null**。
         /// 用「不是夸克」当判据会把 UC 分享推给 provider 分支，然后立刻抛
         /// 「多网盘客户端未就绪」—— 用户实测到的「UC 无法解析链接 / 无法入队下载」
         /// 就是这条错判据造成的（2026-10-25 修）。
@@ -570,11 +554,9 @@ namespace GeZi
         /// </summary>
         private bool UsesProvider
         {
-            get { return LinkRoutePolicy.IsProviderKind(_panKind); }
+            get { return LinkRoutePolicy.IsProviderKind(_share.Kind); }
         }
 
-        private string _startFid { get => _share.StartFid; set => _share.StartFid = value; }
-        private string _passcode { get => _share.Passcode; set => _share.Passcode = value; }
 
         private string _curFid = "0";
 
@@ -1588,7 +1570,7 @@ namespace GeZi
         /// <para>
         /// 🚨 2026-10-25 修「计算文件夹大小失败（来自：分享）」：
         /// <c>DrainDirSizeQueueAsync</c> 是常驻后台循环，但它调的 <c>SumDirAsync</c>
-        /// 读的是**全局可变状态**（ShareMode / _pwdId / _stoken / _activeKind / _ownProvider）。
+        /// 读的是**全局可变状态**（ShareMode / _share.PwdId / _share.Stoken / _activeKind / _ownProvider）。
         /// 用户切网盘或退出分享时，旧循环那一轮请求还没回来，回来时全局状态已经变了，
         /// 于是拿着**新网盘的客户端**去请求**旧网盘的 fid** ——
         /// 迅雷报 file_not_found、夸克报 guest missing pwd_id or stoken。
@@ -1667,7 +1649,6 @@ namespace GeZi
         {
             public CapacityDowngradeException() : base("网盘容量不足") { }
         }
-
 
 
         /// <summary>上次写入 pending 时的状态签名，用于避免高频重复写盘。</summary>
@@ -1810,7 +1791,6 @@ namespace GeZi
 
 
         // 2026-11-02：DiagRow 随诊断面板一起删除。
-
 
 
         /// <summary>续传对话框里的一行（带勾选）。</summary>

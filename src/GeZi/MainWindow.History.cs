@@ -771,7 +771,7 @@ namespace GeZi
                     ? firstDir.Name
                     : "（根目录）· " + _files.Count + " 个文件";
                 HistoryStore.AddShareHistory(pwdId, passcode, startFid, name, firstDir != null,
-                    (int)_panKind);
+                    (int)_share.Kind);
             }
             catch
             {

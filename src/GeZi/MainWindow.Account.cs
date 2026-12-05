@@ -174,11 +174,11 @@ namespace GeZi
         ///   ② 网盘导航快照 <c>_driveNav</c> —— 最要命：<see cref="OnModeChanged"/>
         ///      见到快照非空会**直接把旧列表铺开、连请求都不发**
         ///      （那是为"切回来不丢状态"特意做的），于是旧账号的文件原样重现。
-        /// ⚠️ **刻意不动分享侧状态**（<c>_shareNav</c> / <c>_pwdId</c> / <c>_stoken</c>）：
+        /// ⚠️ **刻意不动分享侧状态**（<c>_shareNav</c> / <c>_share.PwdId</c> / <c>_share.Stoken</c>）：
         /// 分享（pwd_id + stoken + 每条的 fid_token）是**账号无关**的，匿名也能列目录/取链，
         /// 其 stoken 与 token 又是成组存放的、切换账号后依旧自洽。
         /// 若一并清掉，当用户正停在「分享」模式时（<c>_files</c> 还显示着分享内容），
-        /// 再点下载会因 <c>_pwdId</c>/<c>_stoken</c> 变成 null 而失效 —— 那是自造的回归。
+        /// 再点下载会因 <c>_share.PwdId</c>/<c>_share.Stoken</c> 变成 null 而失效 —— 那是自造的回归。
         /// </remarks>
         private void InvalidateAccountCaches()
         {

@@ -1245,9 +1245,9 @@ namespace GeZi
         /// </summary>
         private async Task<QuarkClient> EnsureClientForResumeAsync()
         {
-            // 分享用的是独立客户端（_shareClient）：当前账号不是夸克时 _client 可能是 null
+            // 分享用的是独立客户端（_share.Client）：当前账号不是夸克时 _client 可能是 null
             // 或者是 UC 的客户端，拿它去刷夸克分享的 stoken 会失败。
-            if (_shareClient != null) return _shareClient;
+            if (_share.Client != null) return _share.Client;
             if (_client != null) return _client;
 
             LogDetail("续传需要登录态，正在等待自动登录完成…");
@@ -1373,7 +1373,7 @@ namespace GeZi
             try
             {
                 if (_client != null && _client.Kind == kind) return _client;
-                if (_shareClient != null && _shareClient.Kind == kind) return _shareClient;
+                if (_share.Client != null && _share.Client.Kind == kind) return _share.Client;
                 QuarkClient cached;
                 if (_quarkCache.TryGetValue(kind, out cached) && cached != null)
                     return cached;
@@ -1494,7 +1494,7 @@ namespace GeZi
         {
             if (c == null) return false;
             if (ReferenceEquals(c, _client)) return true;
-            if (ReferenceEquals(c, _shareClient)) return true;
+            if (ReferenceEquals(c, _share.Client)) return true;
             foreach (var kv in _quarkCache)
                 if (ReferenceEquals(kv.Value, c)) return true;
             return false;
@@ -1870,7 +1870,7 @@ namespace GeZi
                 //
                 // 🚨🚨 2026-11-02 修「阿里/迅雷续传永远失败：分享 ID 为空」：
                 //   2026-11-02 之前创建的记录里 PwdId 根本没被写过
-                //   （ParseOtherPanAsync 当时只设了 _panShareRef），
+                //   （ParseOtherPanAsync 当时只设了 _share.ShareRef），
                 //   于是这里传空串进 provider，阿里直接抛
                 //   「阿里云盘分享 ID 为空」→ 这条永远续传不了。
                 //   现在加**兜底恢复**：PwdId 为空时，从分享历史里按文件名反查，
@@ -2033,7 +2033,7 @@ namespace GeZi
                     if (byKind != null)
                     {
                         // ⚠️ 只在「clients.Value 是我们自己建的临时实例」时才 Dispose，
-                        //    **绝不能** Dispose 全局 _client / _shareClient / 四家缓存 ——
+                        //    **绝不能** Dispose 全局 _client / _share.Client / 四家缓存 ——
                         //    那会让整个会话失效，用户得重新登录。
                         //    TryBuildQuarkClientFor 现在会**优先返回借来的活实例**，
                         //    所以判据必须是 IsBorrowedQuarkClient 而不是逐个 ReferenceEquals
@@ -2357,7 +2357,7 @@ namespace GeZi
                 //   PanProviderRegistry.Create(Uc) → UcDriveClient。
                 //   但 UC 在数据层**与夸克同源**：正常下载走的是
                 //   OwnLinksAsync → _client.GetDownloadAsync（QuarkClient 链路），
-                //   _panProvider 对 UC **恒为 null**。
+                //   _share.Provider 对 UC **恒为 null**。
                 //   拿 UcDriveClient 取到的直链与 QuarkClient 那套不是一回事，
                 //   请求 CDN 必然 403（日志：直链HTTP 403 签名过期/防盗链，重试 2 次后失败）。
                 //   ⇒ 只有**阿里/迅雷**才走 provider；UC 必须和夸克一样走 QuarkClient。
@@ -2454,7 +2454,7 @@ namespace GeZi
                     //       改用 EnsureLiveQuarkClientAsync（会先 ValidateAsync 触发
                     //       RefreshPuusAsync 换新令牌）。
                     //    ② 原来 finally 里**无条件 Dispose(byKind)** —— 而 TryBuildQuarkClientFor
-                    //       现在会优先返回**借来的**活实例（_client / _shareClient / _quarkCache），
+                    //       现在会优先返回**借来的**活实例（_client / _share.Client / _quarkCache），
                     //       无条件 Dispose 等于把全局会话弄死，用户必须重新登录。
                     //       这是上一轮我引入的回归，必须用 IsBorrowedQuarkClient 判据挡住。
                     var byKind = await EnsureLiveQuarkClientAsync(kind2, ct).ConfigureAwait(false);
@@ -2830,7 +2830,7 @@ namespace GeZi
         /// 为一条「缺分享 ID」的续传记录找回它所属的分享 ID。
         /// <para>
         /// 🚨 为什么需要它：2026-11-02 之前的版本在解析阿里/迅雷分享时
-        /// **没有把 share_id 写进待续传记录**（只存在内存的 _panShareRef 里），
+        /// **没有把 share_id 写进待续传记录**（只存在内存的 _share.ShareRef 里），
         /// 于是那些记录重启后必然报「分享 ID 为空」。
         /// 分享 ID 其实在「解析历史」里有完整保存，可以从那里反查。
         /// </para>

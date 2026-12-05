@@ -88,7 +88,7 @@ namespace GeZi
         /// 这条任务所属的**分享 id**（夸克/UC 的 pwd_id，阿里/迅雷的 share_id）。
         /// <para>
         /// 🚨 2026-11-22：换链必须用**任务自己的**分享上下文。
-        /// 原来 `RefreshLinkAsync` 读的是 MainWindow 上的全局 `_pwdId` / `_stoken` ——
+        /// 原来 `RefreshLinkAsync` 读的是 MainWindow 上的全局 `_share.PwdId` / `_share.Stoken` ——
         /// 用户在任务运行期间又解析了另一个分享，全局值就被覆盖，
         /// 这条任务换链时会拿别的分享的 pwd_id 去取自己的 fid → 取不到 → 任务失败。
         /// </para>
@@ -99,7 +99,7 @@ namespace GeZi
         public string Stoken;
 
         /// <summary>
-        /// 任务所属网盘。**不要用全局 <c>_panKind</c>/<c>_activeKind</c> 代替** ——
+        /// 任务所属网盘。**不要用全局 <c>_share.Kind</c>/<c>_activeKind</c> 代替** ——
         /// 那两个表示"界面现在停在哪"，跟已经在跑的任务没有关系。
         /// </summary>
         public PanKind PanKind;

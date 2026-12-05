@@ -111,7 +111,7 @@ namespace GeZi
             try { SleepGuard.Release(); } catch { }
             try { _client?.StopKeepAlive(); } catch { /* StopKeepAlive 失败只让后台保活线程晚一点结束；进程退出时线程与连接由系统一并回收。 */ }
             // 多网盘客户端：不释放会留下未关闭的 HttpClient 与连接池
-            try { _panProvider?.Dispose(); _panProvider = null; } catch { }
+            try { _share.Provider?.Dispose(); _share.Provider = null; } catch { }
             // ⚠️ 托盘图标必须释放：不释放的话进程退出后图标会留在通知区，
             //    鼠标划过去才消失（最经典的托盘 bug）。
             try { _tray?.Dispose(); _tray = null; } catch { }

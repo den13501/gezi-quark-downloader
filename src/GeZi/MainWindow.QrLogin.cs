@@ -613,8 +613,8 @@ namespace GeZi
                 Gen = _dirSizeGen,
                 ShareMode = ShareMode,
                 Kind = _activeKind,
-                PwdId = ShareMode ? (_pwdId ?? "") : "",
-                Stoken = ShareMode ? (_stoken ?? "") : "",
+                PwdId = ShareMode ? (_share.PwdId ?? "") : "",
+                Stoken = ShareMode ? (_share.Stoken ?? "") : "",
                 AccountTag = ShareMode ? "" : DirCacheAccountTag,
             };
         }
@@ -627,8 +627,8 @@ namespace GeZi
             if (ctx.ShareMode != ShareMode) return false;
             if (ctx.ShareMode)
             {
-                return string.Equals(ctx.PwdId, _pwdId ?? "", StringComparison.Ordinal)
-                    && string.Equals(ctx.Stoken, _stoken ?? "", StringComparison.Ordinal);
+                return string.Equals(ctx.PwdId, _share.PwdId ?? "", StringComparison.Ordinal)
+                    && string.Equals(ctx.Stoken, _share.Stoken ?? "", StringComparison.Ordinal);
             }
             return ctx.Kind == _activeKind
                 && string.Equals(ctx.AccountTag, DirCacheAccountTag, StringComparison.Ordinal);

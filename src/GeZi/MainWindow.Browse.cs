@@ -66,7 +66,7 @@ namespace GeZi
         // ---------------- 自有网盘访问层（当前账号） ----------------
         // 四个 Own* 助手把"夸克系 / 阿里 / 迅雷"的差异挡在这里，
         // 上层（目录加载、容量、取直链、递归求和）只认这几个方法。
-        // ⚠️ 它们都只服务「我的网盘」；分享模式另有 _panProvider 那条路。
+        // ⚠️ 它们都只服务「我的网盘」；分享模式另有 _share.Provider 那条路。
 
         /// <summary>列当前账号网盘的某个目录（全部条目，不分页）。</summary>
         private async Task<IReadOnlyList<QuarkFileEntry>> OwnListDirAsync(string fid)
@@ -180,9 +180,9 @@ namespace GeZi
             into.CurFid = _curFid;
             into.FidStack = _fidStack.ToList();   // Stack.ToList() = 栈顶在前（pop 顺序）
             into.PathList = _pathList.ToList();
-            into.PwdId = _pwdId;
-            into.Stoken = _stoken;
-            into.StartFid = _startFid;
+            into.PwdId = _share.PwdId;
+            into.Stoken = _share.Stoken;
+            into.StartFid = _share.StartFid;
         }
 
 
@@ -220,9 +220,9 @@ namespace GeZi
             _pathList.Clear();
             _pathList.AddRange(s.PathList);
 
-            _pwdId = s.PwdId;
-            _stoken = s.Stoken;
-            _startFid = string.IsNullOrEmpty(s.StartFid) ? "0" : s.StartFid;
+            _share.PwdId = s.PwdId;
+            _share.Stoken = s.Stoken;
+            _share.StartFid = string.IsNullOrEmpty(s.StartFid) ? "0" : s.StartFid;
 
             // 🚨 2026-10-25 修「解析完分享再切到我的网盘，分享里的文件会显示在我的网盘里」：
             //    原来这里只换了 _files，**完全没管 _curDir**。
@@ -278,9 +278,9 @@ namespace GeZi
         /// <para>
         /// 🚨 为什么需要它：<c>BeginBusy</c> 那道闸门原本写在方法**中段**
         /// （副作用之后），而副作用包括
-        /// ① 把 <c>_panKind</c> 改成这次的网盘；
-        /// ② <c>_panProvider.Dispose()</c> 并置空；
-        /// ③ <c>_shareClient.Dispose()</c> 并置空。
+        /// ① 把 <c>_share.Kind</c> 改成这次的网盘；
+        /// ② <c>_share.Provider.Dispose()</c> 并置空；
+        /// ③ <c>_share.Client.Dispose()</c> 并置空。
         /// 而 <c>BeginBusy</c> 只是把按钮 <c>IsHitTestVisible = false</c> ——
         /// **只挡鼠标，挡不住键盘**：焦点在「解析」按钮上按空格/回车照样进第二次，
         /// 于是第二次把第一次**正在用**的客户端 Dispose 掉 →
@@ -352,12 +352,12 @@ namespace GeZi
 
             // UC 走夸克链路时，只是把「用哪份 Cookie、打哪个域」换成 UC 的。
             var parseKind = otherPan != null ? otherPan.Kind : PanKind.Quark;
-            _panKind = parseKind;
-            _panShareRef = null;
-            if (_panProvider != null)
+            _share.Kind = parseKind;
+            _share.ShareRef = null;
+            if (_share.Provider != null)
             {
-                try { _panProvider.Dispose(); } catch { /* 换分享前释放旧的 _panProvider；Dispose 失败不影响随后置 null 和新分享解析，旧 provider 不再被引用。 */ }
-                _panProvider = null;
+                try { _share.Provider.Dispose(); } catch { /* 换分享前释放旧的 _share.Provider；Dispose 失败不影响随后置 null 和新分享解析，旧 provider 不再被引用。 */ }
+                _share.Provider = null;
             }
 
             var info = ShareUrlParser.Parse(url);
@@ -384,17 +384,17 @@ namespace GeZi
             // 否则解析失败时完全不知道是码错了还是别的原因。
             if (!string.IsNullOrEmpty(info.Passcode) && PassBox.Text.Trim() != info.Passcode)
                 PassBox.Text = info.Passcode;
-            _pwdId = info.PwdId;
+            _share.PwdId = info.PwdId;
             // 🚨 2026-11-03：记下**原始分享链接**（续传的百分百兜底）。
             //   PwdId 只是 12 位短码，丢了就再也找不回这个分享；
             //   完整链接可以随时重新解析、重新拿 stoken + share_fid_token。
             //   优先用规范化后的链接（去掉口令文本、补全协议），没有就退回输入框原文。
             //   （ShareUrlInfo 没有规范化链接字段，直接用输入框原文 ——
             //    它本来就是用户粘的那段，重新解析时原样喂回去即可。）
-            _shareUrl = LinkBox != null ? LinkBox.Text.Trim() : null;
+            _share.ShareUrl = LinkBox != null ? LinkBox.Text.Trim() : null;
             // 提取码留下字段副本：下载器回调（线程池线程）不能读 PassBox，
             // 而自动重解析分享（换新 stoken）必须带上它。
-            _passcode = passcode;
+            _share.Passcode = passcode;
             _linkCache.Clear();   // 换分享后旧 fid 的直链不再适用
             // 目录缓存与大小缓存同理：fid 是分享内的编号，换了分享再留着会张冠李戴。
             _dirCache.Clear();
@@ -404,11 +404,11 @@ namespace GeZi
             //    我的网盘、容量都靠它）。早先这里写的是 `_client?.Dispose();
             //    _client = new QuarkClient(_settings.Cookie)`，结果登录着 UC / 阿里 /
             //    迅雷 时一解析夸克分享，当前账号就被顶掉，于是用户以为"必须提前切账号"。
-            //    现在分享用独立的 _shareClient：当前账号本来就是夸克就直接复用，不新建。
-            if (_shareClient != null)
+            //    现在分享用独立的 _share.Client：当前账号本来就是夸克就直接复用，不新建。
+            if (_share.Client != null)
             {
-                try { _shareClient.Dispose(); } catch { /* _shareClient 马上被替换或重建；Dispose 失败只会留下无引用客户端，不影响当前 _client（登录账号）。 */ }
-                _shareClient = null;
+                try { _share.Client.Dispose(); } catch { /* _share.Client 马上被替换或重建；Dispose 失败只会留下无引用客户端，不影响当前 _client（登录账号）。 */ }
+                _share.Client = null;
             }
             if (_client == null || _client.Kind != parseKind)
             {
@@ -417,7 +417,7 @@ namespace GeZi
                 string shareCookie = parseKind == PanKind.Uc
                     ? (_settings.UcCookie ?? "")
                     : (_settings.Cookie ?? "");
-                _shareClient = new QuarkClient(shareCookie, parseKind);
+                _share.Client = new QuarkClient(shareCookie, parseKind);
             }
 
             // 解析要发两次网络请求（换 stoken + 拉目录），期间必须让用户看到"在忙"
@@ -430,8 +430,8 @@ namespace GeZi
             SetBusy(true);
             try
             {
-                _stoken = await ShareClient.GetStokenAsync(info.PwdId, passcode);
-                if (string.IsNullOrEmpty(_stoken))
+                _share.Stoken = await ShareClient.GetStokenAsync(info.PwdId, passcode);
+                if (string.IsNullOrEmpty(_share.Stoken))
                 {
                     Log("获取分享凭证失败（可能需登录或提取码错误）");
                     // 链接/口令解析不出来，界面上一律给这一句 —— 不再让用户面对
@@ -444,7 +444,7 @@ namespace GeZi
                 }
                 ResetNav();
                 _curFid = info.StartFid;
-                _startFid = string.IsNullOrEmpty(info.StartFid) ? "0" : info.StartFid;
+                _share.StartFid = string.IsNullOrEmpty(info.StartFid) ? "0" : info.StartFid;
                 await LoadDirAsync(_curFid);
                 Log("解析成功。双击文件夹进入子目录；选中文件后点「下载选中」即可下载"
                     + "（多选用 Shift / Ctrl+点击，或右键该行）。");
@@ -545,10 +545,10 @@ namespace GeZi
             }
 
             // ② 切到多网盘态，清掉上一个分享的所有缓存
-            _panProvider?.Dispose();
-            _panProvider = provider;
-            _panKind = shareRef.Kind;
-            _panShareRef = shareRef;
+            _share.Provider?.Dispose();
+            _share.Provider = provider;
+            _share.Kind = shareRef.Kind;
+            _share.ShareRef = shareRef;
 
             // 🚨 2026-11-15：多网盘链路（UC / 阿里 / 迅雷）以前**只认链接里自带的提取码**，
             //    压根不看用户填在「提取码」框里的内容 —— 用户在框里敲了码，解析照样报
@@ -561,20 +561,20 @@ namespace GeZi
             else if (!string.IsNullOrEmpty(shareRef.Passcode) && PassBox != null)
                 PassBox.Text = shareRef.Passcode;   // 链接里带码就回填到框里，让用户看得见
 
-            _passcode = shareRef.Passcode ?? "";
+            _share.Passcode = shareRef.Passcode ?? "";
 
-            // 2026-11-02：把分享 ID 同步写进 _pwdId。
-            //   原来这里只设 _panShareRef，没设 _pwdId ——
-            //   而 BuildJobs 构造 PendingInfo 时写的是 PwdId = _pwdId，
+            // 2026-11-02：把分享 ID 同步写进 _share.PwdId。
+            //   原来这里只设 _share.ShareRef，没设 _share.PwdId ——
+            //   而 BuildJobs 构造 PendingInfo 时写的是 PwdId = _share.PwdId，
             //   于是阿里/迅雷分享任务的「未完成记录」里 PwdId 永远是空的。
             //   后果：这类记录被 ResumePolicy 判成「缺分享凭证」→ 永远不可续传。
             //   分享 ID 本来就是现成的（shareRef.ShareId），没有理由不存。
-            _pwdId = shareRef.ShareId ?? "";
+            _share.PwdId = shareRef.ShareId ?? "";
             // 🚨 2026-11-03：同样记下原始链接（续传兜底）。
             //   阿里/迅雷的 PwdId 尤其重要 —— 它们的 provider 内部要先转存，
             //   而转存需要 share_id；丢了 share_id 就只能靠原始链接重解析。
-            _shareUrl = LinkBox != null ? LinkBox.Text.Trim() : null;
-            _stoken = "";   // 阿里/迅雷不走 stoken 那套（provider 内部自己处理）
+            _share.ShareUrl = LinkBox != null ? LinkBox.Text.Trim() : null;
+            _share.Stoken = "";   // 阿里/迅雷不走 stoken 那套（provider 内部自己处理）
             _linkCache.Clear();
             _dirCache.Clear();
             _dirSizeCache.Clear();
@@ -594,7 +594,7 @@ namespace GeZi
                 //   迅雷云盘  → ""（refs/wenxi xunlei.dart:508 rootId: ''）
                 // 早先这里写死 "0"，导致阿里/迅雷第一层目录就报错。
                 _curFid = RootShareFidOf(shareRef.Kind, shareRef.StartFid);
-                _startFid = _curFid;
+                _share.StartFid = _curFid;
                 await LoadDirAsync(_curFid);
                 // 🚨 别对阿里/迅雷说「免转存」—— 它们必须转存才能取直链（用户已明确指出这句误导）。
                 bool canFree = LinkRoutePolicy.SupportsNoSaveDirectLink(shareRef.Kind);
@@ -882,7 +882,7 @@ namespace GeZi
         {
             // 分享模式还要带上 pwdId：不同分享的 fid 空间是**各自独立**的，
             // 同一个 fid 在两个分享里可能是完全不同的两个目录。
-            return (ShareMode ? "s:" + (_pwdId ?? "") + ":" : "d:" + DirCacheAccountTag + ":")
+            return (ShareMode ? "s:" + (_share.PwdId ?? "") + ":" : "d:" + DirCacheAccountTag + ":")
                  + (fid ?? "");
         }
 
@@ -1456,7 +1456,7 @@ namespace GeZi
 
 
         /// <summary>
-        /// 当前浏览目录在分享内的完整相对路径（相对分享进入点 <see cref="_startFid"/>）。
+        /// 当前浏览目录在分享内的完整相对路径（相对分享进入点 <c>_share.StartFid</c>）。
         /// 数据来源是导航栈里的 <see cref="_pathList"/>（进一层加一个目录名）。
         /// 供自动重解析分享逐级下钻用；调用方必须在 await 前取快照。
         /// </summary>
@@ -1475,7 +1475,7 @@ namespace GeZi
         {
             ct.ThrowIfCancellationRequested();
             // 🚨 这里是「我的网盘」路径（fromShare: false），归属网盘就是**当前登录账号**那一家的
-            // _activeKind。以前用的是 _panKind —— 它只在「解析分享」时被赋值，
+            // _activeKind。以前用的是 _share.Kind —— 它只在「解析分享」时被赋值，
             // 我的网盘路径从不赋值 ⇒ 恒为初值 Quark。后果：
             //   ① 转存副本记成夸克 → 清理时用夸克客户端删阿里/迅雷的副本 → 删不掉，永久残留；
             //   ② 任务分组的 PanKind 也错（虽然分组最终取的是 job.Pending.PanKind）。
@@ -1541,8 +1541,6 @@ namespace GeZi
             return fids;
         }
 
-        private string _transitFolderFid { get => _share.TransitFolderFid; set => _share.TransitFolderFid = value; }
-        private string _transitFolderOwner { get => _share.TransitFolderOwner; set => _share.TransitFolderOwner = value; }
 
         private async Task<string> EnsureFolderAsync(string name)
         {
@@ -1563,8 +1561,8 @@ namespace GeZi
                 // 命中缓存直接返回：PathFidAsync 是一次完整网络往返（0.5~1 秒），
                 // 而中转文件夹名固定，一次运行内不可能变。这是「点下载要等几秒」的一环。
                 string owner = cli.CookieStr ?? "";
-                if (!string.IsNullOrEmpty(_transitFolderFid) && _transitFolderOwner == owner)
-                    return _transitFolderFid;
+                if (!string.IsNullOrEmpty(_share.TransitFolderFid) && _share.TransitFolderOwner == owner)
+                    return _share.TransitFolderFid;
 
                 string fid = await cli.PathFidAsync(path);
                 if (string.IsNullOrEmpty(fid))
@@ -1572,8 +1570,8 @@ namespace GeZi
 
                 if (!string.IsNullOrEmpty(fid))
                 {
-                    _transitFolderFid = fid;
-                    _transitFolderOwner = owner;
+                    _share.TransitFolderFid = fid;
+                    _share.TransitFolderOwner = owner;
                 }
                 return fid;
             }

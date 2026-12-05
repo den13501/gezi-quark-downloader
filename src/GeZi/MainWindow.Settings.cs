@@ -156,8 +156,8 @@ namespace GeZi
             // ⚠️ 必须在**任何 await 之前**取快照：下载准备期间用户可能双击进别的目录，
             // _pathList 会变（提取码同理，下载器回调更不能回头读 PassBox）。
             string shareDir = CurrentShareRelDir();
-            string passcode = _passcode;
-            string startFid = _startFid;
+            string passcode = _share.Passcode;
+            string startFid = _share.StartFid;
             var targets = files.Select(f => new LinkTarget { Fid = f.Fid, Token = f.Token, Name = f.Name }).ToList();
             var urlOf = await FetchUrlsWithRetryAsync(targets, fromShare: true, ct: ct);
             var items = new List<DownloadItem>();
@@ -173,20 +173,20 @@ namespace GeZi
                         Fid = f.Fid, Token = f.Token, FromShare = true,
                         // 🚨 2026-11-03：把原始分享链接与转存 fid 也带上，
                         //   续传记录靠它们实现「百分百可恢复」。
-                        ShareUrl = _shareUrl,
+                        ShareUrl = _share.ShareUrl,
                         SavedFid = link.StoredId,
                         // f.RelDir 是「相对当前浏览目录」的，拼上 shareDir 才是「相对分享进入点」的完整路径
                         Passcode = passcode, StartFid = startFid,
                         ShareRelDir = Path.Combine(shareDir, f.RelDir ?? ""),
-                        StoredKind = _panKind,
-                        // 🚨 2026-11-22：分享上下文跟着任务走，换链不再读全局 _pwdId/_stoken
-                        PwdId = _pwdId, Stoken = _stoken,
-                        PanKind = _panKind,
-                        AccountKey = ComputeAccountTag((int)_panKind),
+                        StoredKind = _share.Kind,
+                        // 🚨 2026-11-22：分享上下文跟着任务走，换链不再读全局 _share.PwdId/_share.Stoken
+                        PwdId = _share.PwdId, Stoken = _share.Stoken,
+                        PanKind = _share.Kind,
+                        AccountKey = ComputeAccountTag((int)_share.Kind),
                     };
                     // 阿里/迅雷分享取链会先转存一份，这个 id 要留到任务结束再删。
                     // ⚠️ 必须走 NoteStored：它同时落盘，崩溃后下次启动能补删。
-                    NoteStored(item, _panKind, link.StoredId);
+                    NoteStored(item, _share.Kind, link.StoredId);
                     items.Add(item);
                 }
                 else
@@ -230,7 +230,7 @@ namespace GeZi
                 List<string> newFids;
                 try
                 {
-                    newFids = await transit.SaveShareAndGetFidsAsync(fids, tokens, toFid, _pwdId, _stoken, ct);
+                    newFids = await transit.SaveShareAndGetFidsAsync(fids, tokens, toFid, _share.PwdId, _share.Stoken, ct);
                 }
                 catch (OperationCanceledException)
                 {
@@ -315,11 +315,11 @@ namespace GeZi
                                 // 转存后要按"新 fid"取链，所以这里记的是转存后的 fid，不是分享里的
                                 Fid = newFids[j], FromShare = false,
                                 // 🚨 2026-11-03：原始链接 + 转存后 fid 都带上（续传兜底）
-                                ShareUrl = _shareUrl,
+                                ShareUrl = _share.ShareUrl,
                                 SavedFid = newFids[j],
                                 // 🚨 2026-11-22：转存后仍是"这家网盘"的任务，换链要用对客户端
-                                PanKind = _panKind,
-                                AccountKey = ComputeAccountTag((int)_panKind),
+                                PanKind = _share.Kind,
+                                AccountKey = ComputeAccountTag((int)_share.Kind),
                             });
                         else
                             LogDetail("无直链: " + batch[j].Name);
@@ -331,9 +331,9 @@ namespace GeZi
             // 阿里/迅雷必须转存，没有这条路。失败也只记日志，绝不影响已转存成功的那部分。
             if (failedBatches.Count > 0)
             {
-                if (!LinkRoutePolicy.SupportsNoSaveDirectLink(_panKind))
+                if (!LinkRoutePolicy.SupportsNoSaveDirectLink(_share.Kind))
                 {
-                    Log("这 " + failedBatches.Count + " 批转存失败：" + PanUrlParser.DisplayNameOf(_panKind)
+                    Log("这 " + failedBatches.Count + " 批转存失败：" + PanUrlParser.DisplayNameOf(_share.Kind)
                         + " 必须先转存才能下载，请检查空间与登录态后重试。");
                 }
                 else
