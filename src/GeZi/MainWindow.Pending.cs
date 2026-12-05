@@ -1921,8 +1921,7 @@ namespace GeZi
                             skipped.Add(new SkippedResume
                             {
                                 Name = p.Name ?? "?",
-                                Reason = (failWhy ?? "没重新取到直链（分享可能已失效或链接过期）")
-                                    + (string.IsNullOrEmpty(accHint) ? "" : "（另外：" + accHint + "）"),
+                                Reason = ResumeBatchRules.SkipReasonForFetchFailure(failWhy, accHint),
                                 NeedLogin = failLogin,
                             });
                             continue;
@@ -2049,12 +2048,8 @@ namespace GeZi
                         //   用户明明登着，被告知去登录，重登一遍当然还是失败。
                         //   现在只有条目里明确是缺登录态时才这么提示。
                         bool anyLogin = skipped.Any(s => s.NeedLogin);
-                        string why = string.Join("；", skipped
-                            .Select(s => s.Reason)
-                            .Where(x => !string.IsNullOrEmpty(x))
-                            .Distinct()
-                            .Take(3)
-                            .ToArray());
+                        string why = ResumeBatchRules.JoinDistinctReasons(
+                            skipped.Select(s => s.Reason), 3);
                         if (anyLogin)
                         {
                             NoticeNeedLogin(string.Format(
@@ -2084,7 +2079,7 @@ namespace GeZi
                 //   原来只在「成功数 != 总数」时重分配（为了修「3 个失败导致剩下的只拿 4 路」），
                 //   但 Size=0 的任务即使成功取链，也会因为「大小未知」被钉在 4 路 ——
                 //   必须用 knownSizes 里的真实大小重算一次。
-                if (jobs.Count > 0 && (jobs.Count != tasks.Count || knownSizes.Count > 0))
+                if (ResumeBatchRules.ShouldReallocateThreads(jobs.Count, tasks.Count, knownSizes.Count))
                 {
                     // 用「取链拿到的真实大小」优先，没有就退回记录里的大小。
                     var realSizes = new List<long>(jobs.Count);

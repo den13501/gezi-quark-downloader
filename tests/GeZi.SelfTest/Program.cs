@@ -137,6 +137,7 @@ namespace GeZi.SelfTest
         Run("log_classify", TestLogClassify);
         Run("download_policy", TestDownloadPolicy);
         Run("resume_route_policy", TestResumeRoutePolicy);
+        Run("resume_batch_rules", TestResumeBatchRules);
         Run("share_rel_path", TestShareRelPath);
         Run("link_fetch_pipeline", TestLinkFetchPipeline);
         Run("link_fetch_gateway", TestLinkFetchGateway);
@@ -5967,6 +5968,53 @@ namespace GeZi.SelfTest
                 mix.Links.ContainsKey("ok") && mix.Missing.Count == 1
                 && mix.Failures["bad"].Describe() == "单个请求仍未返回 download_url",
                 "一条成功一条失败时两条都要有结论，不能整批作废");
+        }
+
+
+        /// <summary>
+        /// 续传批次里三个内联判据（2026-12-05 从 ResumePendingBatchAsync 挖出来的纯函数）。
+        /// 它们各自对应过一次真机症状：原因被说成“没登录”、线程没重排导致永远 4 路、
+        /// 原因超过 3 条把提示撑爆 —— 所以逐条钉住。
+        /// </summary>
+        private static void TestResumeBatchRules()
+        {
+            Check("resume.skip_reason.default",
+                ResumeBatchRules.SkipReasonForFetchFailure(null, null)
+                    == "没重新取到直链（分享可能已失效或链接过期）",
+                "没有原因时给默认文案");
+            Check("resume.skip_reason.hint",
+                ResumeBatchRules.SkipReasonForFetchFailure("超时", "账号不一致")
+                    == "超时（另外：账号不一致）",
+                "账号提示要接在原因后面，不能吞掉原因");
+            Check("resume.skip_reason.empty_not_default",
+                ResumeBatchRules.SkipReasonForFetchFailure("", null) == "",
+                "空串不回落默认文案（原实现用 ?? 而不是 IsNullOrEmpty）");
+
+            Check("resume.join_reasons.order",
+                ResumeBatchRules.JoinDistinctReasons(new[] { "b", "a" }, 3) == "b；a",
+                "保序，用中文分号");
+            Check("resume.join_reasons.distinct",
+                ResumeBatchRules.JoinDistinctReasons(new[] { "a", "a", "b" }, 3) == "a；b",
+                "去重");
+            Check("resume.join_reasons.cap3",
+                ResumeBatchRules.JoinDistinctReasons(new[] { "a", "b", "c", "d" }, 3) == "a；b；c",
+                "最多 3 条");
+            Check("resume.join_reasons.drop_empty",
+                ResumeBatchRules.JoinDistinctReasons(new string[] { null, "", "x" }, 3) == "x",
+                "null/空原因要丢掉");
+
+            Check("resume.realloc.none",
+                !ResumeBatchRules.ShouldReallocateThreads(0, 0, 0),
+                "一条都没成功就不重排");
+            Check("resume.realloc.zero_jobs",
+                !ResumeBatchRules.ShouldReallocateThreads(0, 5, 3),
+                "有任务但全失败也不重排");
+            Check("resume.realloc.fewer_jobs",
+                ResumeBatchRules.ShouldReallocateThreads(3, 5, 0),
+                "部分成功要重排");
+            Check("resume.realloc.known_sizes",
+                ResumeBatchRules.ShouldReallocateThreads(5, 5, 2),
+                "全成功但拿到真实大小也要重排（Size=0 的任务否则永远 4 路）");
         }
 
 
