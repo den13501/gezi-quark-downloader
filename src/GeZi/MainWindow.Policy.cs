@@ -32,12 +32,10 @@ namespace GeZi
     public partial class MainWindow
     {
         /// <summary>
-        /// 当前配置快照。**只允许 UI 线程写**（<see cref="RebuildPolicy"/>），
-        /// 读走 <see cref="UiPolicy"/>（内部 Volatile.Read）。
+        /// 当前配置快照的持有者（字段/版本号/Volatile 读写都在它里面）。
+        /// 这里只留两行转发：<see cref="UiPolicy"/> 读、<see cref="RebuildPolicy"/> 写。
         /// </summary>
-        private DownloadPolicy _policy;
-
-        private int _policyRevision;
+        private readonly DownloadPolicyProvider _policyProvider = new DownloadPolicyProvider();
 
         /// <summary>
         /// 取当前策略快照。没建过就现建一次（启动早期某些路径会先于捕获点调用）。
@@ -48,14 +46,7 @@ namespace GeZi
         /// </summary>
         private DownloadPolicy UiPolicy
         {
-            get
-            {
-                var p = Volatile.Read(ref _policy);
-                if (p != null) return p;
-
-                RebuildPolicy();
-                return Volatile.Read(ref _policy);
-            }
+            get { return _policyProvider.Current(CapturePolicy); }
         }
 
         /// <summary>
@@ -71,9 +62,7 @@ namespace GeZi
         {
             try
             {
-                int revision = Interlocked.Increment(ref _policyRevision);
-                var p = CapturePolicy(revision);
-                Volatile.Write(ref _policy, p);
+                var p = _policyProvider.Rebuild(CapturePolicy);
 
                 // 版本号进详细日志：用户报「改了没生效」时，日志里能直接看出用的是哪一版。
                 LogDetail("策略 v" + p.Revision + "：并发 夸克 " + p.ThreadsFor(PanKind.Quark)
