@@ -1530,16 +1530,10 @@ namespace GeZi
         /// </summary>
         private static PendingSource ResolvePendingSource(PendingInfo pi)
         {
-            if (pi == null || !pi.FromShare)
+            if (pi == null)
                 return PendingSource.OwnDrive;
 
-            int kind = pi.PanKind;
-            if (kind == 2 || kind == 3)
-                return PendingSource.ShareProvider;
-
-            return string.IsNullOrEmpty(pi.SavedFid)
-                ? PendingSource.ShareNoSave
-                : PendingSource.ShareSaved;
+            return PendingSourceRules.From(pi.FromShare, pi.PanKind, pi.SavedFid);
         }
 
 

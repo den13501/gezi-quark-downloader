@@ -138,6 +138,7 @@ namespace GeZi.SelfTest
         Run("download_policy", TestDownloadPolicy);
         Run("resume_route_policy", TestResumeRoutePolicy);
         Run("resume_batch_rules", TestResumeBatchRules);
+        Run("pending_source_rules", TestPendingSourceRules);
         Run("share_rel_path", TestShareRelPath);
         Run("link_fetch_pipeline", TestLinkFetchPipeline);
         Run("link_fetch_gateway", TestLinkFetchGateway);
@@ -5968,6 +5969,28 @@ namespace GeZi.SelfTest
                 mix.Links.ContainsKey("ok") && mix.Missing.Count == 1
                 && mix.Failures["bad"].Describe() == "单个请求仍未返回 download_url",
                 "一条成功一条失败时两条都要有结论，不能整批作废");
+        }
+
+
+        /// <summary>
+        /// 「这条续传记录来自哪儿」的唯一判据（Step 1：两份实现合一）。
+        /// 判反的表现是「游客免转存任务被拿去要 stoken」→ 续传凭空失败，或者能续传的被判死。
+        /// </summary>
+        private static void TestPendingSourceRules()
+        {
+            Check("pendingsource.own",
+                PendingSourceRules.From(false, 2, "saved") == PendingSource.OwnDrive,
+                "不是来自分享 → 自有网盘（与网盘类型/savedFid 无关）");
+            Check("pendingsource.provider_share",
+                PendingSourceRules.From(true, 2, null) == PendingSource.ShareProvider
+                && PendingSourceRules.From(true, 3, "x") == PendingSource.ShareProvider,
+                "阿里(2)/迅雷(3) 的分享走 provider，不看 savedFid");
+            Check("pendingsource.share_no_save",
+                PendingSourceRules.From(true, 0, null) == PendingSource.ShareNoSave,
+                "夸克分享且没有转存 fid → 免转存");
+            Check("pendingsource.share_saved",
+                PendingSourceRules.From(true, 1, "fid-1") == PendingSource.ShareSaved,
+                "UC(1) 分享且已转存 → ShareSaved");
         }
 
 

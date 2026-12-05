@@ -843,17 +843,10 @@ namespace GeZi
             if (Source > 0)
                 return (PendingSource)Source;
 
-            if (!FromShare)
-                return PendingSource.OwnDrive;
-
-            // 2026-12-04：判据改用 LinkRoutePolicy（与四份取链实现同一份）——
-            // 这里原来是 `PanKindValue == 2 || == 3`，同一个事实的第 N 份拷贝。
-            if (LinkRoutePolicy.IsProviderKind(PanKindValue))
-                return PendingSource.ShareProvider;
-
-            return string.IsNullOrEmpty(SavedFid)
-                ? PendingSource.ShareNoSave
-                : PendingSource.ShareSaved;
+            // 2026-12-05：判据合一到 PendingSourceRules（写侧 MainWindow.ResolvePendingSource
+            // 与读侧这里原来是两份实现，注释都写着「必须一致」，但一份用魔数 2/3、
+            // 一份用 LinkRoutePolicy —— 同一个事实的两份拷贝，迟早分叉）。
+            return PendingSourceRules.From(FromShare, PanKindValue, SavedFid);
         }
 
         /// <summary>
