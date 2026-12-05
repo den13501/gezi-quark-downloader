@@ -2181,6 +2181,30 @@ namespace GeZi
 
 
         /// <summary>
+        /// 这家网盘**是不是登录着**（登录页四卡的「已登录」绿字用它）。
+        /// <para>
+        /// 2026-12-05 修「四家都登录了，只有当前那家显示已登录」：
+        /// 原来只看 <see cref="PanIsLive"/>（= 当前激活账号 或 实测标记），
+        /// 而实测标记会被 <c>InvalidatePanLive</c> 作废、且一次只验证一家，
+        /// 所以另外三家明明已经登录过（验证通过的实例就在缓存里）却被降级成「凭证已保存」。
+        /// 现在多看一层：缓存里有它的活实例（登录/验证时放进去的）也算登录着。
+        /// 当前激活那家另外在 hint 上标「使用中」区分 —— 四家都绿，但不混淆谁在生效。
+        /// </para>
+        /// </summary>
+        private bool PanSignedIn(PanKind kind)
+        {
+            if (PanIsLive(kind)) return true;
+            if (LinkRoutePolicy.ChannelOf(kind) == LinkChannel.QuarkLike)
+            {
+                QuarkClient c;
+                return _panAccount.QuarkCache.TryGetValue(kind, out c) && c != null;
+            }
+            IPanProvider pr;
+            return _panAccount.ProviderCache.TryGetValue(kind, out pr) && pr != null;
+        }
+
+
+        /// <summary>
         /// 这家网盘「能不能用」的**唯一判据**（登录页四卡、网盘切换页签都调它）。
         /// <para>
         /// 🚨 2026-11-03 修「已登录却显示未登录」：

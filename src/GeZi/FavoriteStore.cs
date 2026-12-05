@@ -16,6 +16,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
+using GeZi.Providers.Shared;
 
 namespace GeZi
 {
@@ -190,19 +191,34 @@ namespace GeZi
 
             foreach (var it in items)
             {
-                if (it == null || string.IsNullOrEmpty(it.ShareId)) continue;
+                if (it == null) continue;
+
+                // 2026-12-05（用户方案）：**Url 是事实源**。
+                // 原来这里反过来用 kind+ShareId 重建 Url，等于拿「可能已经错的 ID」
+                // 覆盖「用户当时能打开的链接」，一直修不回来。
+                // 现在只要 Url 能解析出 share id，就用它覆盖 kind / ShareId / 提取码，
+                // 并**保留原始 Url 個字**（不再重建）。
+                if (!string.IsNullOrEmpty(it.Url))
+                {
+                    int byUrl = KindOfHost(it.Url);
+                    var info = ShareUrlParser.Parse(it.Url);
+                    if (!string.IsNullOrEmpty(info.PwdId))
+                    {
+                        if (byUrl >= 0) it.PanKind = byUrl;
+                        it.ShareId = info.PwdId;
+                        if (!string.IsNullOrEmpty(info.Passcode)) it.Passcode = info.Passcode;
+                        continue;
+                    }
+                    // Url 里解析不出 id（比如只存了一段文案）：至少按域名修正 kind
+                    if (byUrl >= 0 && byUrl != it.PanKind) it.PanKind = byUrl;
+                }
+
+                if (string.IsNullOrEmpty(it.ShareId)) continue;
 
                 int cut = it.ShareId.IndexOf("http", StringComparison.OrdinalIgnoreCase);
                 if (cut > 0) it.ShareId = it.ShareId.Substring(0, cut);
 
-                if (!string.IsNullOrEmpty(it.Url))
-                {
-                    int byUrl = KindOfHost(it.Url);
-                    if (byUrl >= 0 && byUrl != it.PanKind) it.PanKind = byUrl;
-                }
-
-                // 2026-12-05：只改 ShareId 不够 —— Url 字段里还写着带 https 尾巴的旧地址，
-                // 点开照样解析不了。这里按修正后的 kind+ShareId 重建一遍。
+                // 没有 Url 的老记录（旧版本只存了 ID）：按 kind + ShareId 拼一条兜底链接
                 string rebuilt = MainWindow.BuildShareUrl((GeZi.Core.Api.PanKind)it.PanKind,
                     it.ShareId, it.StartFid);
                 if (!string.IsNullOrEmpty(rebuilt)) it.Url = rebuilt;

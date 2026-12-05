@@ -99,6 +99,16 @@ namespace GeZi
 
         /// <summary>上面那次结论的时刻（"yyyy-MM-dd HH:mm:ss"），用来做跨会话的缓存有效期。</summary>
         [DataMember(Order = 10)] public string ValidityAt { get; set; }
+
+        /// <summary>
+        /// 解析时用户粘的**原始链接**。
+        /// <para>
+        /// 2026-12-05：这是分享记录的唯一事实源。原来只存 PwdId + PanKind，
+        /// 打开时靠 BuildShareUrl 重新拼 —— 一旦 ID 被污染或 kind 存错，
+        /// 拼出来的就是「看着对、打不开」的链接。现在优先用它。
+        /// </para>
+        /// </summary>
+        [DataMember(Order = 11)] public string Url { get; set; }
     }
 
     /// <summary>
@@ -509,7 +519,7 @@ namespace GeZi
         ///    不能因为他又点了一次这条链接就悄悄取消。
         /// </summary>
         public static void AddShareHistory(string pwdId, string passcode, string startFid,
-            string name, bool isFolder, int panKind = 0)
+            string name, bool isFolder, int panKind = 0, string url = null)
         {
             if (string.IsNullOrEmpty(pwdId)) return;
             try
@@ -535,6 +545,7 @@ namespace GeZi
                     IsFolder = isFolder,
                     Pinned = wasPinned,
                     PanKind = panKind,
+                    Url = url ?? "",
                     Time = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
                 });
                 if (s.Shares.Count > MaxShareHistory)

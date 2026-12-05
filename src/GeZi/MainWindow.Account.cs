@@ -445,25 +445,25 @@ namespace GeZi
                 const string SavedTip = "点「" + LoginEntryName + "」刷新";
 
                 ApplyPanCard(PanKind.Quark, QuarkPanStatusText, QuarkPanHintText,
-                    !string.IsNullOrWhiteSpace(_settings.Cookie), PanIsLive(PanKind.Quark),
+                    !string.IsNullOrWhiteSpace(_settings.Cookie), PanSignedIn(PanKind.Quark),
                     PanAccountName(PanKind.Quark),
                     "", SavedTip, "扫码或" + LoginEntryName);
 
                 ApplyPanCard(PanKind.Uc, UcPanStatusText, UcPanHintText,
-                    !string.IsNullOrWhiteSpace(_settings.UcCookie), PanIsLive(PanKind.Uc),
+                    !string.IsNullOrWhiteSpace(_settings.UcCookie), PanSignedIn(PanKind.Uc),
                     PanAccountName(PanKind.Uc),
                     "", SavedTip, LoginEntryName + "或粘贴 Cookie");
 
                 ApplyPanCard(PanKind.Aliyun, AliyunPanStatusText, AliyunPanHintText,
                     !string.IsNullOrWhiteSpace(_settings.AliyunRefreshToken)
                         || !string.IsNullOrWhiteSpace(_settings.AliyunAccessToken),
-                    PanIsLive(PanKind.Aliyun),
+                    PanSignedIn(PanKind.Aliyun),
                     PanAccountName(PanKind.Aliyun),
                     "", SavedTip, LoginEntryName + "或粘贴令牌");
 
                 // 迅雷的「短信登录」入口已按用户要求删掉，空态文案不能再说「或短信登录」。
                 ApplyPanCard(PanKind.Xunlei, XunleiPanStatusText, XunleiPanHintText,
-                    !string.IsNullOrWhiteSpace(_settings.XunleiPanToken), PanIsLive(PanKind.Xunlei),
+                    !string.IsNullOrWhiteSpace(_settings.XunleiPanToken), PanSignedIn(PanKind.Xunlei),
                     PanAccountName(PanKind.Xunlei),
                     "", SavedTip, LoginEntryName + "或粘贴令牌");
             }
@@ -518,6 +518,13 @@ namespace GeZi
                 {
                     // 2026-11-01：loggedHint 现在可以为空（技术后缀已按用户要求删掉）。
                     // 必须在这里判空，否则会拼出「雨过晴  ·  」这种带孤立分隔符的尾巴。
+                    // 2026-12-05：四家现在都会显示「已登录」，当前激活那家额外标「使用中」，
+                    // 否则四张绿卡长一模一样，用户看不出谁在生效。
+                    string tail = (IsLoggedInAny && _panAccount.ActiveKind == kind) ? "使用中" : null;
+                    if (string.IsNullOrEmpty(loggedHint))
+                        loggedHint = tail;
+                    else if (tail != null)
+                        loggedHint = tail + "  ·  " + loggedHint;
                     if (string.IsNullOrEmpty(loggedHint))
                         hint.Text = accountName ?? "";
                     else

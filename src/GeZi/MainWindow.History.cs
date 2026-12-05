@@ -755,7 +755,11 @@ namespace GeZi
             // PanKind 拼（BuildShareUrl 对四家都是对的）。
             int historyKind = (it.PanKind >= (int)PanKind.Quark && it.PanKind <= (int)PanKind.Xunlei)
                 ? it.PanKind : (int)PanKind.Quark;
-            string url = BuildShareUrl((PanKind)historyKind, it.PwdId, it.StartFid);
+            // 2026-12-05：原始链接优先。它是用户当时真正能打开的那条，
+            // 拼出来的只是老记录的兜底。
+            string url = !string.IsNullOrEmpty(it.Url)
+                ? it.Url
+                : BuildShareUrl((PanKind)historyKind, it.PwdId, it.StartFid);
 
             LogDetail("从解析历史打开：「" + (it.Name ?? it.PwdId) + "」");
             FillAndParse(url, it.Passcode);
@@ -763,7 +767,7 @@ namespace GeZi
 
 
         /// <summary>解析成功后记一条历史（供 h 面板）。</summary>
-        private void RecordShareHistory(string pwdId, string passcode, string startFid)
+        private void RecordShareHistory(string pwdId, string passcode, string startFid, string url = null)
         {
             try
             {
@@ -774,7 +778,7 @@ namespace GeZi
                     ? firstDir.Name
                     : "（根目录）· " + _files.Count + " 个文件";
                 HistoryStore.AddShareHistory(pwdId, passcode, startFid, name, firstDir != null,
-                    (int)_share.Kind);
+                    (int)_share.Kind, url ?? _share.ShareUrl);
             }
             catch
             {
