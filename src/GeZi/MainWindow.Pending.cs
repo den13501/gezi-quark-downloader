@@ -1643,246 +1643,22 @@ namespace GeZi
                         //   45 秒对正常取链绰绰有余（实测 <2s），超时只当这一条失败、继续下一条。
                         using (var linkCts = new CancellationTokenSource(TimeSpan.FromSeconds(45)))
                         {
-                        string url = null;
-                        // 这条续传任务来自哪家网盘（记录里存的，不是当前登录账号）。
                         PanKind kind = (PanKind)p.PanKindValue;
-
-                        // 🚨 2026-11-03：改用**明确的来源枚举**分流，不再靠 FromShare 猜。
-                        //   原来 `PanKindValue != 0 && FromShare` 这一句把阿里/迅雷分享
-                        //   当成「需要分享凭证」，于是缺 PwdId 时直接判死 ——
-                        //   但阿里/迅雷的 provider 内部自己转存，本来就不需要 stoken。
-                        PendingSource src = p.ResolveSource();
-                        // 2026-12-05：分派判据收敛成纯函数（ResumeRoutePolicy，有断言）。
-                        // 原来是三层嵌套 if + 魔术条件，四个分支各自对应过一次真机事故。
-                        ResumeRoute route = ResumeRoutePolicy.Decide(src, p.PanKindValue);
-
-                        if (route == ResumeRoute.ProviderShare)
+                        // 四路取链整体在 FetchResumeUrlAsync 里（Step 4b）；这里只处理三种结局。
+                        var fet = await FetchResumeUrlAsync(p, clients, knownSizes, linkCts.Token);
+                        if (fet.Skip != null)
                         {
-                            // 非夸克网盘的**分享**任务：用 provider 的分享取链接口。
-                            //
-                            // 🚨🚨 2026-11-02 修「阿里/迅雷续传永远失败：分享 ID 为空」：
-                            //   2026-11-02 之前创建的记录里 PwdId 根本没被写过
-                            //   （ParseOtherPanAsync 当时只设了 _panShareRef），
-                            //   于是这里传空串进 provider，阿里直接抛
-                            //   「阿里云盘分享 ID 为空」→ 这条永远续传不了。
-                            //   现在加**兜底恢复**：PwdId 为空时，从分享历史里按文件名反查，
-                            //   还找不到就用最近一次解析过的分享 ID（同一次下载的几条任务
-                            //   通常来自同一个分享）。
-                            if (string.IsNullOrEmpty(p.PwdId))
-                            {
-                                string recovered = TryRecoverShareIdForPending(p);
-                                if (!string.IsNullOrEmpty(recovered))
-                                {
-                                    p.PwdId = recovered;
-                                    LogDetail("[" + (p.Name ?? "?") + "] 记录里缺分享 ID，已从分享历史恢复。");
-                                }
-                            }
-                            // 🚨 2026-11-03：缺分享 ID 时**先试原始链接兜底**。
-                            //   原来这里直接判死并打印「这条记录是旧版本建的」——
-                            //   那句话是错的：阿里/迅雷的两条取链路径**从来没写过 PwdId**
-                            //   （见 MainWindow.Settings.cs 的 NoSaveGetItemsAsync / SaveAndGetItemsAsync），
-                            //   不是「旧版本」的问题，是当前代码就有的缺陷。
-                            if (string.IsNullOrEmpty(p.PwdId) && !string.IsNullOrEmpty(p.ShareUrl))
-                            {
-                                LogDetail("[" + (p.Name ?? "?") + "] 记录里缺分享 ID，正用原始分享链接重新解析…");
-                                try
-                                {
-                                    var info = ShareUrlParser.Parse(p.ShareUrl);
-                                    if (info != null && !string.IsNullOrEmpty(info.PwdId))
-                                    {
-                                        p.PwdId = info.PwdId;
-                                        if (string.IsNullOrEmpty(p.Passcode))
-                                            p.Passcode = info.Passcode;
-                                        if (string.IsNullOrEmpty(p.StartFid))
-                                            p.StartFid = info.StartFid;
-                                        LogDetail("[" + (p.Name ?? "?") + "] 已从原始链接重新解析出分享 ID。");
-                                    }
-                                }
-                                catch (Exception ex)
-                                {
-                                    LogDetail("[" + (p.Name ?? "?") + "] 重新解析分享链接失败: " + ex.Message);
-                                }
-                            }
-
-                            if (string.IsNullOrEmpty(p.PwdId))
-                            {
-                                // 链接也没有 → 这条确实没法自动恢复，如实告知并说清怎么办。
-                                p.ResumeHint = "缺分享 ID 与原始分享链接，无法自动重取直链";
-                                LogDetail("[" + (p.Name ?? "?") + "] 这条记录既没有分享 ID、也没有原始分享链接，"
-                                    + "无法自动恢复。回「下载」页重新解析这个分享即可接着下（不会重下）。");
-                                needReparse.Add(p.Name ?? "?");
-                                continue;
-                            }
-                            var shr = await FetchShareLinkForPendingAsync((PanKind)p.PanKindValue,
-                                p.PwdId, p.Passcode, p.StartFid, p.Fid, p.Token, linkCts.Token)
-                                .ConfigureAwait(false);
-                            url = shr == null ? null : shr.Url;
-                            if (string.IsNullOrEmpty(url) && shr != null)
-                            {
-                                failWhy = shr.Error;
-                                failLogin = shr.NeedLogin;
-                            }
-                            // 同 RefreshedLink 注释：把真实大小带回来，否则这条永远只有 4 路。
-                            if (shr != null && shr.Size > 0)
-                            {
-                                if (p.Size <= 0) p.Size = shr.Size;
-                                knownSizes[p] = shr.Size;
-                            }
+                            skipped.Add(fet.Skip);
+                            continue;
                         }
-                        else if (route == ResumeRoute.ProviderOwn)
+                        if (fet.NeedsReparse)
                         {
-                            // 阿里 / 迅雷的**自有网盘**任务：走 provider 的 GetOwnDownloadLinksAsync。
-                            //
-                            // 🚨🚨 2026-11-01 修复「续传总提示无法获取链接」（用户实测日志）：
-                            //   这几家原来被错误地送进了 RefreshOtherPanLinkForPendingAsync ——
-                            //   那是**分享专用**的实现，内部要 share_id，而自有网盘任务没有
-                            //   → 必然失败（UC 41006「分享不存在」/ 迅雷 share_id can not be empty）。
-                            //
-                            // 🚨🚨🚨 2026-11-02 修「UC 续传必 403」——**这里原来还是老判据**：
-                            //   条件写的是 p.PanKindValue != 0，把 **UC（=1）也卷进来了**，
-                            //   于是 UC 任务被送去 UcDriveClient 取链。
-                            //   但 UC 在数据层**与夸克同源**：正常下载走 OwnLinksAsync →
-                            //   _client.GetDownloadAsync（QuarkClient 链路），
-                            //   UcDriveClient 取到的直链与那套不是一回事 → CDN 必然 403。
-                            //   ⚠️ 我在**下载中换链**那条路（RefreshLinkAsyncForPending）已经改对了，
-                            //      但**重启后续传这条路漏了** —— 同一个 bug 只修了一半。
-                            //   ⇒ 判据必须是 == 2 || == 3（阿里/迅雷），UC 落到下面的夸克系分支。
-                            var own = await FetchOwnLinkForPendingAsync(
-                                (PanKind)p.PanKindValue, p.Fid, p.Token, linkCts.Token)
-                                .ConfigureAwait(false);
-                            url = own == null ? null : own.Url;
-                            if (string.IsNullOrEmpty(url) && own != null)
-                            {
-                                failWhy = own.Error;
-                                failLogin = own.NeedLogin;
-                            }
-                            if (own != null && own.Size > 0)
-                            {
-                                if (p.Size <= 0) p.Size = own.Size;
-                                knownSizes[p] = own.Size;
-                            }
+                            needReparse.Add(fet.Name ?? "?");
+                            continue;
                         }
-                        else if (route == ResumeRoute.QuarkShare)
-                        {
-                            // 分享续传必须要夸克登录态（换 stoken / 取直链都靠它）。
-                            // 全局客户端可能是 null（登录失败、或当前登录的是阿里/迅雷），
-                            // 这时用**保存的夸克 Cookie** 现建一个局部客户端再试 ——
-                            // 拿不到才放弃，且放弃时明确告知原因（不再静默跳过）。
-                            if (clients.Value == null)
-                                clients.Value = TryBuildQuarkClientFromSettings();
-                            if (clients.Value == null)
-                            {
-                                Log("[" + p.Name + "] 这条是夸克分享，需要夸克登录态才能续传，已跳过。");
-                                NoticeNeedLogin("这条是夸克分享，需要夸克登录态才能续传", false);
-                                skipped.Add(new SkippedResume
-                                {
-                                    Name = p.Name ?? "?",
-                                    Reason = "需要夸克登录态",
-                                    NeedLogin = true,
-                                });
-                                continue;
-                            }
-                            // 分享模式：先用记录里的 pwd_id/stoken/token 重取（GetShareDownloadAsync
-                            // 的参数是显式传入的，不依赖客户端的"当前分享"状态）。
-                            // stoken 一般几小时~几天就过期，过期后这一路必失败。
-                            // 交给 GetShareLinkWithReResolveAsync：旧凭证失败就自动重解析分享
-                            // （换新 stoken + 新 share_fid_token）再试 —— 用户点一次续传即自愈。
-                            url = await GetShareLinkWithReResolveAsync(
-                                clients.Value, p.Fid, p.Token, p.PwdId, p.Stoken, p.Passcode,
-                                p.StartFid, p.ShareRelDir,
-                                (freshStoken, freshToken) =>
-                                {
-                                    // 只在真正发生重解析时才打（旧 stoken 还有效时不会进这里）
-                                    Log("[" + p.Name + "] 分享凭证已过期，已自动重新解析分享。");
-                                    // 写回记录：下面构造 job.Pending 时 Stoken = p.Stoken 用的就是新值
-                                    p.Stoken = freshStoken;
-                                    p.Token = freshToken;
-                                }, linkCts.Token).ConfigureAwait(false);
-                        }
-                        else
-                        {
-                            // 夸克系（夸克 / UC）的**自有网盘**任务。
-                            // 2026-11-01：优先用「网盘类型与这条任务一致」的客户端 ——
-                            //   clients.Value 可能是当前登录的另一家（比如登录 UC 去续夸克任务），
-                            //   拿错客户端请求会 401/403，症状同样是"取链失败"。
-                            if (clients.Value == null || clients.Value.Kind != kind)
-                            {
-                                // 🚨 2026-11-02：这里必须用**异步探活版**。
-                                //   原来用同步的 TryBuildQuarkClientFor → 找不到活客户端时
-                                //   直接拿配置快照 new 一个，__puus 过期 → CDN 403。
-                                //   EnsureLiveQuarkClientAsync 会先 ValidateAsync 触发
-                                //   RefreshPuusAsync，把过期令牌换成服务端新签发的再取链。
-                                // 🚨 2026-12-04（T67）：先看这条任务是不是属于**另一个账号**。
-                                //    两账号并存时，非活动账号的任务拿活动账号的会话去取链，
-                                //    轻则 401（界面报「登录已失效」），重则取到别人名下的同名文件。
-                                //    命中时用该账号档案里的 Cookie 建**临时**客户端；
-                                //    返回 null 表示同账号/算不出/没档案，走原来的活客户端路径。
-                                var byKind = TryBuildClientForAccount(kind, p.AccountTag)
-                                             ?? await EnsureLiveQuarkClientAsync(kind, linkCts.Token)
-                                                 .ConfigureAwait(false);
-                                if (byKind != null)
-                                {
-                                    // ⚠️ 只在「clients.Value 是我们自己建的临时实例」时才 Dispose，
-                                    //    **绝不能** Dispose 全局 _client / _shareClient / 四家缓存 ——
-                                    //    那会让整个会话失效，用户得重新登录。
-                                    //    TryBuildQuarkClientFor 现在会**优先返回借来的活实例**，
-                                    //    所以判据必须是 IsBorrowedQuarkClient 而不是逐个 ReferenceEquals
-                                    //    （缓存里的实例原来漏判了）。
-                                    var oldClient = clients.Value;
-                                    clients.Value = byKind;
-                                    if (oldClient != null && !IsBorrowedQuarkClient(oldClient))
-                                    {
-                                        try { oldClient.Dispose(); } catch { /* 换到按账号建的客户端后释放旧临时实例；Dispose 失败不影响 clients.Value 已指向 byKind，借来的实例另有 IsBorrowedQuarkClient 保护。 */ }
-                                    }
-                                }
-                            }
-                            if (clients.Value == null)
-                            {
-                                Log("[" + p.Name + "] 需要 " + PanUrlParser.DisplayNameOf(kind)
-                                    + " 登录态才能续传，已跳过。");
-                                NoticeNeedLogin("需要 " + PanUrlParser.DisplayNameOf(kind) + " 登录态才能续传", false);
-                                skipped.Add(new SkippedResume
-                                {
-                                    Name = p.Name ?? "?",
-                                    Reason = "需要 " + PanUrlParser.DisplayNameOf(kind) + " 登录态",
-                                    NeedLogin = true,
-                                });
-                                continue;
-                            }
-                            // 2026-12-04：把 45 秒预算真正传进去（以前没有 ct 参数，夸克会话
-                            // 又是无限超时，这条预算形同虚设 —— 单条任务最坏要等几分钟）。
-                            var ownTarget = new List<LinkTarget>
-                            {
-                                new LinkTarget { Fid = p.Fid, Token = p.Token ?? "", Name = p.Name },
-                            };
-                            // ⚠️ 这里**不写** ConfigureAwait(false)：本方法后面还要读 _settings、
-                            //    写 p.Size、打界面日志，续体必须回到 UI 线程（与改造前一致）。
-                            var links = await LinkFetchGateway
-                                .FetchQuarkOwnAsync(clients.Value, ownTarget, linkCts.Token);
-                            var hit = LinkPick.FirstUsable(links);
-                            url = hit == null ? null : hit.DownloadUrl;
-
-                            // 🚨🚨 2026-11-02 修「Size=0 的任务永远只有 4 条线程」：
-                            //   根因：PendingTask.Size 是**下载时**从进度回调拿的，
-                            //   而「刚点下载没写盘就重启」的任务 Size 是 0；
-                            //   ThreadAllocator 对 size<=0 只能给 minPerFile=4，
-                            //   水位填充又明确跳过 size<=0 的项 → 永远钉死在 4 路。
-                            //   但取链结果 DownloadLink.Size 里**本来就带着真实大小**，
-                            //   以前只取了 Url 就把它丢了。现在顺手补回来：
-                            //   ① 更新 p.Size（落盘后下次启动就准了）；
-                            //   ② 让下面按真实大小分配线程，而不是 4。
-                            if (hit != null && hit.Size > 0)
-                            {
-                                if (p.Size <= 0)
-                                {
-                                    p.Size = hit.Size;
-                                    LogDetail("[" + (p.Name ?? "?") + "] 取链时拿到真实大小 "
-                                        + Util.FormatSize(hit.Size) + "，已补进记录。");
-                                }
-                                // 记到局部字典，供后面「按真实大小重新分配」使用
-                                knownSizes[p] = hit.Size;
-                            }
-                        }
+                        string url = fet.Url;
+                        failWhy = fet.FailWhy;
+                        failLogin = fet.FailLogin;
 
                         // 快照兜底 + 建 job 全在 BuildResumeJob 里（同步、无 await，线程落点不变）。
                         // 返回 null 的唯一语义：直链和存量快照都为空 —— 这时才算这条失败。
@@ -2053,6 +1829,294 @@ namespace GeZi
             // 只要设置里有凭证就能自愈，所以不算"无法刷新"。
             job.ResumeCannotRefresh = p.FromShare && p.PanKindValue == 0;
             return job;
+        }
+
+
+        /// <summary>
+        /// 给一条续传任务取直链（四路分支：provider 分享 / provider 自有 / 夸克分享 / 夸克自有）。
+        /// <para>
+        /// 2026-12-05 从 ResumePendingBatchAsync 搬出来（拆分 Step 4b）。路由仍由 ResumeRoutePolicy
+        /// 一处裁决；这里只负责「按路由取一次链」，三种结局各自返回：取到链 / 跳过（含文案）/
+        /// 缺分享信息需重新解析。
+        /// </para>
+        /// <para>
+        /// 🚨 客户端借还仍由调用方持有（<see cref="ResumeClientRef"/>）：本方法可能把全局客户端换成
+        /// 「按网盘探活后的临时实例」，换下来的旧实例只有确定不是借来的才 Dispose。
+        /// </para>
+        /// </summary>
+        private async Task<ResumeFetchOutcome> FetchResumeUrlAsync(
+            PendingTask p, ResumeClientRef clients,
+            IDictionary<PendingTask, long> knownSizes, CancellationToken ct)
+        {
+            string failWhy = null;
+            bool failLogin = false;
+            PanKind kind = (PanKind)p.PanKindValue;
+
+            string url = null;
+            // 这条续传任务来自哪家网盘（记录里存的，不是当前登录账号）。
+
+            // 🚨 2026-11-03：改用**明确的来源枚举**分流，不再靠 FromShare 猜。
+            //   原来 `PanKindValue != 0 && FromShare` 这一句把阿里/迅雷分享
+            //   当成「需要分享凭证」，于是缺 PwdId 时直接判死 ——
+            //   但阿里/迅雷的 provider 内部自己转存，本来就不需要 stoken。
+            PendingSource src = p.ResolveSource();
+            // 2026-12-05：分派判据收敛成纯函数（ResumeRoutePolicy，有断言）。
+            // 原来是三层嵌套 if + 魔术条件，四个分支各自对应过一次真机事故。
+            ResumeRoute route = ResumeRoutePolicy.Decide(src, p.PanKindValue);
+
+            if (route == ResumeRoute.ProviderShare)
+            {
+                // 非夸克网盘的**分享**任务：用 provider 的分享取链接口。
+                //
+                // 🚨🚨 2026-11-02 修「阿里/迅雷续传永远失败：分享 ID 为空」：
+                //   2026-11-02 之前创建的记录里 PwdId 根本没被写过
+                //   （ParseOtherPanAsync 当时只设了 _panShareRef），
+                //   于是这里传空串进 provider，阿里直接抛
+                //   「阿里云盘分享 ID 为空」→ 这条永远续传不了。
+                //   现在加**兜底恢复**：PwdId 为空时，从分享历史里按文件名反查，
+                //   还找不到就用最近一次解析过的分享 ID（同一次下载的几条任务
+                //   通常来自同一个分享）。
+                if (string.IsNullOrEmpty(p.PwdId))
+                {
+                    string recovered = TryRecoverShareIdForPending(p);
+                    if (!string.IsNullOrEmpty(recovered))
+                    {
+                        p.PwdId = recovered;
+                        LogDetail("[" + (p.Name ?? "?") + "] 记录里缺分享 ID，已从分享历史恢复。");
+                    }
+                }
+                // 🚨 2026-11-03：缺分享 ID 时**先试原始链接兜底**。
+                //   原来这里直接判死并打印「这条记录是旧版本建的」——
+                //   那句话是错的：阿里/迅雷的两条取链路径**从来没写过 PwdId**
+                //   （见 MainWindow.Settings.cs 的 NoSaveGetItemsAsync / SaveAndGetItemsAsync），
+                //   不是「旧版本」的问题，是当前代码就有的缺陷。
+                if (string.IsNullOrEmpty(p.PwdId) && !string.IsNullOrEmpty(p.ShareUrl))
+                {
+                    LogDetail("[" + (p.Name ?? "?") + "] 记录里缺分享 ID，正用原始分享链接重新解析…");
+                    try
+                    {
+                        var info = ShareUrlParser.Parse(p.ShareUrl);
+                        if (info != null && !string.IsNullOrEmpty(info.PwdId))
+                        {
+                            p.PwdId = info.PwdId;
+                            if (string.IsNullOrEmpty(p.Passcode))
+                                p.Passcode = info.Passcode;
+                            if (string.IsNullOrEmpty(p.StartFid))
+                                p.StartFid = info.StartFid;
+                            LogDetail("[" + (p.Name ?? "?") + "] 已从原始链接重新解析出分享 ID。");
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        LogDetail("[" + (p.Name ?? "?") + "] 重新解析分享链接失败: " + ex.Message);
+                    }
+                }
+
+                if (string.IsNullOrEmpty(p.PwdId))
+                {
+                    // 链接也没有 → 这条确实没法自动恢复，如实告知并说清怎么办。
+                    p.ResumeHint = "缺分享 ID 与原始分享链接，无法自动重取直链";
+                    LogDetail("[" + (p.Name ?? "?") + "] 这条记录既没有分享 ID、也没有原始分享链接，"
+                        + "无法自动恢复。回「下载」页重新解析这个分享即可接着下（不会重下）。");
+                    return new ResumeFetchOutcome
+                    { NeedsReparse = true, Name = p.Name };
+                }
+                var shr = await FetchShareLinkForPendingAsync((PanKind)p.PanKindValue,
+                    p.PwdId, p.Passcode, p.StartFid, p.Fid, p.Token, ct)
+                    .ConfigureAwait(false);
+                url = shr == null ? null : shr.Url;
+                if (string.IsNullOrEmpty(url) && shr != null)
+                {
+                    failWhy = shr.Error;
+                    failLogin = shr.NeedLogin;
+                }
+                // 同 RefreshedLink 注释：把真实大小带回来，否则这条永远只有 4 路。
+                if (shr != null && shr.Size > 0)
+                {
+                    if (p.Size <= 0) p.Size = shr.Size;
+                    knownSizes[p] = shr.Size;
+                }
+            }
+            else if (route == ResumeRoute.ProviderOwn)
+            {
+                // 阿里 / 迅雷的**自有网盘**任务：走 provider 的 GetOwnDownloadLinksAsync。
+                //
+                // 🚨🚨 2026-11-01 修复「续传总提示无法获取链接」（用户实测日志）：
+                //   这几家原来被错误地送进了 RefreshOtherPanLinkForPendingAsync ——
+                //   那是**分享专用**的实现，内部要 share_id，而自有网盘任务没有
+                //   → 必然失败（UC 41006「分享不存在」/ 迅雷 share_id can not be empty）。
+                //
+                // 🚨🚨🚨 2026-11-02 修「UC 续传必 403」——**这里原来还是老判据**：
+                //   条件写的是 p.PanKindValue != 0，把 **UC（=1）也卷进来了**，
+                //   于是 UC 任务被送去 UcDriveClient 取链。
+                //   但 UC 在数据层**与夸克同源**：正常下载走 OwnLinksAsync →
+                //   _client.GetDownloadAsync（QuarkClient 链路），
+                //   UcDriveClient 取到的直链与那套不是一回事 → CDN 必然 403。
+                //   ⚠️ 我在**下载中换链**那条路（RefreshLinkAsyncForPending）已经改对了，
+                //      但**重启后续传这条路漏了** —— 同一个 bug 只修了一半。
+                //   ⇒ 判据必须是 == 2 || == 3（阿里/迅雷），UC 落到下面的夸克系分支。
+                var own = await FetchOwnLinkForPendingAsync(
+                    (PanKind)p.PanKindValue, p.Fid, p.Token, ct)
+                    .ConfigureAwait(false);
+                url = own == null ? null : own.Url;
+                if (string.IsNullOrEmpty(url) && own != null)
+                {
+                    failWhy = own.Error;
+                    failLogin = own.NeedLogin;
+                }
+                if (own != null && own.Size > 0)
+                {
+                    if (p.Size <= 0) p.Size = own.Size;
+                    knownSizes[p] = own.Size;
+                }
+            }
+            else if (route == ResumeRoute.QuarkShare)
+            {
+                // 分享续传必须要夸克登录态（换 stoken / 取直链都靠它）。
+                // 全局客户端可能是 null（登录失败、或当前登录的是阿里/迅雷），
+                // 这时用**保存的夸克 Cookie** 现建一个局部客户端再试 ——
+                // 拿不到才放弃，且放弃时明确告知原因（不再静默跳过）。
+                if (clients.Value == null)
+                    clients.Value = TryBuildQuarkClientFromSettings();
+                if (clients.Value == null)
+                {
+                    Log("[" + p.Name + "] 这条是夸克分享，需要夸克登录态才能续传，已跳过。");
+                    NoticeNeedLogin("这条是夸克分享，需要夸克登录态才能续传", false);
+                    return new ResumeFetchOutcome
+                    {
+                        Skip = new SkippedResume
+                        {
+                            Name = p.Name ?? "?",
+                            Reason = "需要夸克登录态",
+                            NeedLogin = true,
+                        },
+                    };
+                }
+                // 分享模式：先用记录里的 pwd_id/stoken/token 重取（GetShareDownloadAsync
+                // 的参数是显式传入的，不依赖客户端的"当前分享"状态）。
+                // stoken 一般几小时~几天就过期，过期后这一路必失败。
+                // 交给 GetShareLinkWithReResolveAsync：旧凭证失败就自动重解析分享
+                // （换新 stoken + 新 share_fid_token）再试 —— 用户点一次续传即自愈。
+                url = await GetShareLinkWithReResolveAsync(
+                    clients.Value, p.Fid, p.Token, p.PwdId, p.Stoken, p.Passcode,
+                    p.StartFid, p.ShareRelDir,
+                    (freshStoken, freshToken) =>
+                    {
+                        // 只在真正发生重解析时才打（旧 stoken 还有效时不会进这里）
+                        Log("[" + p.Name + "] 分享凭证已过期，已自动重新解析分享。");
+                        // 写回记录：下面构造 job.Pending 时 Stoken = p.Stoken 用的就是新值
+                        p.Stoken = freshStoken;
+                        p.Token = freshToken;
+                    }, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                // 夸克系（夸克 / UC）的**自有网盘**任务。
+                // 2026-11-01：优先用「网盘类型与这条任务一致」的客户端 ——
+                //   clients.Value 可能是当前登录的另一家（比如登录 UC 去续夸克任务），
+                //   拿错客户端请求会 401/403，症状同样是"取链失败"。
+                if (clients.Value == null || clients.Value.Kind != kind)
+                {
+                    // 🚨 2026-11-02：这里必须用**异步探活版**。
+                    //   原来用同步的 TryBuildQuarkClientFor → 找不到活客户端时
+                    //   直接拿配置快照 new 一个，__puus 过期 → CDN 403。
+                    //   EnsureLiveQuarkClientAsync 会先 ValidateAsync 触发
+                    //   RefreshPuusAsync，把过期令牌换成服务端新签发的再取链。
+                    // 🚨 2026-12-04（T67）：先看这条任务是不是属于**另一个账号**。
+                    //    两账号并存时，非活动账号的任务拿活动账号的会话去取链，
+                    //    轻则 401（界面报「登录已失效」），重则取到别人名下的同名文件。
+                    //    命中时用该账号档案里的 Cookie 建**临时**客户端；
+                    //    返回 null 表示同账号/算不出/没档案，走原来的活客户端路径。
+                    var byKind = TryBuildClientForAccount(kind, p.AccountTag)
+                                 ?? await EnsureLiveQuarkClientAsync(kind, ct)
+                                     .ConfigureAwait(false);
+                    if (byKind != null)
+                    {
+                        // ⚠️ 只在「clients.Value 是我们自己建的临时实例」时才 Dispose，
+                        //    **绝不能** Dispose 全局 _client / _shareClient / 四家缓存 ——
+                        //    那会让整个会话失效，用户得重新登录。
+                        //    TryBuildQuarkClientFor 现在会**优先返回借来的活实例**，
+                        //    所以判据必须是 IsBorrowedQuarkClient 而不是逐个 ReferenceEquals
+                        //    （缓存里的实例原来漏判了）。
+                        var oldClient = clients.Value;
+                        clients.Value = byKind;
+                        if (oldClient != null && !IsBorrowedQuarkClient(oldClient))
+                        {
+                            try { oldClient.Dispose(); } catch { /* 换到按账号建的客户端后释放旧临时实例；Dispose 失败不影响 clients.Value 已指向 byKind，借来的实例另有 IsBorrowedQuarkClient 保护。 */ }
+                        }
+                    }
+                }
+                if (clients.Value == null)
+                {
+                    Log("[" + p.Name + "] 需要 " + PanUrlParser.DisplayNameOf(kind)
+                        + " 登录态才能续传，已跳过。");
+                    NoticeNeedLogin("需要 " + PanUrlParser.DisplayNameOf(kind) + " 登录态才能续传", false);
+                    return new ResumeFetchOutcome
+                    {
+                        Skip = new SkippedResume
+                        {
+                            Name = p.Name ?? "?",
+                            Reason = "需要 " + PanUrlParser.DisplayNameOf(kind) + " 登录态",
+                            NeedLogin = true,
+                        },
+                    };
+                }
+                // 2026-12-04：把 45 秒预算真正传进去（以前没有 ct 参数，夸克会话
+                // 又是无限超时，这条预算形同虚设 —— 单条任务最坏要等几分钟）。
+                var ownTarget = new List<LinkTarget>
+                {
+                    new LinkTarget { Fid = p.Fid, Token = p.Token ?? "", Name = p.Name },
+                };
+                // ⚠️ 这里**不写** ConfigureAwait(false)：本方法后面还要读 _settings、
+                //    写 p.Size、打界面日志，续体必须回到 UI 线程（与改造前一致）。
+                var links = await LinkFetchGateway
+                    .FetchQuarkOwnAsync(clients.Value, ownTarget, ct);
+                var hit = LinkPick.FirstUsable(links);
+                url = hit == null ? null : hit.DownloadUrl;
+
+                // 🚨🚨 2026-11-02 修「Size=0 的任务永远只有 4 条线程」：
+                //   根因：PendingTask.Size 是**下载时**从进度回调拿的，
+                //   而「刚点下载没写盘就重启」的任务 Size 是 0；
+                //   ThreadAllocator 对 size<=0 只能给 minPerFile=4，
+                //   水位填充又明确跳过 size<=0 的项 → 永远钉死在 4 路。
+                //   但取链结果 DownloadLink.Size 里**本来就带着真实大小**，
+                //   以前只取了 Url 就把它丢了。现在顺手补回来：
+                //   ① 更新 p.Size（落盘后下次启动就准了）；
+                //   ② 让下面按真实大小分配线程，而不是 4。
+                if (hit != null && hit.Size > 0)
+                {
+                    if (p.Size <= 0)
+                    {
+                        p.Size = hit.Size;
+                        LogDetail("[" + (p.Name ?? "?") + "] 取链时拿到真实大小 "
+                            + Util.FormatSize(hit.Size) + "，已补进记录。");
+                    }
+                    // 记到局部字典，供后面「按真实大小重新分配」使用
+                    knownSizes[p] = hit.Size;
+                }
+            }
+            return new ResumeFetchOutcome
+            {
+                Url = url,
+                FailWhy = failWhy,
+                FailLogin = failLogin,
+            };
+        }
+
+        /// <summary>续传「取链」这一步的三种结局（URL / 跳过 / 需重新解析分享）。</summary>
+        private sealed class ResumeFetchOutcome
+        {
+            public string Url;
+            public string FailWhy;
+            public bool FailLogin;
+
+            /// <summary>非空 = 这条要跳过（文案与 NeedLogin 已在里面）。</summary>
+            public SkippedResume Skip;
+
+            /// <summary>true = 缺分享信息，记进 needReparse 让用户回「下载」页重新解析。</summary>
+            public bool NeedsReparse;
+
+            public string Name;
         }
 
 
