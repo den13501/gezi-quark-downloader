@@ -208,6 +208,34 @@ namespace GeZi
             };
         }
 
+        /// <summary>
+        /// 把整个弹窗换成「一整张纸」：窗口底色 + Loaded 时套上的外壳边框同色。
+        ///
+        /// 默认弹窗外壳是 AppBg（比卡片暗一档），适合「深壳 + 卡片」的老式弹窗；
+        /// 现代大厂风的弹窗是**整窗一色**，没有壳和纸的割裂感。所以需要单独开口。
+        ///
+        /// ⚠️ 必须在 `StyleWindow` 之后调用：外壳边框是 `InstallCaption` 在 Loaded 里
+        ///    才挂上去的，本方法注册的 Loaded 排在它后面，才能改到那个 Border。
+        /// </summary>
+        public static void SetWindowSurface(Window w, string brushKey = "SurfaceBrush")
+        {
+            if (w == null) return;
+            w.SetResourceReference(Window.BackgroundProperty, brushKey);
+            w.Loaded += (s, e) =>
+            {
+                try
+                {
+                    var shell = w.Content as Border;
+                    if (shell != null)
+                        shell.SetResourceReference(Border.BackgroundProperty, brushKey);
+                }
+                catch
+                {
+                    // 外壳换色失败只影响观感，弹窗照常可用
+                }
+            };
+        }
+
 
         /// <summary>
         /// 把窗口内容包进「自绘标题栏 + 原内容」两行网格。
@@ -526,7 +554,10 @@ namespace GeZi
             }
             else
             {
-                bd.Background = Brushes.White;
+                // ⚠️ 兜底不能写死白色：深色主题下 `Card` 样式一旦取不到（资源字典加载失败、
+                //    键被改名），整个卡片就是一块 **纯白**，用户看到的是「黑洞里贴了一张白纸」。
+                //    跟主题走才是安全的下限；连 SurfaceBrush 都没有时也至少用 AppBg 同色系。
+                bd.Background = Res<Brush>("SurfaceBrush", Brushes.Transparent);
                 bd.CornerRadius = new CornerRadius(12);
                 bd.Padding = new Thickness(18);
             }

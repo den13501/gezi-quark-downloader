@@ -781,6 +781,56 @@ namespace GeZi
 
 
         /// <summary>
+        /// 下载历史的行容器样式：整行圆角底 + 悬停 / 选中反馈。
+        ///
+        /// 不用 `PlainListRow` 的原因：那是给「行内容本身就是一张卡片」的列表准备的，
+        /// 它只剩一个 ContentPresenter —— 没有 hover、也没有选中底色，整列看起来
+        /// 像一页静态日志，点上去毫无回应。历史列表的每行内容很轻（图标 + 两行字），
+        /// 反馈应该画在容器上，这才是现代列表该有的样子。
+        ///
+        /// ⚠️ 颜色取的是**当前主题的实例**而不是 DynamicResource：Setter.Value 在代码里
+        ///    不接受 DynamicResourceExtension，硬塞会在第一次套样式时抛异常。
+        ///    历史弹窗是模态短驻窗口，主题切换时它必然已经关了，实例色够用。
+        /// </summary>
+        private Style BuildHistoryRowStyle()
+        {
+            var style = new Style(typeof(ListBoxItem));
+            style.Setters.Add(new Setter(ListBoxItem.PaddingProperty, new Thickness(0)));
+            style.Setters.Add(new Setter(ListBoxItem.MarginProperty, new Thickness(0, 0, 0, 2)));
+            style.Setters.Add(new Setter(ListBoxItem.BackgroundProperty, Brushes.Transparent));
+            style.Setters.Add(new Setter(ListBoxItem.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch));
+            style.Setters.Add(new Setter(ListBoxItem.FocusVisualStyleProperty, null));
+            style.Setters.Add(new Setter(ListBoxItem.CursorProperty, System.Windows.Input.Cursors.Hand));
+
+            var template = new ControlTemplate(typeof(ListBoxItem));
+            var box = new FrameworkElementFactory(typeof(Border));
+            box.SetValue(Border.CornerRadiusProperty, new CornerRadius(8));
+            box.SetValue(Border.BackgroundProperty,
+                new Binding("Background") { RelativeSource = RelativeSource.TemplatedParent });
+            var content = new FrameworkElementFactory(typeof(ContentPresenter));
+            content.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Stretch);
+            content.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+            box.AppendChild(content);
+            template.VisualTree = box;
+            style.Setters.Add(new Setter(Control.TemplateProperty, template));
+
+            var hoverBrush = TryFindResource("SurfaceAltBrush") as Brush ?? Brushes.Transparent;
+            var selectedBrush = TryFindResource("PrimaryLightBrush") as Brush ?? hoverBrush;
+
+            var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
+            hover.Setters.Add(new Setter(ListBoxItem.BackgroundProperty, hoverBrush));
+            style.Triggers.Add(hover);
+
+            // 选中排在悬停后面：鼠标停在已选行上时保持选中色，不会被 hover 抢掉。
+            var selected = new Trigger { Property = ListBoxItem.IsSelectedProperty, Value = true };
+            selected.Setters.Add(new Setter(ListBoxItem.BackgroundProperty, selectedBrush));
+            style.Triggers.Add(selected);
+
+            return style;
+        }
+
+
+        /// <summary>
         /// 造一条「下载历史」列表行：文件类型图标 + 文件名 + 时间 · 大小 + 状态圆点。
         /// <para>
         /// 2026-10-26 重做。原来是一行拼接字符串
@@ -907,6 +957,9 @@ namespace GeZi
                 Owner = this,
             };
             DialogChrome.StyleWindow(win, 760, 520);
+            // 整窗一色：原来是「深色外壳 + 白卡片」，深色主题下像黑洞里贴了一张白纸。
+            // 现在窗口底色就是 Surface，列表直接铺在这张纸上，没有壳和纸的分界。
+            DialogChrome.SetWindowSurface(win);
 
             var grid = DialogChrome.DialogRoot();
             grid.RowDefinitions.Add(new System.Windows.Controls.RowDefinition { Height = GridLength.Auto });
@@ -914,34 +967,45 @@ namespace GeZi
             grid.RowDefinitions.Add(new System.Windows.Controls.RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
             // 标题已画在自绘标题栏里（2026-10-26），内容区不再重复。
-            var bar = new System.Windows.Controls.StackPanel
-            {
-                Orientation = System.Windows.Controls.Orientation.Horizontal,
-                Margin = new Thickness(0, 0, 0, 12),
-            };
+            // 工具栏：常规操作在左，破坏性的「清空记录」单独放最右 ——
+            // 破坏性操作离常规操作越远，误点概率越低。
+            var bar = new Grid { Margin = new Thickness(0, 0, 0, 10) };
+            bar.ColumnDefinitions.Add(new System.Windows.Controls.ColumnDefinition { Width = GridLength.Auto });
+            bar.ColumnDefinitions.Add(new System.Windows.Controls.ColumnDefinition { Width = GridLength.Auto });
+            bar.ColumnDefinitions.Add(new System.Windows.Controls.ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            bar.ColumnDefinitions.Add(new System.Windows.Controls.ColumnDefinition { Width = GridLength.Auto });
             // 三个按钮「模板感太浓」→ 改成透明背景的幽灵按钮。
             // 只保留文字 + 悬停反馈；「清空记录」是破坏性操作，用**红字**而不是红底
             // （红底实心块在这一排里视觉重量过重，且和旁边的白底描边不在一个体系）。
             var ghostStyle = TryFindResource("GhostButton") as Style;
             var openBtn = new Button { Content = "打开", Style = ghostStyle };
-            var locateBtn = new Button { Content = "定位", Style = ghostStyle };
+            var locateBtn = new Button { Content = "定位", Style = ghostStyle, Margin = new Thickness(6, 0, 0, 0) };
             var clearBtn = new Button { Content = "清空记录", Style = ghostStyle };
             var clearDanger = TryFindResource("DangerBrush") as Brush;
             if (clearDanger != null) clearBtn.Foreground = clearDanger;
+            System.Windows.Controls.Grid.SetColumn(openBtn, 0);
+            System.Windows.Controls.Grid.SetColumn(locateBtn, 1);
+            System.Windows.Controls.Grid.SetColumn(clearBtn, 3);
             bar.Children.Add(openBtn);
-            locateBtn.Margin = new Thickness(8, 0, 0, 0);
             bar.Children.Add(locateBtn);
-            clearBtn.Margin = new Thickness(8, 0, 0, 0);
             bar.Children.Add(clearBtn);
-            System.Windows.Controls.Grid.SetRow(bar, 1);
+            System.Windows.Controls.Grid.SetRow(bar, 0);
             grid.Children.Add(bar);
+
+            // 不画卡片边框：一条 1px 分隔线就够交代「工具栏 / 列表」的结构。
+            var divider = new Border { Height = 1, Margin = new Thickness(0, 0, 0, 8) };
+            divider.SetResourceReference(Border.BackgroundProperty, "BorderBrushSoft");
+            System.Windows.Controls.Grid.SetRow(divider, 1);
+            grid.Children.Add(divider);
 
             var list = DialogChrome.StyledList();
             list.FontSize = 12;
-            var listCard = DialogChrome.Card(list);
-            listCard.Padding = new Thickness(0);
-            System.Windows.Controls.Grid.SetRow(listCard, 2);
-            grid.Children.Add(listCard);
+            list.Padding = new Thickness(0);
+            // 行自己带圆角底 + 悬停/选中反馈：PlainListRow 只把内容原样摆上去，
+            // 没有 hover、没有选中态，整列看着像静态日志。
+            list.ItemContainerStyle = BuildHistoryRowStyle();
+            System.Windows.Controls.Grid.SetRow(list, 2);
+            grid.Children.Add(list);
 
             // 每行：图标 + 文件名（主）+ 时间 · 大小（次）+ 右侧状态徽章。
             // ⚠️ 2026-10-26 之前是一行拼接字符串
