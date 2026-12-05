@@ -435,9 +435,6 @@ namespace GeZi
                 ClipboardAutoParseCheck.IsChecked = _settings.ClipboardAutoParse;
                 // 跟随系统代理（默认关 = 直连）
                 UseSystemProxyCheck.IsChecked = _settings.UseSystemProxy;
-                // 四段网盘选择器：默认停在夸克（只决定"要调哪家"，不影响下载行为）。
-                PanThreadQuarkRadio.IsChecked = true;
-
                 // 链接池换链加速（默认关）：AltLinks >= 2 视为开启。
                 // 两段单选必须显式各设一次，否则两段都不选中、滑块会停在错误位置。
                 if (_settings.AltLinks >= 2)
@@ -558,7 +555,7 @@ namespace GeZi
                 ResizeMode = ResizeMode.NoResize,
                 WindowStartupLocation = WindowStartupLocation.CenterOwner,
             };
-            DialogChrome.StyleWindow(dlg, 420, 240);
+            DialogChrome.StyleWindow(dlg, 420, 200);
             // 白底：现代 modal 的内容区是「一张纸」，不是灰底上再摆一张白卡。
             var surface = TryFindResource("SurfaceBrush") as Brush;
             if (surface != null) dlg.Background = surface;
@@ -635,6 +632,25 @@ namespace GeZi
             footer.Children.Add(btns);
             Grid.SetRow(footer, 2);
             root.Children.Add(footer);
+
+            // 关闭弹窗后取消四段的选中：它只是「按下去开弹窗」的临时状态，
+            // 不应留下一个永久反色的段（用户 2026-12-05 指出）。
+            dlg.Closed += (s2, e2) =>
+            {
+                bool prev = _applyingSettings;
+                _applyingSettings = true;
+                try
+                {
+                    PanThreadQuarkRadio.IsChecked = false;
+                    PanThreadUcRadio.IsChecked = false;
+                    PanThreadAliyunRadio.IsChecked = false;
+                    PanThreadXunleiRadio.IsChecked = false;
+                }
+                finally
+                {
+                    _applyingSettings = prev;
+                }
+            };
 
             dlg.Content = root;
             dlg.ShowDialog();
