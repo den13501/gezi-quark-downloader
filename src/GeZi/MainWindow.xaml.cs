@@ -507,7 +507,10 @@ namespace GeZi
 
         private string _curFid = "0";
 
-        private AppSettings _settings;
+        /// <summary>设置对象的所有权在 SettingsAccess；这里只是转发，setter 必须真写回去。</summary>
+        private readonly SettingsAccess _settingsAccess = new SettingsAccess();
+
+        private AppSettings _settings { get => _settingsAccess.Current; set => _settingsAccess.Current = value; }
 
         private DownloadScheduler _scheduler;
 
