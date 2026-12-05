@@ -59,7 +59,7 @@ namespace GeZi
             //   现在只有真的带 --h2bench 跑基准时才记。
             try
             {
-                LogStore.Append("[h2bench] args=" + string.Join("|", args));
+                FileLog.Write(GeZi.Core.Support.LogLevel.Detail, "[h2bench] args=" + string.Join("|", args));
             }
             catch { }
 
@@ -89,8 +89,8 @@ namespace GeZi
             lock (_reportLock)
             {
                 try { File.AppendAllText(_reportPath, line + Environment.NewLine, Encoding.UTF8); }
-                catch (Exception ex) { try { LogStore.Append("[h2bench] 写报告失败: " + ex.GetType().Name + " " + ex.Message + " path=" + _reportPath); } catch { } }
-                try { LogStore.Append("[h2bench] " + line); }
+                catch (Exception ex) { try { FileLog.Write(GeZi.Core.Support.LogLevel.Detail, "[h2bench] 写报告失败: " + ex.GetType().Name + " " + ex.Message + " path=" + _reportPath); } catch { } }
+                try { FileLog.Write(GeZi.Core.Support.LogLevel.Detail, "[h2bench] " + line); }
                 catch { }
             }
         }

@@ -132,8 +132,9 @@ namespace GeZi
                 }
                 else
                 {
-                    // 主窗口还没建（启动期崩溃）：至少落一份到 GeZi.log，重启后能看到
-                    LogStore.Append(brief);
+                    // 主窗口还没建（启动期崩溃）：至少落一份到 GeZi.log，重启后能看到。
+                    // 走 LogSink 而不是 LogStore —— 异常文本里可能带 URL，必须统一脱敏。
+                    FileLog.Write(GeZi.Core.Support.LogLevel.Daily, brief);
                 }
             }
             catch { }

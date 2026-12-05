@@ -356,7 +356,8 @@ namespace GeZi
                     int dropped = Interlocked.Exchange(ref _debugLogDropped, 0);
                     if (dropped > 0)
                     {
-                        LogStore.Append("[诊] （上一秒有 " + dropped + " 条引擎调试日志因限流 "
+                        FileLog.Write(GeZi.Core.Support.LogLevel.Trace,
+                            "（上一秒有 " + dropped + " 条引擎调试日志因限流 "
                             + DebugLogPerSecond + " 条/秒被丢弃）");
                     }
                 }
@@ -367,7 +368,7 @@ namespace GeZi
                     return;
                 }
 
-                LogStore.Append(LogRedactor.Redact("[诊] " + msg));
+                FileLog.Write(GeZi.Core.Support.LogLevel.Trace, msg);
             }
             catch
             {

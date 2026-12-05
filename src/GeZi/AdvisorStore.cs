@@ -132,7 +132,7 @@ namespace GeZi
             {
                 try
                 {
-                    LogStore.Append("[advisor] 保存失败: "
+                    FileLog.Write(GeZi.Core.Support.LogLevel.Detail, "[advisor] 保存失败: "
                         + (err == null ? "未知原因" : err.GetType().Name + " " + err.Message));
                 }
                 catch { }

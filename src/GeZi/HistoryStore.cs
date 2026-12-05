@@ -287,7 +287,7 @@ namespace GeZi
             catch (Exception ex)
             {
                 try { if (!string.IsNullOrEmpty(tmp)) File.Delete(tmp); } catch { }
-                try { LogStore.Append("[state] 保存失败: " + ex.GetType().Name + " " + ex.Message); } catch { }
+                try { FileLog.Write(LogLevel.Detail, "[state] 保存失败: " + ex.GetType().Name + " " + ex.Message); } catch { }
                 return false;
             }
             finally

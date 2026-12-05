@@ -195,7 +195,7 @@ namespace GeZi
             {
                 try
                 {
-                    LogStore.Append("[favorite] 保存失败: "
+                    FileLog.Write(GeZi.Core.Support.LogLevel.Detail, "[favorite] 保存失败: "
                         + (err == null ? "未知原因" : err.GetType().Name + " " + err.Message));
                 }
                 catch { }

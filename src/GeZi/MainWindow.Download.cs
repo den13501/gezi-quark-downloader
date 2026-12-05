@@ -144,7 +144,7 @@ namespace GeZi
                 //       界面上看到的确切内容用户自己负责，而文件会离开这台机器。
                 // 落盘前缀：诊断级 [诊]、专业级 [详]、日常级不加。
                 // GeZi.log 是**全量**的，用户反馈问题时整份发过来即可。
-                LogStore.Append(LogRedactor.Redact(LogClassify.PrefixOf(level) + text));
+                FileLog.Write(level, text);
             }
             catch { }
         }
