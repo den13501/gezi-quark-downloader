@@ -1636,8 +1636,11 @@ namespace GeZi
                         //   当成「需要分享凭证」，于是缺 PwdId 时直接判死 ——
                         //   但阿里/迅雷的 provider 内部自己转存，本来就不需要 stoken。
                         PendingSource src = p.ResolveSource();
+                        // 2026-12-05：分派判据收敛成纯函数（ResumeRoutePolicy，有断言）。
+                        // 原来是三层嵌套 if + 魔术条件，四个分支各自对应过一次真机事故。
+                        ResumeRoute route = ResumeRoutePolicy.Decide(src, p.PanKindValue);
 
-                        if (src == PendingSource.ShareProvider)
+                        if (route == ResumeRoute.ProviderShare)
                         {
                             // 非夸克网盘的**分享**任务：用 provider 的分享取链接口。
                             //
@@ -1710,8 +1713,7 @@ namespace GeZi
                                 knownSizes[p] = shr.Size;
                             }
                         }
-                        else if (src == PendingSource.OwnDrive
-                            && LinkRoutePolicy.ChannelOf(p.PanKindValue) == LinkChannel.Provider)
+                        else if (route == ResumeRoute.ProviderOwn)
                         {
                             // 阿里 / 迅雷的**自有网盘**任务：走 provider 的 GetOwnDownloadLinksAsync。
                             //
@@ -1744,7 +1746,7 @@ namespace GeZi
                                 knownSizes[p] = own.Size;
                             }
                         }
-                        else if (src == PendingSource.ShareNoSave || src == PendingSource.ShareSaved)
+                        else if (route == ResumeRoute.QuarkShare)
                         {
                             // 分享续传必须要夸克登录态（换 stoken / 取直链都靠它）。
                             // 全局客户端可能是 null（登录失败、或当前登录的是阿里/迅雷），

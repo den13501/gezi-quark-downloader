@@ -136,6 +136,7 @@ namespace GeZi.SelfTest
         Run("link_route_policy", TestLinkRoutePolicy);
         Run("log_classify", TestLogClassify);
         Run("download_policy", TestDownloadPolicy);
+        Run("resume_route_policy", TestResumeRoutePolicy);
         Run("link_age_preswitch", TestLinkAgePreswitch);
         Run("pack_redact", TestPackRedactor);
         Run("h2_connections", TestH2Connections);
@@ -5767,6 +5768,49 @@ namespace GeZi.SelfTest
                 new DownloadPolicy(1, 3, 0, 0, 0, 0, 0, 32, 0, 1, true, true, "", "",
                     new System.Collections.Generic.List<string> { "a", "", "b" }).PartsDirsKnown.Length == 2,
                 "历史分片目录深拷贝且丢掉空项");
+        }
+
+        /// <summary>
+        /// 续传分派（2026-12-05）：这段 if/else 原来埋在 602 行的方法里，四个分支
+        /// 各自对应过一次真机事故（阿里分享「分享 ID 为空」、UC 自有 403 两次）。
+        /// 判据抽成纯函数后，这里把真值表钉死。
+        /// </summary>
+        private static void TestResumeRoutePolicy()
+        {
+            var D = new Func<PendingSource, PanKind, ResumeRoute>(ResumeRoutePolicy.Decide);
+
+            Check("resume.provider_share",
+                D(PendingSource.ShareProvider, PanKind.Aliyun) == ResumeRoute.ProviderShare
+                && D(PendingSource.ShareProvider, PanKind.Xunlei) == ResumeRoute.ProviderShare,
+                "阿里/迅雷分享走 provider 分享取链");
+            Check("resume.provider_share_wins_over_kind",
+                D(PendingSource.ShareProvider, PanKind.Quark) == ResumeRoute.ProviderShare,
+                "来源写了 ShareProvider 就是 provider 分享，与网盘类型无关（写入端的事实）");
+            Check("resume.quark_share_nosave",
+                D(PendingSource.ShareNoSave, PanKind.Quark) == ResumeRoute.QuarkShare,
+                "夸克免转存分享走 ShareClient");
+            Check("resume.quark_share_saved",
+                D(PendingSource.ShareSaved, PanKind.Uc) == ResumeRoute.QuarkShare,
+                "UC 已转存分享也走 ShareClient（与夸克同源）");
+            Check("resume.ux_own_share_source_is_quark",
+                D(PendingSource.ShareNoSave, PanKind.Uc) == ResumeRoute.QuarkShare,
+                "UC 分享绝不能被判成 provider（2026-11-01/02 两次 403 的根因）");
+            Check("resume.own_quark",
+                D(PendingSource.OwnDrive, PanKind.Quark) == ResumeRoute.QuarkOwn,
+                "夸克自有网盘走全局活客户端");
+            Check("resume.own_uc",
+                D(PendingSource.OwnDrive, PanKind.Uc) == ResumeRoute.QuarkOwn,
+                "UC 自有网盘必须走 QuarkOwn（2026-11-02 回归点）");
+            Check("resume.own_aliyun",
+                D(PendingSource.OwnDrive, PanKind.Aliyun) == ResumeRoute.ProviderOwn,
+                "阿里自有网盘走 provider");
+            Check("resume.own_xunlei",
+                D(PendingSource.OwnDrive, PanKind.Xunlei) == ResumeRoute.ProviderOwn,
+                "迅雷自有网盘走 provider");
+            Check("resume.int_overload",
+                ResumeRoutePolicy.Decide(PendingSource.OwnDrive, 1) == ResumeRoute.QuarkOwn
+                && ResumeRoutePolicy.Decide(PendingSource.OwnDrive, 3) == ResumeRoute.ProviderOwn,
+                "记录里存的是 int，两种入参同结论");
         }
 
         private static void TestAutoRetryPolicy()

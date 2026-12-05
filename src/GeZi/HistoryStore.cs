@@ -17,6 +17,7 @@ using System.IO;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
 using System.Text;
+using GeZi.Core.Api;
 using GeZi.Core.Support;
 using GeZi.Providers;
 using GeZi.Providers.Quark;
@@ -647,41 +648,6 @@ namespace GeZi
     /// 新增字段一律用 <c>Order &gt; 9</c>，且旧文件没有这些字段时反序列化为默认值
     /// （DataContractJsonSerializer 允许缺字段），保证向后兼容。
     /// </summary>
-    /// <summary>
-    /// 一条未完成任务的**来源类型** —— 决定续传时该怎么重新取直链。
-    /// <para>
-    /// 🚨 2026-11-03 新增：原来只有 FromShare 一个 bool，却要表达三种语义，
-    /// 结果阿里/迅雷分享被当成「需要分享凭证」，续传必然失败（用户实测）。
-    /// 拆成枚举后，每个分支的取链方式一目了然。
-    /// </para>
-    /// </summary>
-    public enum PendingSource
-    {
-        /// <summary>我的网盘里的自有文件：按 Fid 走 OwnDownloadLinks，不需要任何分享凭证。</summary>
-        OwnDrive = 0,
-
-        /// <summary>
-        /// 分享免转存（不写入网盘，直接从分享取链）。
-        /// <para>夸克/UC 需要 pwd_id + stoken + share_fid_token 三件套。</para>
-        /// </summary>
-        ShareNoSave = 1,
-
-        /// <summary>
-        /// 分享已转存到自己网盘（夸克/UC 的「转存→取直链」）。
-        /// <para>文件在网盘里，取链用 SavedFid（没有则退回 Fid），不需要 stoken。</para>
-        /// </summary>
-        ShareSaved = 2,
-
-        /// <summary>
-        /// 阿里/迅雷分享：provider 内部自己完成「转存→取直链」。
-        /// <para>
-        /// 🚨 这一类的记录里 PwdId/Stoken **天然为空**，
-        /// 所以判据**绝不能**要求它们 —— 这是 2026-11-02 那批续传失败的根因。
-        /// </para>
-        /// </summary>
-        ShareProvider = 3,
-    }
-
     [DataContract]
     public class PendingTask
     {
