@@ -556,7 +556,9 @@ namespace GeZi
                 ResizeMode = ResizeMode.NoResize,
                 WindowStartupLocation = WindowStartupLocation.CenterOwner,
             };
-            DialogChrome.StyleWindow(dlg, 420, 216);
+            // 216 → 232：footer 左侧新增了一句脚注（18 字，在 420 宽里会折成两行），
+            // 不加高度的话会把下面那排按钮顶出窗口。
+            DialogChrome.StyleWindow(dlg, 420, 232);
             // 白底：现代 modal 的内容区是「一张纸」，不是灰底上再摆一张白卡。
             var surface = TryFindResource("SurfaceBrush") as Brush;
             if (surface != null) dlg.Background = surface;
@@ -630,7 +632,25 @@ namespace GeZi
             };
 
             var btns = DialogChrome.ButtonRow(resetBtn, okBtn);
-            footer.Children.Add(btns);
+            // 2026-12-05 用户指定位置：按钮行左侧那块空白补一句脚注。
+            // 连接数是最容易被「数字越大越好」误解的一项，得有一句话把预期拉回来。
+            var footerGrid = new Grid();
+            footerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            footerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var footNote = new TextBlock
+            {
+                Text = "并非线程越多越快，大多时用默认即可",
+                FontSize = 11,
+                TextWrapping = TextWrapping.Wrap,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 12, 0),
+            };
+            footNote.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush");
+            Grid.SetColumn(footNote, 0);
+            Grid.SetColumn(btns, 1);
+            footerGrid.Children.Add(footNote);
+            footerGrid.Children.Add(btns);
+            footer.Children.Add(footerGrid);
             Grid.SetRow(footer, 2);
             root.Children.Add(footer);
 

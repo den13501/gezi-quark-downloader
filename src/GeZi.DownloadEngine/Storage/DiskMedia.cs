@@ -45,6 +45,16 @@ public enum DiskMediaKind
 /// </summary>
 public static class DiskMedia
 {
+    /// <summary>
+    /// 诊断用：把盘型判定强制成指定值（命令行 <c>--force-hdd</c> / <c>--force-ssd</c>）。
+    ///
+    /// <para>
+    /// 2026-12-05 加：用户只有固态盘，看不到「机械盘」分支的界面效果
+    /// （同时下载压到 1、播放按钮收起）。强制后 <c>TreatsAsHdd</c> / <c>StorageModeForPath</c>
+    /// 也会跟着走机械盘分支，所见即所得。默认 null = 按真实探测。
+    /// </para>
+    /// </summary>
+    public static DiskMediaKind? Forced { get; set; }
     private const uint IoctlStorageQueryProperty = 0x2D1400;
     private const int StorageDeviceSeekPenaltyProperty = 7;
     // STORAGE_PROPERTY_ID：0 = StorageDeviceProperty（厂商/总线类型），7 = 寻道惩罚。
@@ -150,6 +160,7 @@ public static class DiskMedia
     /// </summary>
     public static DiskMediaKind DetectForPath(string path)
     {
+        if (Forced.HasValue) return Forced.Value;
         if (string.IsNullOrEmpty(path)) return DiskMediaKind.Unknown;
 
         char drive;
@@ -172,6 +183,7 @@ public static class DiskMedia
     /// <summary>探测指定盘符。</summary>
     public static DiskMediaKind DetectForDrive(char drive)
     {
+        if (Forced.HasValue) return Forced.Value;
         char d = char.ToUpperInvariant(drive);
         if (d < 'A' || d > 'Z') return DiskMediaKind.Unknown;
         return DetectCached(d);

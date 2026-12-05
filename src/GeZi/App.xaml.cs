@@ -171,6 +171,20 @@ namespace GeZi
                 return;
             }
 
+            // 诊断：--force-hdd / --force-ssd 强制盘型判定。
+            // 只有固态盘的机器也能看到「机械盘」分支的界面效果（并发 1、播放按钮收起）。
+            // 不带参数时行为完全不变。
+            if (e.Args != null)
+            {
+                foreach (string a in e.Args)
+                {
+                    if (string.Equals(a, "--force-hdd", StringComparison.OrdinalIgnoreCase))
+                        GeZi.DownloadEngine.Storage.DiskMedia.Forced = GeZi.DownloadEngine.Storage.DiskMediaKind.Hdd;
+                    else if (string.Equals(a, "--force-ssd", StringComparison.OrdinalIgnoreCase))
+                        GeZi.DownloadEngine.Storage.DiskMedia.Forced = GeZi.DownloadEngine.Storage.DiskMediaKind.Ssd;
+                }
+            }
+
             // 隐藏模式：--uihost，构造一次主窗口但永不 Show()，用于 CI 挡 XAML/构造回归。
             if (UiHostMode.TryRun(this, e.Args))
                 return;

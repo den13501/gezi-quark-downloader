@@ -1447,7 +1447,7 @@
                                                      目标盘是机械盘且没下完时，播放按钮会藏起来（见 TaskItem.CanPlay）。
                                                      光藏不够 —— 这里补一句解释，否则用户只会觉得「播放功能没了」。
                                                      和播放按钮同列（第 4 列），两者互斥，不会同时出现。 -->
-                                                <TextBlock Grid.Column="4" Text="机械盘不可边下边看"
+                                                <TextBlock Grid.Column="4" Text="不可边下边看"
                                                            Margin="4,0,0,0" FontSize="11"
                                                            VerticalAlignment="Center"
                                                            Foreground="{DynamicResource TextTertiaryBrush}"
