@@ -252,7 +252,7 @@
 
 | 项 | 现状 | 收益 | 风险 | 工作量 |
 |---|---|---|---|---|
-| 拆 `MainWindow` | 1905 行 + 12 个 partial | 最高 | 高 | L |
+| 拆 `MainWindow`（**先读 `docs/handoff/SPLIT-MAINWINDOW-PLAN.md`**：实测 167 个字段里 79 个会被声明文件之外的文件写，所以路线是「先把状态所有权收口成 6 个类，方法留作 UI 适配层」，不是按方法搬文件） | 1905 行 + 12 个 partial | 最高 | 高 | L |
 | 拆 `DownloadService`（3888 行）/`FusionDownloader`（1979 行） | 调度+续传+校验+清理混在一起 | 高 | 高 | L |
 | ~~收敛两套取链~~ **✅ 已完成 2026-12-05（S1~S5）** | S1 `37f23be` 分享凭证重解析下沉 `QuarkClient`（+`ShareRelPath`，6 断言）；S2 `dec24e1` `LinkFetchPipeline`（缓存/5 轮重试/单请求兜底/逐条归因，+9 断言，`LinkTarget` 挪进 Core）；S3 `39b12a5` `LinkFetchGateway`（路由→客户端调用唯一一处，+3 断言）；S4a `0349535` 换链/续传换链走网关 + `LinkPick.FirstUsable`（+4 断言）；S4b `baf2c15` 续传入队走网关；S5 `65b009a` `QuarkClient` 四个取链接口补可选 ct、Adapter 只转发。**刻意未修**：F2/F5/F6 —— 每条都是独立的行为变更 | — | — | — |
 | ~~空 catch 逐类标注~~ **✅ 已完成 2026-12-05** | 基线 421 → 327 → **0**：305 处（三组并行审计）+ 25 处（`src/GeZi.Application` 等）全部标注，`tools/empty_catch_baseline.json` 同步为 0，新增一处即拦包 | — | — | — |
