@@ -1012,6 +1012,14 @@ namespace GeZi
                 // 不能让用户为一个已经停下的任务多等一个收尾周期。
                 RemoveTaskRow(t);
                 DeleteLocalFilesAsync(dest, name);
+                // 2026-12-05：右键删除任务也要删转存文件（四家都算）。
+                // 原来清理只挂在 OnJobUpdate 的终态分支，删除路径从来不调。
+                // 「我的网盘」文件没有 StoredId 记录，这里会直接 return，不会误删。
+                string cleanupDestWhenDone = dest;
+                Dispatcher.BeginInvoke(new Action(async () =>
+                {
+                    await CleanupStoredForDestAsync(cleanupDestWhenDone);
+                }));
             }
 
             // 🚨 2026-11-06：删完必须**立刻**同步一次 pending 记录。
@@ -1044,6 +1052,13 @@ namespace GeZi
             string dest = item.Job?.Dest;
             string name = item.Name;
             RemoveTaskRow(item);
+            // 2026-12-05：活任务被右键删除后，终态帧因为找不到行会提前 return，
+            // 所以转存清理必须在这里补一次（只对有 StoredId 的转存任务生效）。
+            string cleanupDestWhenStopped = dest;
+            Dispatcher.BeginInvoke(new Action(async () =>
+            {
+                await CleanupStoredForDestAsync(cleanupDestWhenStopped);
+            }));
             // P0-2：与别的活任务共用同一路径时只摘行，磁盘与续传信息一律不动。
             if (!item.KeepLocalFiles)
                 DeleteLocalFilesAsync(dest, name);

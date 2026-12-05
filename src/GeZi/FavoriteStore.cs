@@ -172,6 +172,22 @@ namespace GeZi
         private static void SanitizeItems(List<FavoriteEntry> items)
         {
             if (items == null) return;
+
+            // 2026-12-05：同一个分享/文件只保留最新一条（旧版 ID 拼写错误造成过重复）。
+            // 判重键与 Add() 一致：PanKind + ShareId + IsFile + RelDir + Name。
+            var seenKeys = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = items.Count - 1; i >= 0; i--)
+            {
+                var e = items[i];
+                if (e == null) { items.RemoveAt(i); continue; }
+                if (string.IsNullOrEmpty(e.ShareId)) continue;
+                int cutId = e.ShareId.IndexOf("http", StringComparison.OrdinalIgnoreCase);
+                if (cutId > 0) e.ShareId = e.ShareId.Substring(0, cutId);
+                string dedupKey = e.PanKind + "|" + (e.ShareId ?? "") + "|" + e.IsFile
+                    + "|" + (e.RelDir ?? "") + "|" + (e.Name ?? "");
+                if (!seenKeys.Add(dedupKey)) items.RemoveAt(i);
+            }
+
             foreach (var it in items)
             {
                 if (it == null || string.IsNullOrEmpty(it.ShareId)) continue;
@@ -184,6 +200,12 @@ namespace GeZi
                     int byUrl = KindOfHost(it.Url);
                     if (byUrl >= 0 && byUrl != it.PanKind) it.PanKind = byUrl;
                 }
+
+                // 2026-12-05：只改 ShareId 不够 —— Url 字段里还写着带 https 尾巴的旧地址，
+                // 点开照样解析不了。这里按修正后的 kind+ShareId 重建一遍。
+                string rebuilt = MainWindow.BuildShareUrl((GeZi.Core.Api.PanKind)it.PanKind,
+                    it.ShareId, it.StartFid);
+                if (!string.IsNullOrEmpty(rebuilt)) it.Url = rebuilt;
             }
         }
 

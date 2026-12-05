@@ -750,9 +750,12 @@ namespace GeZi
 
             // 原来那条链接指向某个子目录时，把 fid 也拼回去：OnParseClick 会把它当成
             // start_fid，于是回到上次看的那个目录，而不是分享根目录。
-            string url = "https://pan.quark.cn/s/" + it.PwdId;
-            if (!string.IsNullOrEmpty(it.StartFid) && it.StartFid != "0")
-                url += "/" + it.StartFid;
+            // 2026-12-05：原来这里写死了 pan.quark.cn —— 阿里/迅雷的记录
+            // 点开后拼出的是「夸克域名 + 别家 ID」，必失效。现在按记录自己的
+            // PanKind 拼（BuildShareUrl 对四家都是对的）。
+            int historyKind = (it.PanKind >= (int)PanKind.Quark && it.PanKind <= (int)PanKind.Xunlei)
+                ? it.PanKind : (int)PanKind.Quark;
+            string url = BuildShareUrl((PanKind)historyKind, it.PwdId, it.StartFid);
 
             LogDetail("从解析历史打开：「" + (it.Name ?? it.PwdId) + "」");
             FillAndParse(url, it.Passcode);
