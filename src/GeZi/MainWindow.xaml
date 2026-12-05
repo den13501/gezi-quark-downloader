@@ -2034,16 +2034,16 @@
                                                     <Border CornerRadius="9" BorderThickness="1"
                                                             BorderBrush="{DynamicResource BorderBrushSoft}"
                                                             Background="{DynamicResource SurfaceBrush}"
-                                                            Height="34" HorizontalAlignment="Left">
+                                                            Height="34">
                                                         <Grid>
                                                             <Grid.ColumnDefinitions>
-                                                                <ColumnDefinition Width="88"/>
+                                                                <ColumnDefinition Width="*"/>
                                                                 <ColumnDefinition Width="1"/>
-                                                                <ColumnDefinition Width="88"/>
+                                                                <ColumnDefinition Width="*"/>
                                                                 <ColumnDefinition Width="1"/>
-                                                                <ColumnDefinition Width="88"/>
+                                                                <ColumnDefinition Width="*"/>
                                                                 <ColumnDefinition Width="1"/>
-                                                                <ColumnDefinition Width="88"/>
+                                                                <ColumnDefinition Width="*"/>
                                                             </Grid.ColumnDefinitions>
                                                             <RadioButton x:Name="PanThreadQuarkRadio" Grid.Column="0" Content="夸克"
                                                                          GroupName="PanThreads" Style="{StaticResource PanThreadSegment}"
@@ -2164,6 +2164,7 @@
                                                 <ComboBox x:Name="MaxTotalSpeedBox" Grid.Column="1"
                                                           Width="240" HorizontalAlignment="Left"
                                                           Style="{StaticResource AppComboBox}"
+                                                          ItemContainerStyle="{StaticResource AppComboBoxItem}"
                                                           SelectionChanged="OnMaxTotalSpeedChanged"
                                                           AutomationProperties.Name="全场下载总速上限"
                                                           ToolTip="所有任务加起来不超过这个速度。开下载时家里其他设备卡，就调低它；不限速会吃满整条宽带。">
@@ -2247,7 +2248,7 @@
                                                 </Border>
                                             </Grid>
                                             <TextBlock FontSize="12" TextWrapping="Wrap"
-                                                       Foreground="{DynamicResource WarningBrush}"
+                                                       Foreground="{DynamicResource TextTertiaryBrush}"
                                                        Text="多链分流提速，但会多打取链接口，可能触发风控。"/>
                                         </StackPanel>
                                     </Border>
