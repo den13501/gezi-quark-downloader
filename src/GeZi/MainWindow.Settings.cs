@@ -87,6 +87,38 @@ namespace GeZi
         /// ⚠️ 静态开关只影响**此后新建**的连接：已发起的请求不会改道，
         ///    所以日志里要跟用户讲清楚"重新开始下载 / 重新登录后生效"。
         /// </summary>
+        /// <summary>
+        /// 链接池换链加速开关（2026-12-05）。
+        /// <para>
+        /// 只改 <c>AltLinks</c>（3 = 开 / 1 = 关），**不动** <c>LinkRefresher</c> ——
+        /// 直链失效时的自动换链是另一条路，关闭链接池后照样工作。
+        /// </para>
+        /// <para>
+        /// 🚨 必须清零 <c>_altLinksUnavailable</c>：它在一次会话里「拿不到多链就永久放弃」，
+        /// 用户重新打开开关时要给它一次重新尝试的机会。
+        /// </para>
+        /// </summary>
+        private void OnLinkPoolChanged(object sender, RoutedEventArgs e)
+        {
+            if (_applyingSettings) return;
+            try
+            {
+                bool on = LinkPoolCheck.IsChecked == true;
+                _settings.AltLinks = on ? 3 : 1;
+                _settings.LinkPoolConfigured = true;
+                _altLinksUnavailable = false;
+                SettingsStore.Save(_settings);
+                Log(on
+                    ? "已开启「链接池换链加速下载」：大文件会预取多条直链并分流（下一个任务生效）；直链失效时的自动换链不受影响。"
+                    : "已关闭「链接池换链加速下载」：改为单链取链（下一个任务生效）；直链失效时的自动换链仍然有效。");
+            }
+            catch (Exception ex)
+            {
+                Log("链接池设置保存失败: " + ex.Message);
+            }
+        }
+
+
         private void OnUseSystemProxyChanged(object sender, RoutedEventArgs e)
         {
             if (_applyingSettings) return;
@@ -403,6 +435,8 @@ namespace GeZi
                 ClipboardAutoParseCheck.IsChecked = _settings.ClipboardAutoParse;
                 // 跟随系统代理（默认关 = 直连）
                 UseSystemProxyCheck.IsChecked = _settings.UseSystemProxy;
+                // 链接池换链加速（默认关）：AltLinks >= 2 视为开启。
+                LinkPoolCheck.IsChecked = _settings.AltLinks >= 2;
                 // 外观主题：把配置里的选择回填到三个单选（_applyingSettings 已挡掉 Checked）
                 SyncThemeRadios();
                 // 速度档位（标准/输出/超载）：同样在 _applyingSettings 里回填，不回写配置。

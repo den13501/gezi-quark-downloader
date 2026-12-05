@@ -178,7 +178,17 @@ namespace GeZi
         /// 程序会自动退回单链并且**本轮不再重试** —— 不会为了凑数反复打取链接口。
         /// </para>
         /// </summary>
-        public int AltLinks { get; set; } = 3;
+        public int AltLinks { get; set; } = 1;
+
+        /// <summary>
+        /// 用户是否动过「链接池换链加速」开关。
+        /// <para>
+        /// 🚨 2026-12-05：链接池改成**默认关**（用户拍板）。老配置里已经被写成 3，
+        /// 不能直接当成"用户选了开"—— 所以用这个标记区分「老默认」与「用户主动开」：
+        /// 没标记的一律按关处理（AltLinks=1），用户拨开关时才置 true。
+        /// </para>
+        /// </summary>
+        public bool LinkPoolConfigured { get; set; }
 
         /// <summary>
         /// 走 HTTP/2 通道（默认开）。环境变量 <c>GEZI_H2=0</c> 可临时强制退回 h1 做对比。
@@ -761,6 +771,10 @@ namespace GeZi
             if (s.HddMaxConcurrency <= 0) s.HddMaxConcurrency = 32;
             if (s.HddMaxConcurrency > GeZi.DownloadEngine.Planning.ChunkSplitter.MaxRealConcurrency)
                 s.HddMaxConcurrency = GeZi.DownloadEngine.Planning.ChunkSplitter.MaxRealConcurrency;
+            // 链接池默认关：没动过开关的老配置（AltLinks 可能是旧默认 3）一律按 1 处理。
+            if (!s.LinkPoolConfigured) s.AltLinks = 1;
+            if (s.AltLinks < 1) s.AltLinks = 1;
+            if (s.AltLinks > 5) s.AltLinks = 5;
             if (s.H2MaxConnections <= 0) s.H2MaxConnections = 48;
             if (s.H2MaxConnections > 64) s.H2MaxConnections = 64;
             if (s.H2MaxConnections < 2) s.H2MaxConnections = 2;

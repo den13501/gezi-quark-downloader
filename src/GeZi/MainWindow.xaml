@@ -2167,9 +2167,10 @@
                                          下方大片空白。现在放进右列第三行，与左列「存储」对齐，
                                          两列高度自然一致，整页也不需要滚动条了。 -->
                                     <StackPanel Grid.Row="1" VerticalAlignment="Top">
-                                    <!-- 风控参谋：被动采集真实下载记录，攒够样本后给建议。
-                                         只观察、不主动探测 —— 每次任务结束后记一笔「网盘+线程+峰值速度+是否停滞」，
-                                         攒够 3 次才参谋。点「查看」弹小窗展示，卡片本身只留标题+一行介绍。 -->
+                                    <!-- 链接池换链加速（2026-12-05 替换原「风控参谋」卡片）。
+                                         开关只改 Settings.AltLinks（3 = 开 / 1 = 关），下一个任务生效；
+                                         **不影响**直链失效时的自动换链（那条走 LinkRefresher，与池无关）。
+                                         卡片结构与原卡片一致（标题行 + 一行说明），不改变页面尺寸。 -->
                                     <Border Style="{StaticResource SettingsCard}"
                                             Margin="0" HorizontalAlignment="Stretch">
                                         <StackPanel>
@@ -2179,21 +2180,21 @@
                                                     <ColumnDefinition Width="Auto"/>
                                                 </Grid.ColumnDefinitions>
                                                 <StackPanel Orientation="Horizontal">
-                                                    <Path Data="{StaticResource IconDiagnostics}" Stretch="Uniform"
+                                                    <Path Data="{StaticResource IconLink}" Stretch="Uniform"
                                                           Width="16" Height="16" VerticalAlignment="Center"
                                                           Stroke="{DynamicResource TextTertiaryBrush}" StrokeThickness="1.7"/>
-                                                    <TextBlock Text="风控参谋" Style="{StaticResource SettingsCardTitle}"
+                                                    <TextBlock Text="链接池换链加速下载" Style="{StaticResource SettingsCardTitle}"
                                                                Margin="10,0,0,0"/>
                                                 </StackPanel>
-                                                <Button Grid.Column="1" x:Name="AdvisorViewButton" Content="查看"
-                                                        MinWidth="72" Height="30" Padding="14,0"
-                                                        HorizontalAlignment="Right"
-                                                        Style="{StaticResource SecondaryButton}"
-                                                        Click="OnAdvisorViewClick"/>
+                                                <CheckBox Grid.Column="1" x:Name="LinkPoolCheck" Content="启用"
+                                                          Style="{StaticResource AppCheckBox}"
+                                                          VerticalAlignment="Center" Height="30"
+                                                          Click="OnLinkPoolChanged"
+                                                          ToolTip="开启后对大文件预取多条直链并分摊连接；关闭则单链取链（直链失效时的自动换链不受影响）。"/>
                                             </Grid>
                                             <TextBlock FontSize="12" TextWrapping="Wrap"
                                                        Foreground="{DynamicResource TextTertiaryBrush}"
-                                                       Text="被动观察真实下载记录，攒够几次后给出各网盘的安全并发建议。"/>
+                                                       Text="大文件预取多条直链并分流，减少单链限速。"/>
                                         </StackPanel>
                                     </Border>
                                     <Border Style="{StaticResource SettingsCard}"
