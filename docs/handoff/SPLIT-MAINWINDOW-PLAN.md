@@ -251,7 +251,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 产出 | `tools/mw_boundary_audit.py`（只读、stdlib）+ `docs/handoff/MAINWINDOW-BASELINE.md`（一次快照） |
+| 产出 | `mw_boundary_audit.py`（分析时临时脚本，未入库）（只读、stdlib）+ `docs/handoff/MAINWINDOW-BASELINE.md`（一次快照） |
 | 脚本输出 | 每文件行/字段/方法；每个字段的「读文件集合 / 写点集合」；75 个 handler；`Dispatcher/BeginInvoke/ConfigureAwait(false)/lock` 计数；JSON |
 | 提交 | `chore(audit): 冻结 MainWindow 拆分基线` |
 | 验收 | 在 `baf2c15` 上跑一次，把 JSON 存档；之后每一步前后各跑一次，`diff` 只允许出现预期的字段归属变化 |
@@ -267,7 +267,7 @@
 |---|---|
 | 为什么第一 | 0 字段、0 状态、0 调用点变化；但它消除一个"两份实现必须一致"的隐患 |
 | 现状 | `MainWindow.Pending.cs:1531-1543 ResolvePendingSource(PendingInfo)` 与 `HistoryStore.cs:840-861 PendingTask.ResolveSource()` 是同一套四分支；`Pending.cs:1527` 的注释自己写着"两边必须用同一套规则" |
-| 新文件 | `src/GeZi.Core/Support/PendingSourceRules.cs`：`public static PendingSource From(bool fromShare, int panKind, string savedFid)`，内部用 `LinkRoutePolicy.IsProviderKind(int)`（`Core/Support/LinkRoutePolicy.cs:87`） |
+| 新文件 | `GeZi.Core/Support/PendingSourceRules.cs`（待建）：`public static PendingSource From(bool fromShare, int panKind, string savedFid)`，内部用 `LinkRoutePolicy.IsProviderKind(int)`（`Core/Support/LinkRoutePolicy.cs:87`） |
 | 改动 | ① `HistoryStore.ResolveSource()` 保留 `Source > 0` 快速路径，其余 3 分支改调 `From(...)`；② `MainWindow.ResolvePendingSource` 整体改调 `From(pi.FromShare, pi.PanKind, pi.SavedFid)` |
 | 字段 | 无 |
 | 调用点 | 0（两个方法签名不变） |
@@ -285,7 +285,7 @@
 | 项 | 内容 |
 |---|---|
 | 为什么第二 | 2 个字段、1 个外部引用、0 个调用点变化；用它验证"状态类 + 转发属性"这套模式 |
-| 新文件 | `src/GeZi/DownloadPolicyProvider.cs`（必须在 `GeZi` 项目：`AppSettings` 在 `src/GeZi/Settings.cs:30`） |
+| 新文件 | `GeZi/DownloadPolicyProvider.cs`（待建）（必须在 `GeZi` 项目：`AppSettings` 在 `src/GeZi/Settings.cs:30`） |
 | 搬走字段 | `_policy@Policy.cs:38`、`_policyRevision@Policy.cs:40` → 类内 `private` |
 | 搬走方法 | `CapturePolicy@Policy.cs:95-122` 整体；`RebuildPolicy@70-92` 的"递增 revision + Capture + Volatile.Write"三行 |
 | 留在 MainWindow | `UiPolicy@49`、`RebuildPolicy@70` 两行转发；try/catch 与 `LogDetail("策略 v…")` 原样保留 |
@@ -305,7 +305,7 @@
 | 项 | 内容 |
 |---|---|
 | 为什么第三 | 5 个字段、4 个外部入口、285 行；是"叶子服务"，不参与 UI 编排 |
-| 新文件 | `src/GeZi/StoredCleanupService.cs`（含 `IStoredCleanupHost`） |
+| 新文件 | `GeZi/StoredCleanupService.cs`（待建）（含 `IStoredCleanupHost`） |
 | 搬走字段 | `_storedJournal@43`、`_storedJournalLoaded@46`、`_storedJournalLoadFailed@49`、`_storedSweepStarted@50`、`_itemByDest@59` |
 | 搬走方法 | `TrackItemForDest@63-67`、`StoredJournalPath@69-82`、`StoredRecord@84-87`、`LoadStoredJournal@89-111`、`SaveStoredJournal@113-135`、`NoteStored@141-150`、`ResolveProviderForCleanup@153-163`、`CleanupStoredForDestAsync@169-176`、`CleanupStoredForItemAsync@182-229`、`SweepStaleStoredAsync@235-282` |
 | 宿主接口 | `IPanProvider ResolveProvider(PanKind)`、`bool IsLoggedInAny { get; }`、`bool AutoClean { get; }`、`void LogDetail(string)`；MainWindow **显式实现**（不扩大公开面） |
@@ -330,7 +330,7 @@
 | 项 | 内容 |
 |---|---|
 | 为什么第四 | 11 个字段、120 处引用，但**写点只在 Browse.cs**（+初始化）；这是全仓唯一"大簇且天然单写者" |
-| 新文件 | `src/GeZi/ShareSession.cs` |
+| 新文件 | `GeZi/ShareSession.cs`（待建） |
 | 搬走字段 | 见 §2.1；`_panKind/_panProvider/_panShareRef/_shareClient/_pwdId/_stoken/_shareUrl/_startFid/_passcode/_transitFolderFid/_transitFolderOwner` |
 | 搬走方法 | **本轮不搬方法**（31 个方法里只有 6 个独占；其余同时碰导航字段）。只把"解析前的 Dispose 序列"留成 Browse 里的原样代码，逐行改成 `_share.X = …` |
 | 留在 MainWindow | `ShareClient@xaml:206-209`、`TransitClient@226-246` 两个**合成属性**（它们要读账号侧 `_client`/`_activeKind`）；这是唯一的跨簇合成点 |
@@ -346,7 +346,7 @@
 - 调换 `_panProvider.Dispose()` 与 `_panKind = parseKind` 的顺序 → 极端情况下旧 provider 用新 kind 释放。
 - `ApplyNav` 绕过 `ShareSession` 直接写 `_pwdId/_stoken` → 两个写者（Browse + 导航）。
 
-**只读预验证**：`grep -n "_client\|_activeKind\|MainWindow" src/GeZi/ShareSession.cs` 必须为空；`grep -n "Dispose()" src/GeZi/MainWindow.Browse.cs` 的 4 处顺序与改前逐行一致。
+**只读预验证**：`grep -n "_client\|_activeKind\|MainWindow" GeZi/ShareSession.cs` 必须为空；`grep -n "Dispose()" src/GeZi/MainWindow.Browse.cs` 的 4 处顺序与改前逐行一致。
 
 ---
 
@@ -355,7 +355,7 @@
 | 项 | 内容 |
 |---|---|
 | 为什么第五 | 14 字段 / 238 引用，但写点集中在 Account.cs（`_client` 13 处全在一处），Tasks 只写显示态（`_panLive*`） |
-| 新文件 | `src/GeZi/PanAccount.cs` |
+| 新文件 | `GeZi/PanAccount.cs`（待建） |
 | 搬走字段 | 见 §2.2 的 14 个 |
 | 搬走方法（生命周期，约 630 行里的 250 行） | `OwnProviderToken@Account:142-162`、`InvalidateAccountCaches@183-201`、`DropCachedPan@1530-1552`、`ParkCurrentPan@1567-1594`、`ActivateCachedPanAsync@1605-1676`、`ClientForKind@Download:2402-2410`、`ProviderForKind@2415-2423`、`AccountTagFor@Pending:392-408`、`PanIsLive@Tasks:2184-2190`、`InvalidatePanLive@2585-2603`、`PanUsedOf/PanTotalOf/PanLiveNick@Tasks:2210-2251` |
 | **不搬** | `ApplyLoginAsync@Account:1839-1970`、`ApplyProviderLoginAsync@2027-2467`（UI + 四家协议 + 弹窗）；`_panSwitchSeq/_panSwitchGate/_panThumbAnimate`（UI 切换闸门，`Tasks.cs:1598-1650`） |
@@ -380,7 +380,7 @@
 | 项 | 内容 |
 |---|---|
 | 为什么最后 | 393 处引用 / 20 文件 / 99 处写；它是所有簇的公共依赖，先动会让所有验证失去基线 |
-| 新文件 | `src/GeZi/SettingsAccess.cs` |
+| 新文件 | `GeZi/SettingsAccess.cs`（待建） |
 | 搬走字段 | **只有 `_settings@xaml:614`** |
 | 留在 MainWindow | `_applyingSettings@155`（UI 赋值守卫，属于界面层） |
 | 持有者 | `private readonly SettingsAccess _settingsAccess = new SettingsAccess();` |

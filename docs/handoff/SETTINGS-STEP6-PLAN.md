@@ -460,7 +460,7 @@ python %USERPROFILE%\.capy\work\scan_settings2.py . out.json
 ### 5.2 形态：不可变快照 + Builder + 唯一发布者（net48，不用 record）
 
 ```csharp
-// src/GeZi.Core/Settings/LiveCredentials.cs（新文件；放 Core 才能进 SelfTest）
+// GeZi.Core/Settings/LiveCredentials.cs（新文件；放 Core 才能进 SelfTest）
 namespace GeZi.Core.Settings
 {
     public sealed class LiveCredentials
@@ -841,7 +841,7 @@ private static void SaveCore(AppSettings s, LiveCredentials creds)
 
 **改动**
 
-- 新文件 `src/GeZi.Core/Settings/LiveCredentials.cs`（命名空间 `GeZi.Core.Settings`；Core 已被 SelfTest 引用）。
+- 新文件 `GeZi.Core/Settings/LiveCredentials.cs`（待建）（命名空间 `GeZi.Core.Settings`；Core 已被 SelfTest 引用）。
 - `LiveCredentials` 20 个只读属性 + `Builder` + `ToBuilder`/`Build`/`SameAs`/`DiffFields`。
 - `CredentialStore`：`Current`（`Volatile.Read`）、`Revision`、`Update`（`lock` + 克隆 + 发布）、`Published` 事件。
 - `SelfTest` 加 `Run("live_credentials", TestLiveCredentials)`，断言：
@@ -874,7 +874,7 @@ private static void SaveCore(AppSettings s, LiveCredentials creds)
   ```csharp
   private CredentialStore Creds => _settings.Credentials;
   ```
-- 加 `tools/audit_settings_access.py --writes`：扫描 `_settings.<20 字段>\s*=`，白名单只允许 `Settings.cs` 的镜像/适配器；CI/本地 `--check` 失败即拦。
+- 加 `audit_settings_access.py --writes`：扫描 `_settings.<20 字段>\s*=`，白名单只允许 `Settings.cs` 的镜像/适配器；CI/本地 `--check` 失败即拦。
 - Debug 断言：每次 `Update` 后 `Debug.Assert(Creds.Current.SameAs(_settings.ToLiveCredentials()))`（镜像完整性）；`Save` 前也断言。
 - 日志：`CredentialStore.Published` 事件由 `MainWindow` 订阅，记 `[creds] vN fields=...`（Core 不依赖日志设施）。
 
@@ -897,7 +897,7 @@ private static void SaveCore(AppSettings s, LiveCredentials creds)
 - `LoadCore` 在 `s.ToLiveCredentials()` 后调 `s.ClearRuntimeCredentialFields()`（20 个 `...OnDisk = ""`）；**不再**订阅镜像。
 - 176 个凭证/身份读点改成 `var c = Creds.Current;` + `c.X`；3.2 的长流程按 5.6 处理。
 - `Save` 的 `BuildSerializableCopy` 仍从 `creds` 覆盖 20 个 `...OnDisk`；`s` 的 20 个字段为空，Save 后仍为空。
-- `tools/audit_settings_access.py --reads`：扫描 20 个旧字段名（`_settings.Cookie` 等）应为 0；由于旧属性名已不存在，编译器是主门禁，脚本是防回归。
+- `audit_settings_access.py --reads`：扫描 20 个旧字段名（`_settings.Cookie` 等）应为 0；由于旧属性名已不存在，编译器是主门禁，脚本是防回归。
 - 删除 `Published` 镜像订阅；保留 `Published` 事件给日志（可选）。
 
 **自证**
@@ -991,7 +991,7 @@ grep -rnP --include='*.cs' '_settings\s*(\?\.|\.)\s*(Cookie|UcCookie|AliyunRefre
 grep -rnP --include='*.cs' '_settings\s*(\?\.|\.)\s*(Cookie|UcCookie|AliyunRefreshToken|AliyunAccessToken|XunleiPanToken|XunleiRefreshToken|XunleiWebRefreshToken|XunleiCaptchaToken|AliyunDevicePrivateKey|AliyunDeviceId|XunleiDeviceId|XunleiWebDeviceId|Who|AvatarUrl|WhoAccountKey|CurrentAccountKey|ActivePanKind|LastBrowsePanKind|AliyunUserId|XunleiWebSub)\b' src tests
 ```
 
-> `scan_settings2.py` 在 `C:\Users\dove\.capy\work\`（工作区外，只读分析用）。如果后续要进 CI，建议改写成 `tools/audit_settings_access.py`，按 `--writes`/`--reads` 两个模式退出码 0/1，和现有 `tools/audit_empty_catch.py --check` 风格一致。
+> `scan_settings2.py` 在 `C:\Users\dove\.capy\work\`（工作区外，只读分析用）。如果后续要进 CI，建议改写成 `audit_settings_access.py`（分析时临时脚本，未入库），按 `--writes`/`--reads` 两个模式退出码 0/1，和现有 `tools/audit_empty_catch.py --check` 风格一致。
 
 ## 附录 B：20 个 DTO 属性的 XML 名映射（Step 4 用）
 
@@ -1027,5 +1027,5 @@ grep -rnP --include='*.cs' '_settings\s*(\?\.|\.)\s*(Cookie|UcCookie|AliyunRefre
 
 - 未修改仓库任何文件；仓库里的提交/未提交改动都属于并行工作，与本次只读分析无关。
 - 未 build、未跑 SelfTest、未跑真机四家登录。
-- 未实现 `tools/audit_settings_access.py`、`LiveCredentials`、任何 6a.1/6b 代码。
+- 未实现 `audit_settings_access.py`（分析时临时脚本，未入库）、`LiveCredentials`、任何 6a.1/6b 代码。
 - 未验证 DPAPI 在当前机器上的实际往返（只读源码；`SecretProtector` 的单元测试已有 `secret.*` 断言在 SelfTest 里）。
