@@ -187,6 +187,7 @@ namespace GeZi.SelfTest
     Run("connection_climber", TestConnectionClimber);
     Run("disk_conn_budget", TestDiskConnBudget);
     Run("concurrency_budget", TestConcurrencyBudget);
+    Run("outdir_fallback", TestOutDirFallback);
     Run("range_downgrade_gate", TestRangeDowngradeGate);
     Run("speed_tier", TestSpeedTier);
     Run("bandwidth_smoothing", TestBandwidthSmoothing);
@@ -6579,6 +6580,18 @@ namespace GeZi.SelfTest
         /// 只换起点的话「每分钟偶发一次」一小时也会累加到 60，等于没有窗口。
         /// </para>
         /// </summary>
+        private static void TestOutDirFallback()
+        {
+            var all = new[] { @"C:", @"D:", @"E:\c" };
+
+            Check("outdir.first_ok", OutDirFallbackRules.Pick(all, c => true, c => 10L * 1024 * 1024 * 1024) == all[0]);
+            Check("outdir.skip_unwritable", OutDirFallbackRules.Pick(all, c => c != all[0], c => 10L * 1024 * 1024 * 1024) == all[1]);
+            Check("outdir.skip_small", OutDirFallbackRules.Pick(all, c => true, c => c == all[0] ? 512L * 1024 * 1024 : 10L * 1024 * 1024 * 1024) == all[1]);
+            Check("outdir.unknown_free_passes", OutDirFallbackRules.Pick(all, c => true, c => 0L) == all[0]);
+            Check("outdir.none", OutDirFallbackRules.Pick(all, c => false, c => 10L * 1024 * 1024 * 1024) == null);
+            Check("outdir.null_list", OutDirFallbackRules.Pick(null, c => true, c => 1L) == null);
+        }
+
         private static void TestConcurrencyBudget()
         {
             Check("budget.auto_cap", ConcurrencyBudget.GlobalFor(8L * ConcurrencyBudget.Gb, 8, 0) == 256);

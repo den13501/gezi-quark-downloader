@@ -914,13 +914,14 @@ namespace GeZi
                 Util.GetLocalAppDataDir(),
                 Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Downloads"),
             };
-            foreach (var c in candidates)
-            {
-                if (string.IsNullOrEmpty(c) || !Util.IsWritable(c))
-                    continue;
-                resolved = c;
-                break;
-            }
+            // T03：候选目录除了「可写」，还要有足够空间 —— 降级到只剩几十 MB 的盘，
+            // 表现是「降级成功、下到一半磁盘满」，比一开始就失败更难排查。
+            // 空间查不到（网络盘未就绪）按放行处理，见 OutDirFallbackRules 的注释。
+            resolved = GeZi.Core.Support.OutDirFallbackRules.Pick(
+                candidates,
+                c => Util.IsWritable(c),
+                c => FreeSpaceOn(c));
+
             if (resolved == null)
                 resolved = Util.GetLocalAppDataDir();
 
