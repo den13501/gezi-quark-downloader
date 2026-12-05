@@ -179,22 +179,12 @@ namespace GeZi
         /// </summary>
         private static bool IsDiagnosticOnly(string msg)
         {
-            if (string.IsNullOrEmpty(msg)) return false;
-            return msg.StartsWith("[调试]", StringComparison.Ordinal)
-                || msg.StartsWith("[警告]", StringComparison.Ordinal)
-                || msg.StartsWith("[h2]", StringComparison.Ordinal)
-                // 2026-11-22：降速观察（按网盘分流后「不做换链」的那条）。
-                // 它解释「为什么速度低却不换链」，属于诊断信息，不该刷在界面上。
-                || msg.StartsWith("[诊断]", StringComparison.Ordinal)
-                || msg.StartsWith("[信息] 续传命中", StringComparison.Ordinal)
-                || msg.StartsWith("[信息] 收尾", StringComparison.Ordinal)
-                // 2026-12-04：诊断探针的三类行（卡顿/慢操作/资源）只进 log 与诊断包。
-                // 界面要留干净：它们本身没问题，只是排查用的观察值。
-                || msg.StartsWith("[卡顿]", StringComparison.Ordinal)
-                || msg.StartsWith("[慢操作]", StringComparison.Ordinal)
-                || msg.StartsWith("[资源]", StringComparison.Ordinal)
-                || msg.IndexOf("连接租约", StringComparison.Ordinal) >= 0;
+            // 2026-12-05：判据搬到 GeZi.Core.Support.LogClassify —— 这里只留转发。
+            // 搬走的理由：这套前缀规则原来在 WPF 类里，自检引用不到，等于永远没人测；
+            // 而它一旦写错，日志就静默换档（用户看到的是「详细里没有我要的行」）。
+            return GeZi.Core.Support.LogClassify.IsDiagnosticOnly(msg);
         }
+
 
         /// <summary>
         /// 只有 White-list 之外的内容参与合并 —— 结果性信息（完成/删除/校验）重复也每条都留。

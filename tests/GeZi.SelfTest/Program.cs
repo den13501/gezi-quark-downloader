@@ -133,6 +133,7 @@ namespace GeZi.SelfTest
         Run("auto_retry_policy", TestAutoRetryPolicy);
         Run("share_probe_classify", TestShareProbeClassify);
         Run("link_route_policy", TestLinkRoutePolicy);
+        Run("log_classify", TestLogClassify);
         Run("link_age_preswitch", TestLinkAgePreswitch);
         Run("pack_redact", TestPackRedactor);
         Run("h2_connections", TestH2Connections);
@@ -5649,6 +5650,55 @@ namespace GeZi.SelfTest
                 LinkRoutePolicy.DecideRefresh(true, (int)PanKind.Aliyun)
                     == LinkRefreshRoute.PanProviderShare,
                 "阿里分享续传走 provider 分享取链");
+        }
+
+        /// <summary>
+        /// 日志分级判据（2026-12-05）：这套规则原来埋在 WPF 的 MainWindow 里，
+        /// 自检引用不到 —— 等于「哪一行进哪个视图」从来没被断言覆盖。前缀写错一个字符
+        /// 日志就静默换档，用户看到的是「详细里没有我要的行」。
+        /// </summary>
+        private static void TestLogClassify()
+        {
+            string[] trace =
+            {
+                "[调试] 分片 3 连接租约续期", "[警告] 降速", "[h2] 档位 2",
+                "[诊断] 切换网盘", "[信息] 续传命中扫描", "[信息] 收尾长度核对",
+                "[卡顿] UI 线程 800ms", "[慢操作] 目录加载 2.1s", "[资源] 句柄 1200",
+                "普通行里带连接租约",
+            };
+            for (int i = 0; i < trace.Length; i++)
+            {
+                string t = trace[i];
+                Check("log.trace." + i,
+                    GeZi.Core.Support.LogClassify.IsDiagnosticOnly(t),
+                    "这类行只进 GeZi.log 与诊断包：" + t);
+                Check("log.level_trace." + i,
+                    GeZi.Core.Support.LogClassify.Of(t, detail: true)
+                        == GeZi.Core.Support.LogLevel.Trace,
+                    "诊断前缀即使被当专业级上报，也要降到 Trace：" + t);
+            }
+
+            Check("log.daily_is_daily",
+                GeZi.Core.Support.LogClassify.Of("已加入队列：a.bin", detail: false)
+                    == GeZi.Core.Support.LogLevel.Daily,
+                "日常级默认进简单视图");
+            Check("log.detail_is_detail",
+                GeZi.Core.Support.LogClassify.Of("目录加载完成", detail: true)
+                    == GeZi.Core.Support.LogLevel.Detail,
+                "专业级默认进详细视图");
+            Check("log.daily_prefix_empty",
+                GeZi.Core.Support.LogClassify.PrefixOf(GeZi.Core.Support.LogLevel.Daily) == "",
+                "日常级落盘不加前缀（GeZi.log 里保持原样）");
+            Check("log.detail_prefix",
+                GeZi.Core.Support.LogClassify.PrefixOf(GeZi.Core.Support.LogLevel.Detail) == "[详] ",
+                "专业级落盘前缀 [详]");
+            Check("log.trace_prefix",
+                GeZi.Core.Support.LogClassify.PrefixOf(GeZi.Core.Support.LogLevel.Trace) == "[诊] ",
+                "诊断级落盘前缀 [诊]");
+            Check("log.empty_is_not_trace",
+                !GeZi.Core.Support.LogClassify.IsDiagnosticOnly("")
+                && !GeZi.Core.Support.LogClassify.IsDiagnosticOnly(null),
+                "空/ null 不能判成诊断级（否则一行空白也会被吞进文件）");
         }
 
         private static void TestAutoRetryPolicy()

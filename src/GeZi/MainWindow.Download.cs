@@ -123,7 +123,10 @@ namespace GeZi
                 //   它是去重机制的副产品 —— 原始行已经打了，那个 N 对看界面的人零价值；
                 //   而它每 8 秒补一条，本身又成了新的刷屏源。只留 GeZi.log，界面不显示。
                 bool summaryLine = msg != null && msg.StartsWith("（同类", StringComparison.Ordinal);
-                bool trace = summaryLine || (detail && IsDiagnosticOnly(msg));
+                // 2026-12-05：分级判据与落盘前缀都走 GeZi.Core.Support.LogClassify（一份、可断言）。
+                // 摘要行是去重机制的副产品，直接钉成诊断级。
+                LogLevel level = summaryLine ? LogLevel.Trace : LogClassify.Of(msg, detail);
+                bool trace = level == LogLevel.Trace;
                 _logQueue.Enqueue(new LogLine
                 {
                     Text = text,
@@ -141,8 +144,7 @@ namespace GeZi
                 //       界面上看到的确切内容用户自己负责，而文件会离开这台机器。
                 // 落盘前缀：诊断级 [诊]、专业级 [详]、日常级不加。
                 // GeZi.log 是**全量**的，用户反馈问题时整份发过来即可。
-                LogStore.Append(LogRedactor.Redact(
-                    (trace ? "[诊] " : (detail ? "[详] " : "")) + text));
+                LogStore.Append(LogRedactor.Redact(LogClassify.PrefixOf(level) + text));
             }
             catch { }
         }
