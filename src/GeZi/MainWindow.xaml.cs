@@ -1698,14 +1698,6 @@ namespace GeZi
         }
 
 
-        /// <summary>取链目标：一个待取直链的文件。</summary>
-        private sealed class LinkTarget
-        {
-            public string Fid;
-            public string Token;   // 仅「分享免转存」路径需要
-            public string Name;    // 仅用于日志
-        }
-
 
         /// <summary>上次写入 pending 时的状态签名，用于避免高频重复写盘。</summary>
         private string _pendingSig;

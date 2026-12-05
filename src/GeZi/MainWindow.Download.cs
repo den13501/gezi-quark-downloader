@@ -2044,11 +2044,14 @@ namespace GeZi
 
 
         /// <summary>
-        /// 批量取直链 + 多轮重试。对应原版 fetch_links / fetch_share_links。
-        /// 相比早先的实现，补了原版有、C# 之前缺的两点：
-        ///  1. **失败原因不再被吞掉**。以前是 `catch { links = new List&lt;DownloadLink&gt;(); }`，
-        ///     用户只看到「跳过（无直链）」，无从判断是会员额度、风控还是分享被关。
-        ///  2. **多一轮"逐个单请求"兜底**。批量接口更易被限流，剩少量文件时逐个问成功率更高。
+        /// 取一批文件的直链（UI 侧薄包装）。
+        ///
+        /// <para>
+        /// 2026-12-05（取链收敛 S2）：编排（缓存 → 5 轮批量重试 → 逐个单请求兜底 → 逐条归因）
+        /// 已下沉到 <see cref="LinkFetchPipeline"/>。这里只负责回答「这一批该找谁取」——
+        /// 也就是把 <see cref="FetchBatchAsync"/> 交出去；等 S3 把路由也下沉成 gateway 之后，
+        /// 这个方法会彻底消失。
+        /// </para>
         /// </summary>
         /// <param name="transit">
         /// true = 这些 fid 在「转存用的中转文件夹」里，归属**当前分享那一家**的账号，
@@ -2058,159 +2061,21 @@ namespace GeZi
             List<LinkTarget> targets, bool fromShare, CancellationToken ct = default(CancellationToken),
             bool transit = false)
         {
-            ct.ThrowIfCancellationRequested();
-            // fid → 完整取链结果（含 download_url 与内容哈希）。
-            // 只存 string 会把哈希丢掉，完成时只能显示“未校验”。
-            var urls = new Dictionary<string, DownloadLink>();
-            var pending = new List<LinkTarget>(targets);
-            var reason = new Dictionary<string, string>();
-            int[] delays = { 0, 800, 1600, 3000, 5000 };
-
-            // ---- 先查直链缓存（对应 Python 的 LINK_TTL 复用）----
-            // 命中的直接从 pending 里摘掉，不再发请求。
-            int cached = 0;
-            var miss = new List<LinkTarget>();
-            foreach (var t in pending)
-            {
-                var hit = LinkCacheForAccount.GetLink(t.Fid);
-                if (hit != null) { urls[t.Fid] = hit; cached++; }
-                else miss.Add(t);
-            }
-            if (cached > 0)
-                LogDetail(string.Format("{0} 个文件命中直链缓存（10 分钟内有效），跳过取链。", cached));
-            pending = miss;
-
-            for (int round = 0; round < delays.Length && pending.Count > 0; round++)
-            {
-                ct.ThrowIfCancellationRequested();
-                if (round > 0)
-                {
-                    LogDetail(string.Format("{0} 个文件未返回直链，重试第 {1} 轮…", pending.Count, round));
-                    await Task.Delay(delays[round], ct);
-                }
-                var next = new List<LinkTarget>();
-
-                // 并发取链（2026-10-29）：原来是 20 个一批纯串行，2000 个文件要排队上百轮，
-                // 每轮都要干等一次网络往返。现在仍然 20 个一批，但让 4 批同时跑，
-                // 把「等网络往返」的时间叠起来。
-                // 注意：真正限制请求频率的是 QuarkSession 的令牌桶
-                // （平均每 MinIntervalMs 一个请求），这里的并发不会提高对服务端的请求频率。
-                const int FetchConcurrency = 4;
-                var batches = new List<List<LinkTarget>>();
-                for (int i = 0; i < pending.Count; i += 20)
-                    batches.Add(pending.Skip(i).Take(20).ToList());
-
-                var sync = new object();
-                using (var gate = new SemaphoreSlim(FetchConcurrency))
-                {
-                    async Task RunBatchAsync(List<LinkTarget> batch)
-                    {
-                        await gate.WaitAsync(ct).ConfigureAwait(false);
-                        try
-                        {
-                            List<DownloadLink> links = null;
-                            string err = null;
-                            try { links = await FetchBatchAsync(batch, fromShare, transit).ConfigureAwait(false); }
-                            catch (OperationCanceledException) { throw; }
-                            catch (Exception ex) { err = ex.Message; }
-
-                            var got = new Dictionary<string, DownloadLink>();
-                            if (links != null)
-                            {
-                                foreach (var l in links)
-                                {
-                                    if (!string.IsNullOrEmpty(l.Fid) && !string.IsNullOrEmpty(l.DownloadUrl))
-                                        got[l.Fid] = l;
-                                }
-                            }
-
-                            lock (sync)
-                            {
-                                if (err != null)
-                                {
-                                    foreach (var t in batch)
-                                        reason[t.Fid] = "接口报错: " + err;
-                                }
-                                foreach (var t in batch)
-                                {
-                                    DownloadLink link;
-                                    if (got.TryGetValue(t.Fid, out link))
-                                    {
-                                        urls[t.Fid] = link;
-                                    }
-                                    else
-                                    {
-                                        if (err == null)
-                                            reason[t.Fid] = "接口未返回该文件的 download_url";
-                                        next.Add(t);
-                                    }
-                                }
-                            }
-                        }
-                        finally { gate.Release(); }
-                    }
-
-                    var tasks = new List<Task>(batches.Count);
-                    foreach (var b in batches) tasks.Add(RunBatchAsync(b));
-                    await Task.WhenAll(tasks).ConfigureAwait(false);
-                }
-                pending = next;
-            }
-
-            // 逐个单请求兜底：批量接口更容易被限流，剩少量文件时单独问成功率明显更高。
-            if (pending.Count > 0 && pending.Count <= 30)
-            {
-                LogDetail(string.Format("对剩余 {0} 个文件逐个单独重试…", pending.Count));
-                var still = new List<LinkTarget>();
-                foreach (var t in pending)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    await Task.Delay(150, ct);
-                    try
-                    {
-                        var one = await FetchBatchAsync(new List<LinkTarget> { t }, fromShare, transit);
-                        var hit = one == null ? null : one.FirstOrDefault(l => !string.IsNullOrEmpty(l.DownloadUrl));
-                        if (hit != null)
-                        {
-                            urls[t.Fid] = hit;
-                        }
-                        else
-                        {
-                            reason[t.Fid] = "单个请求仍未返回 download_url";
-                            still.Add(t);
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        reason[t.Fid] = "单个请求报错: " + ex.Message;
-                        still.Add(t);
-                    }
-                }
-                pending = still;
-            }
-
-            if (pending.Count > 0)
-            {
-                Log(string.Format("仍有 {0} 个文件未取得直链，逐条原因:", pending.Count));
-                foreach (var t in pending)
-                {
-                    string r;
-                    Log(string.Format("  - {0}  ->  {1}", t.Name, reason.TryGetValue(t.Fid, out r) ? r : "未知"));
-                }
-                LogDetail("判断: 接口报错或 code 非 0 多为账号/权限/限流；"
-                    + "「无 download_url」多为会员额度或文件被风控；"
-                    + "分享直链还可能是分享者已关闭直链，或超出游客可获取的大小限制。");
-            }
-
-            // ---- 写回缓存：本次取到的链 + 哈希在 TTL 内可被后续操作复用 ----
-            foreach (var kv in urls)
-                LinkCacheForAccount.PutLink(kv.Value);
-
-            return urls;
+            var outcome = await LinkFetchPipeline.FetchAsync(
+                targets,
+                // ⚠️ 每次都重新走属性（它会同步账号指纹），不要在方法开头取一次快照：
+                //    取链耗时几秒到几十秒，期间用户可能切了账号，用旧作用域的缓存等于把别家的链喂给下载器。
+                fid => LinkCacheForAccount.GetLink(fid),
+                link => LinkCacheForAccount.PutLink(link),
+                batch => FetchBatchAsync(batch, fromShare, transit),
+                LogDetail, Log, ct);
+            return outcome.Links;
         }
 
 
-        private async Task<List<DownloadLink>> FetchBatchAsync(List<LinkTarget> batch, bool fromShare,
+
+
+        private async Task<List<DownloadLink>> FetchBatchAsync(IList<LinkTarget> batch, bool fromShare,
             bool transit = false)
         {
             // 2026-12-04：「走哪条取链路」只有一份判据（LinkRoutePolicy），
@@ -2263,7 +2128,7 @@ namespace GeZi
 
 
         /// <summary>非夸克网盘的免转存取直链。</summary>
-        private async Task<List<DownloadLink>> FetchOtherPanLinksAsync(List<LinkTarget> batch)
+        private async Task<List<DownloadLink>> FetchOtherPanLinksAsync(IList<LinkTarget> batch)
         {
             if (_panProvider == null || _panShareRef == null)
                 throw new InvalidOperationException("多网盘客户端未就绪。");

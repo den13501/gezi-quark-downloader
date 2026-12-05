@@ -138,6 +138,7 @@ namespace GeZi.SelfTest
         Run("download_policy", TestDownloadPolicy);
         Run("resume_route_policy", TestResumeRoutePolicy);
         Run("share_rel_path", TestShareRelPath);
+        Run("link_fetch_pipeline", TestLinkFetchPipeline);
         Run("link_age_preswitch", TestLinkAgePreswitch);
         Run("pack_redact", TestPackRedactor);
         Run("h2_connections", TestH2Connections);
@@ -5770,6 +5771,144 @@ namespace GeZi.SelfTest
                     new System.Collections.Generic.List<string> { "a", "", "b" }).PartsDirsKnown.Length == 2,
                 "历史分片目录深拷贝且丢掉空项");
         }
+
+        /// <summary>
+        /// 取链管线（2026-12-05 从 MainWindow.FetchUrlsWithRetryAsync 抽出的编排）。
+        /// 用假委托钉住四件事：缓存命中不发请求、失败原因分阶段、单请求兜底只对少量剩余、取消能透传。
+        /// 这些语义各自对应过真机事故（整批作废、只显示"跳过（无直链）"），不能被后续重构悄悄改掉。
+        /// </summary>
+        private static void TestLinkFetchPipeline()
+        {
+            // ① 缓存命中：命中项不发请求，但仍然会走一次 cachePut（原实现如此，保持等价）
+            var cache = new Dictionary<string, DownloadLink>();
+            cache["a"] = new DownloadLink { Fid = "a", DownloadUrl = "ua" };
+            int fetchedBatches = 0;
+            int putCount = 0;
+            var targets = new List<LinkTarget>
+            {
+                new LinkTarget { Fid = "a", Name = "A" },
+                new LinkTarget { Fid = "b", Name = "B" },
+            };
+            var opt = new LinkFetchOptions { DelaysMs = new int[] { 0 }, SingleRetryDelayMs = 0 };
+            var hit = LinkFetchPipeline.FetchAsync(
+                targets,
+                fid => { DownloadLink l; return cache.TryGetValue(fid, out l) ? l : null; },
+                l => { putCount++; cache[l.Fid] = l; },
+                batch =>
+                {
+                    fetchedBatches++;
+                    var one = new List<DownloadLink>();
+                    foreach (var t in batch)
+                        if (t.Fid == "b") one.Add(new DownloadLink { Fid = "b", DownloadUrl = "ub" });
+                    return Task.FromResult(one);
+                },
+                m => { }, m => { }, CancellationToken.None, opt).GetAwaiter().GetResult();
+            Check("linkfetch.cache_hit_skips_fetch",
+                hit.Cached == 1 && fetchedBatches == 1 && hit.Links.Count == 2,
+                "缓存命中的不该再进 fetchBatch（命中 1 条、只该取 1 批）");
+            Check("linkfetch.cache_put_all",
+                putCount == 2,
+                "命中项与原实现一样要写回缓存（保持等价，别顺手优化掉）");
+
+            // ② 少量剩余 → 进单请求兜底，原因文案是「单个请求仍未返回」
+            var single = LinkFetchPipeline.FetchAsync(
+                new List<LinkTarget> { new LinkTarget { Fid = "x", Name = "X" } },
+                fid => null, l => { },
+                batch => Task.FromResult(new List<DownloadLink>()),
+                m => { }, m => { }, CancellationToken.None, opt).GetAwaiter().GetResult();
+            Check("linkfetch.single_retry_reason",
+                single.Missing.Count == 1
+                && single.Failures["x"].Describe() == "单个请求仍未返回 download_url",
+                "剩 1 个文件要走单请求兜底，文案必须与搬进管线前逐字一致");
+
+            // ③ 超过 30 个 → 不做单请求兜底（批量接口失败时逐个问会放大风控）
+            var many = new List<LinkTarget>();
+            for (int i = 0; i < 31; i++) many.Add(new LinkTarget { Fid = "f" + i, Name = "F" + i });
+            var bulk = LinkFetchPipeline.FetchAsync(
+                many, fid => null, l => { },
+                batch => Task.FromResult(new List<DownloadLink>()),
+                m => { }, m => { }, CancellationToken.None, opt).GetAwaiter().GetResult();
+            Check("linkfetch.no_single_retry_over_limit",
+                bulk.Missing.Count == 31
+                && bulk.Failures["f0"].Describe() == "接口未返回该文件的 download_url",
+                "31 个剩余不兜底，原因停在批量阶段");
+
+            // ④ 批量异常 → 「接口报错: 消息」；少量时还会被单请求阶段覆盖为「单个请求报错」
+            var boom = LinkFetchPipeline.FetchAsync(
+                new List<LinkTarget> { new LinkTarget { Fid = "y", Name = "Y" } },
+                fid => null, l => { },
+                batch => { throw new InvalidOperationException("boom"); },
+                m => { }, m => { }, CancellationToken.None, opt).GetAwaiter().GetResult();
+            Check("linkfetch.single_error_reason",
+                boom.Failures["y"].Describe() == "单个请求报错: boom",
+                "单请求阶段的异常要盖住批量阶段的异常，用户看到的是最后一次失败");
+
+            var manyBoom = new List<LinkTarget>();
+            for (int i = 0; i < 31; i++) manyBoom.Add(new LinkTarget { Fid = "g" + i, Name = "G" + i });
+            var bulkErr = LinkFetchPipeline.FetchAsync(
+                manyBoom, fid => null, l => { },
+                batch => { throw new InvalidOperationException("限流"); },
+                m => { }, m => { }, CancellationToken.None, opt).GetAwaiter().GetResult();
+            Check("linkfetch.batch_error_reason",
+                bulkErr.Failures["g0"].Describe() == "接口报错: 限流",
+                "整批抛异常时每个文件都要带上「接口报错」，不能静默成「无直链」");
+
+            // ⑤ 取消要透传（原来靠 ct.ThrowIfCancellationRequested 才没有把取消当成「取不到链」）
+            bool canceled = false;
+            try
+            {
+                var cts = new CancellationTokenSource();
+                cts.Cancel();
+                LinkFetchPipeline.FetchAsync(
+                    new List<LinkTarget> { new LinkTarget { Fid = "z", Name = "Z" } },
+                    fid => null, l => { },
+                    batch => Task.FromResult(new List<DownloadLink>()),
+                    m => { }, m => { }, cts.Token, opt).GetAwaiter().GetResult();
+            }
+            catch (OperationCanceledException) { canceled = true; }
+            Check("linkfetch.cancel_propagates", canceled, "取消不能被吞成「取不到直链」");
+            // ⑥ 轮次序列：前两轮返回空、第三轮返回 → 正好按 Delays 走三轮，成功即不再兜底
+            int rounds = 0;
+            var seq = LinkFetchPipeline.FetchAsync(
+                new List<LinkTarget> { new LinkTarget { Fid = "r", Name = "R" } },
+                fid => null, l => { },
+                batch =>
+                {
+                    rounds++;
+                    var empty = new List<DownloadLink>();
+                    if (rounds < 3) return Task.FromResult(empty);
+                    empty.Add(new DownloadLink { Fid = "r", DownloadUrl = "ur" });
+                    return Task.FromResult(empty);
+                },
+                m => { }, m => { }, CancellationToken.None,
+                new LinkFetchOptions { DelaysMs = new int[] { 0, 0, 0 }, SingleRetryDelayMs = 0 })
+                .GetAwaiter().GetResult();
+            Check("linkfetch.retry_sequence",
+                rounds == 3 && seq.Links.ContainsKey("r") && seq.Missing.Count == 0,
+                "第 N 轮拿到就停，且不再进单请求兜底");
+
+            // ⑦ 同一批里成功/失败混合：成功进 Links、失败进 Failures（原因停在批量阶段）
+            var mix = LinkFetchPipeline.FetchAsync(
+                new List<LinkTarget>
+                {
+                    new LinkTarget { Fid = "ok", Name = "OK" },
+                    new LinkTarget { Fid = "bad", Name = "BAD" },
+                },
+                fid => null, l => { },
+                batch =>
+                {
+                    var one = new List<DownloadLink>();
+                    foreach (var t in batch)
+                        if (t.Fid == "ok") one.Add(new DownloadLink { Fid = "ok", DownloadUrl = "uok" });
+                    return Task.FromResult(one);
+                },
+                m => { }, m => { }, CancellationToken.None, opt).GetAwaiter().GetResult();
+            Check("linkfetch.partial_reason",
+                mix.Links.ContainsKey("ok") && mix.Missing.Count == 1
+                && mix.Failures["bad"].Describe() == "单个请求仍未返回 download_url",
+                "一条成功一条失败时两条都要有结论，不能整批作废");
+        }
+
 
         /// <summary>
         /// 分享内相对目录切段（2026-12-05 从 MainWindow.TryReResolveShareTokenAsync 抽出的纯函数）。
