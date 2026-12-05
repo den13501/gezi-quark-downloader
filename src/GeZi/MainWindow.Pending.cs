@@ -1890,32 +1890,10 @@ namespace GeZi
                             }
                         }
 
-                        // 🚨 2026-11-22：取链失败不等于下不了。
-                        //   上次下载时的直链与请求头是加密存着的（见 LinkSnapshot），
-                        //   断网、网盘维护、分享失效、账号被切这些情况下，
-                        //   用存量链把剩下的下完，比直接放弃多一次机会（红线 14）。
-                        //   链真过期了引擎会如实报 403/401，用户照样能看到原因。
-                        string cachedUrl = null, cachedCookie = null, cachedRef = null,
-                            cachedUa = null, cachedOrigin = null;
-                        if (string.IsNullOrEmpty(url))
-                        {
-                            string cu, cc, cr, cua, co;
-                            if (GeZi.Core.Support.LinkSnapshot.TryUnpack(p.LinkSnapshot,
-                                    out cu, out cc, out cr, out cua, out co)
-                                && !string.IsNullOrEmpty(cu))
-                            {
-                                cachedUrl = cu;
-                                cachedCookie = cc;
-                                cachedRef = cr;
-                                cachedUa = cua;
-                                cachedOrigin = co;
-                                url = cu;
-                                Log("[" + (p.Name ?? "?") + "] 取链失败，改用上次保存的直链继续"
-                                    + "（可能已过期，不行会如实报错）。");
-                            }
-                        }
-
-                        if (string.IsNullOrEmpty(url))
+                        // 快照兜底 + 建 job 全在 BuildResumeJob 里（同步、无 await，线程落点不变）。
+                        // 返回 null 的唯一语义：直链和存量快照都为空 —— 这时才算这条失败。
+                        DownloadJob job = BuildResumeJob(p, url, myAlloc, policy, client, kind, knownSizes);
+                        if (job == null)
                         {
                             Log("[" + p.Name + "] 续传取链失败（可能分享已失效或需要重新解析）。");
                             skipped.Add(new SkippedResume
@@ -1926,70 +1904,6 @@ namespace GeZi
                             });
                             continue;
                         }
-
-                        string dest = p.Dest;
-                        try { Directory.CreateDirectory(Path.GetDirectoryName(dest)); } catch { /* 建目录失败不阻止任务入队：下载引擎启动时还会 Directory.CreateDirectory，真建不出会以任务失败显示原因，不会静默丢任务。 */ }
-
-                        var job = new DownloadJob
-                        {
-                            Name = p.Name ?? Path.GetFileName(dest),
-                            Url = url,
-                            // 链龄起点：续传取链后可能还要排队，同样交给引擎判断是否先换链。
-                            UrlIssuedUtc = DateTime.UtcNow,
-                            // T71：续传同样按链自身剩余有效期判断，别拿固定 TTL 冤枉长寿命的链。
-                            UrlExpiresUnix = LinkQuality.ExpiresUnix(url),
-                            Dest = dest,
-                            // 🚨 续传也必须按「这条任务来自哪家网盘」带全套下载头。
-                            //    原来这里一个头都没设 → 下载器全部回落到夸克默认值：
-                            //    阿里 OSS 400（签名绑 Referer）、迅雷 403、UC 403（Referer/UA 都要 UC 的）
-                            //    + UC 还必须走 OpenSSL 桥（否则 TLS 指纹被拒）。
-                            //    症状和「新建任务下不了」一模一样，用户重启后续传才发现。
-                            Cookie = cachedCookie ?? PendingDownloadCookie(kind, client),
-                            // 🚨 2026-11-22：续传任务同样要能跟着会话续期换 Cookie，
-                            //   否则长任务续传上去之后一样会卡在 401。
-                            //   账号指纹对不上时回调返回 null，引擎退回上面那份快照。
-                            CookieProvider = () => LiveCookieFor(kind, p.AccountTag),
-                            Referer = cachedRef ?? DownloadRefererFor(kind),
-                            UserAgent = cachedUa ?? DownloadUserAgentFor(kind),
-                            Origin = cachedOrigin ?? DownloadOriginFor(kind),
-                            UseOpenSsl = DownloadUseOpenSslFor(kind),
-                            UseH2 = GeZi.DownloadEngine.Models.H2Switch.Enabled,
-                            MaxParallelCount = ThreadsFor((PanKind)p.PanKindValue),
-                            SlowFloorBps = SlowFloorFor((PanKind)p.PanKindValue),
-                            // 全场总速上限（0 = 不限）：续传也要跟随设置，否则「限速」只对新任务生效。
-                            MaxTotalSpeedBytes = TotalSpeedCapBytes,
-                            // 2026-11-05：续传也补齐客户端头（与新建任务同一份档案）。
-                            PanKind = p.PanKindValue,
-                            ExtraHeaders = DownloadExtraHeadersFor((PanKind)p.PanKindValue),
-                            Threads = myAlloc,
-                            Md5 = p.Md5, Sha1 = p.Sha1, Sha256 = p.Sha256,
-                            // 2026-11-04：续传也必须带源文件指纹，且要用**刚取链拿到的真实大小**
-                            // （p.Size 可能是旧值或 0）。与新建任务用同一个方法拼，保证口径一致。
-                            SourceKey = BuildSourceKey(
-                                knownSizes.ContainsKey(p) && knownSizes[p] > 0 ? knownSizes[p] : p.Size,
-                                p.PanKindValue, p.Fid),
-                            PartsRoot = string.IsNullOrWhiteSpace(policy.PartsRoot) ? null : policy.PartsRoot,
-                            Pending = new PendingInfo
-                            {
-                                PwdId = p.PwdId, Stoken = p.Stoken, Passcode = p.Passcode,
-                                Fid = p.Fid, Token = p.Token, FromShare = p.FromShare,
-                                RelDir = p.RelDir ?? "", Dest = dest, Size = p.Size,
-                                Md5 = p.Md5, Sha1 = p.Sha1, Sha256 = p.Sha256,
-                                // 自动重解析分享的上下文（stoken 过期自愈用）。
-                                // 上面取链若触发过重解析，p.Stoken/p.Token 已是新值。
-                                StartFid = p.StartFid, ShareRelDir = p.ShareRelDir,
-                                // 保留来源网盘：否则续传一次就退化成"夸克任务"
-                                PanKind = p.PanKindValue,
-                                // 一并把账号指纹带进运行期任务：再次 SyncPending 时不会丢。
-                                AccountTag = p.AccountTag,
-                            },
-                        };
-                        var captured = job;
-                        job.LinkRefresher = ct => RefreshLinkAsyncForPending(captured, ct);
-                        // 免转存任务续传取不到新链（stoken 过期）→ 失败文案要说"需重新解析分享"
-                        // 非夸克网盘有专门的 refresher（见 RefreshOtherPanLinkForPendingAsync），
-                        // 只要设置里有凭证就能自愈，所以不算"无法刷新"。
-                        job.ResumeCannotRefresh = p.FromShare && p.PanKindValue == 0;
                         jobs.Add(job);
                         }
                     }
@@ -2042,6 +1956,111 @@ namespace GeZi
                 RunOnUi(() => SetBusy(false));
             }
         }
+
+        /// <summary>
+        /// 给一条续传任务建 DownloadJob。
+        /// <para>
+        /// 2026-12-05 从 ResumePendingBatchAsync 搬出来（拆分 Step 3）：这段是「快照兜底 → 建目录 →
+        /// 30 多个字段 → 两个闭包」，纯同步、没有 await，搬出来不改变任何线程落点。
+        /// </para>
+        /// <para>
+        /// 🚨 返回 null 的唯一语义：直链为空**且**存量快照也解不出来。失败文案与跳过记录由调用方负责 ——
+        /// 它才知道 failWhy / accHint / 要不要 NeedLogin 提示。
+        /// </para>
+        /// </summary>
+        private DownloadJob BuildResumeJob(PendingTask p, string url, int myAlloc,
+            DownloadPolicy policy, QuarkClient client, PanKind kind,
+            IDictionary<PendingTask, long> knownSizes)
+        {
+            string cachedUrl = null, cachedCookie = null, cachedRef = null,
+                cachedUa = null, cachedOrigin = null;
+            if (string.IsNullOrEmpty(url))
+            {
+                string cu, cc, cr, cua, co;
+                if (GeZi.Core.Support.LinkSnapshot.TryUnpack(p.LinkSnapshot,
+                        out cu, out cc, out cr, out cua, out co)
+                    && !string.IsNullOrEmpty(cu))
+                {
+                    cachedUrl = cu;
+                    cachedCookie = cc;
+                    cachedRef = cr;
+                    cachedUa = cua;
+                    cachedOrigin = co;
+                    url = cu;
+                    Log("[" + (p.Name ?? "?") + "] 取链失败，改用上次保存的直链继续"
+                        + "（可能已过期，不行会如实报错）。");
+                }
+            }
+
+            if (string.IsNullOrEmpty(url))
+                return null;
+
+            string dest = p.Dest;
+            try { Directory.CreateDirectory(Path.GetDirectoryName(dest)); } catch { /* 建目录失败不阻止任务入队：下载引擎启动时还会 Directory.CreateDirectory，真建不出会以任务失败显示原因，不会静默丢任务。 */ }
+
+            var job = new DownloadJob
+            {
+                Name = p.Name ?? Path.GetFileName(dest),
+                Url = url,
+                // 链龄起点：续传取链后可能还要排队，同样交给引擎判断是否先换链。
+                UrlIssuedUtc = DateTime.UtcNow,
+                // T71：续传同样按链自身剩余有效期判断，别拿固定 TTL 冤枉长寿命的链。
+                UrlExpiresUnix = LinkQuality.ExpiresUnix(url),
+                Dest = dest,
+                // 🚨 续传也必须按「这条任务来自哪家网盘」带全套下载头。
+                //    原来这里一个头都没设 → 下载器全部回落到夸克默认值：
+                //    阿里 OSS 400（签名绑 Referer）、迅雷 403、UC 403（Referer/UA 都要 UC 的）
+                //    + UC 还必须走 OpenSSL 桥（否则 TLS 指纹被拒）。
+                //    症状和「新建任务下不了」一模一样，用户重启后续传才发现。
+                Cookie = cachedCookie ?? PendingDownloadCookie(kind, client),
+                // 🚨 2026-11-22：续传任务同样要能跟着会话续期换 Cookie，
+                //   否则长任务续传上去之后一样会卡在 401。
+                //   账号指纹对不上时回调返回 null，引擎退回上面那份快照。
+                CookieProvider = () => LiveCookieFor(kind, p.AccountTag),
+                Referer = cachedRef ?? DownloadRefererFor(kind),
+                UserAgent = cachedUa ?? DownloadUserAgentFor(kind),
+                Origin = cachedOrigin ?? DownloadOriginFor(kind),
+                UseOpenSsl = DownloadUseOpenSslFor(kind),
+                UseH2 = GeZi.DownloadEngine.Models.H2Switch.Enabled,
+                MaxParallelCount = ThreadsFor((PanKind)p.PanKindValue),
+                SlowFloorBps = SlowFloorFor((PanKind)p.PanKindValue),
+                // 全场总速上限（0 = 不限）：续传也要跟随设置，否则「限速」只对新任务生效。
+                MaxTotalSpeedBytes = TotalSpeedCapBytes,
+                // 2026-11-05：续传也补齐客户端头（与新建任务同一份档案）。
+                PanKind = p.PanKindValue,
+                ExtraHeaders = DownloadExtraHeadersFor((PanKind)p.PanKindValue),
+                Threads = myAlloc,
+                Md5 = p.Md5, Sha1 = p.Sha1, Sha256 = p.Sha256,
+                // 2026-11-04：续传也必须带源文件指纹，且要用**刚取链拿到的真实大小**
+                // （p.Size 可能是旧值或 0）。与新建任务用同一个方法拼，保证口径一致。
+                SourceKey = BuildSourceKey(
+                    knownSizes.ContainsKey(p) && knownSizes[p] > 0 ? knownSizes[p] : p.Size,
+                    p.PanKindValue, p.Fid),
+                PartsRoot = string.IsNullOrWhiteSpace(policy.PartsRoot) ? null : policy.PartsRoot,
+                Pending = new PendingInfo
+                {
+                    PwdId = p.PwdId, Stoken = p.Stoken, Passcode = p.Passcode,
+                    Fid = p.Fid, Token = p.Token, FromShare = p.FromShare,
+                    RelDir = p.RelDir ?? "", Dest = dest, Size = p.Size,
+                    Md5 = p.Md5, Sha1 = p.Sha1, Sha256 = p.Sha256,
+                    // 自动重解析分享的上下文（stoken 过期自愈用）。
+                    // 上面取链若触发过重解析，p.Stoken/p.Token 已是新值。
+                    StartFid = p.StartFid, ShareRelDir = p.ShareRelDir,
+                    // 保留来源网盘：否则续传一次就退化成"夸克任务"
+                    PanKind = p.PanKindValue,
+                    // 一并把账号指纹带进运行期任务：再次 SyncPending 时不会丢。
+                    AccountTag = p.AccountTag,
+                },
+            };
+            var captured = job;
+            job.LinkRefresher = ct => RefreshLinkAsyncForPending(captured, ct);
+            // 免转存任务续传取不到新链（stoken 过期）→ 失败文案要说"需重新解析分享"
+            // 非夸克网盘有专门的 refresher（见 RefreshOtherPanLinkForPendingAsync），
+            // 只要设置里有凭证就能自愈，所以不算"无法刷新"。
+            job.ResumeCannotRefresh = p.FromShare && p.PanKindValue == 0;
+            return job;
+        }
+
 
         /// <summary>续传批次收尾：把「跳过几条 / 哪些需要重新解析」说清楚（一条日志 + 一条通知条）。</summary>
         private void ReportResumeSkips(List<SkippedResume> skipped, List<string> needReparse)
