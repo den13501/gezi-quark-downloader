@@ -2307,16 +2307,14 @@ namespace GeZi
 
                 try
                 {
-                    var one = new List<PanFileEntry>
+                    var oneTarget = new List<LinkTarget>
                     {
-                        new PanFileEntry { Fid = item.Fid, Name = item.Name, Token = item.Token ?? "" },
+                        new LinkTarget { Fid = item.Fid, Name = item.Name, Token = item.Token ?? "" },
                     };
-                    var fresh = await shareProvider
-                        .GetShareDownloadLinksAsync(BuildShareRefForItem(item), one, ct)
+                    var fresh = await LinkFetchGateway
+                        .FetchProviderShareAsync(shareProvider, BuildShareRefForItem(item), oneTarget, ct)
                         .ConfigureAwait(false);
-                    var hit2 = fresh == null
-                        ? null
-                        : fresh.FirstOrDefault(l => !string.IsNullOrEmpty(l.DownloadUrl));
+                    var hit2 = LinkPick.FirstUsable(fresh);
                     if (hit2 != null)
                     {
                         // 重取链又转存了一份 —— 记下来（含落盘），终态一起删。
@@ -2376,7 +2374,7 @@ namespace GeZi
 
             if (links == null)
                 return null;
-            var hit = links.FirstOrDefault(l => !string.IsNullOrEmpty(l.DownloadUrl));
+            var hit = LinkPick.FirstUsable(links);
             string u = hit == null ? null : hit.DownloadUrl;
             if (u != null)
             {

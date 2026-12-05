@@ -140,6 +140,7 @@ namespace GeZi.SelfTest
         Run("share_rel_path", TestShareRelPath);
         Run("link_fetch_pipeline", TestLinkFetchPipeline);
         Run("link_fetch_gateway", TestLinkFetchGateway);
+        Run("link_pick", TestLinkPick);
         Run("link_age_preswitch", TestLinkAgePreswitch);
         Run("pack_redact", TestPackRedactor);
         Run("h2_connections", TestH2Connections);
@@ -5772,6 +5773,34 @@ namespace GeZi.SelfTest
                     new System.Collections.Generic.List<string> { "a", "", "b" }).PartsDirsKnown.Length == 2,
                 "历史分片目录深拷贝且丢掉空项");
         }
+
+        /// <summary>
+        /// 「从一批结果里挑一条能用的」（S4）：判定要稳、且必须把哈希等字段一起带出来。
+        /// 只返回 string 的老写法会把 Md5/Sha1/Sha256 丢掉，完成校验就只剩“未校验”。
+        /// </summary>
+        private static void TestLinkPick()
+        {
+            var links = new List<DownloadLink>
+            {
+                null,
+                new DownloadLink { Fid = "a", DownloadUrl = "" },
+                new DownloadLink { Fid = "b", DownloadUrl = "ub", Md5 = "m", Sha1 = "s1", Sha256 = "s256", Size = 42, StoredId = "st" },
+            };
+            var picked = LinkPick.FirstUsable(links);
+            Check("linkpick.first_usable",
+                picked != null && picked.Fid == "b" && picked.DownloadUrl == "ub",
+                "跳过 null 与空 URL，取第一条可用的");
+            Check("linkpick.keeps_fields",
+                picked != null && picked.Md5 == "m" && picked.Sha1 == "s1"
+                && picked.Sha256 == "s256" && picked.Size == 42 && picked.StoredId == "st",
+                "返回整个对象，哈希/Size/StoredId 不能被吞");
+            Check("linkpick.null_list", LinkPick.FirstUsable(null) == null, "null 集合返回 null");
+            Check("linkpick.all_empty",
+                LinkPick.FirstUsable(new List<DownloadLink>()) == null
+                && LinkPick.FirstUsable(new List<DownloadLink> { new DownloadLink { Fid = "x", DownloadUrl = "" } }) == null,
+                "空集合/全空 URL 返回 null");
+        }
+
 
         /// <summary>
         /// 取链网关的投影纯函数（S3）：fid/token 必须与输入一一对应且保持顺序。

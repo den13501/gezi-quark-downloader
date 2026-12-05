@@ -69,7 +69,7 @@ namespace GeZi.Providers.Shared
         {
             if (transit == null)
                 throw new InvalidOperationException("转存目标网盘客户端未就绪，无法取直链。");
-            return await transit.GetDownloadAsync(FidsOf(batch)).ConfigureAwait(false);
+            return await transit.GetDownloadAsync(FidsOf(batch), false, ct).ConfigureAwait(false);
         }
 
         /// <summary>分享内直链（夸克/UC，带 share_fid_token）。</summary>
@@ -93,7 +93,7 @@ namespace GeZi.Providers.Shared
                 throw new InvalidOperationException("多网盘客户端未就绪。");
 
             var files = PanEntryMapper.ToPanEntries(ToQuarkEntries(batch));
-            var links = await provider.GetShareDownloadLinksAsync(shareRef, files).ConfigureAwait(false);
+            var links = await provider.GetShareDownloadLinksAsync(shareRef, files, ct).ConfigureAwait(false);
 
             var result = new List<DownloadLink>();
             if (links != null)
@@ -107,7 +107,7 @@ namespace GeZi.Providers.Shared
         {
             if (client == null)
                 throw new InvalidOperationException("取链客户端未就绪，无法取直链。");
-            return await client.GetDownloadAsync(FidsOf(batch)).ConfigureAwait(false);
+            return await client.GetDownloadAsync(FidsOf(batch), false, ct).ConfigureAwait(false);
         }
 
         /// <summary>自有网盘（阿里/迅雷）取直链。</summary>
@@ -118,7 +118,7 @@ namespace GeZi.Providers.Shared
                 throw new InvalidOperationException("多网盘客户端未就绪。");
 
             var files = PanEntryMapper.ToPanEntries(ToQuarkEntries(batch));
-            var links = await provider.GetOwnDownloadLinksAsync(files).ConfigureAwait(false);
+            var links = await provider.GetOwnDownloadLinksAsync(files, ct).ConfigureAwait(false);
 
             var result = new List<DownloadLink>();
             if (links != null)

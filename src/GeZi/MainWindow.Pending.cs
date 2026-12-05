@@ -2325,9 +2325,15 @@ namespace GeZi
                     {
                         try
                         {
-                            var one = await live.GetDownloadAsync(new List<string> { p.Fid })
+                            var oneTarget = new List<LinkTarget>
+                            {
+                                new LinkTarget { Fid = p.Fid, Token = p.Token ?? "" },
+                            };
+                            var one = await LinkFetchGateway
+                                .FetchQuarkOwnAsync(live, oneTarget)
                                 .ConfigureAwait(false);
-                            var u = one?.FirstOrDefault(l => !string.IsNullOrEmpty(l.DownloadUrl))?.DownloadUrl;
+                            var pickedLive = LinkPick.FirstUsable(one);
+                            var u = pickedLive == null ? null : pickedLive.DownloadUrl;
                             if (!string.IsNullOrEmpty(u))
                                 return u;
                         }
@@ -2353,9 +2359,15 @@ namespace GeZi
                         bool borrowed = IsBorrowedQuarkClient(byKind);
                         try
                         {
-                            var one = await byKind.GetDownloadAsync(new List<string> { p.Fid })
+                            var oneTarget2 = new List<LinkTarget>
+                            {
+                                new LinkTarget { Fid = p.Fid, Token = p.Token ?? "" },
+                            };
+                            var one = await LinkFetchGateway
+                                .FetchQuarkOwnAsync(byKind, oneTarget2)
                                 .ConfigureAwait(false);
-                            return one?.FirstOrDefault(l => !string.IsNullOrEmpty(l.DownloadUrl))?.DownloadUrl;
+                            var picked = LinkPick.FirstUsable(one);
+                            return picked == null ? null : picked.DownloadUrl;
                         }
                         finally
                         {
@@ -2368,8 +2380,9 @@ namespace GeZi
                     }
                 }
 
-                var links = (await OwnLinksAsync(ownFiles).ConfigureAwait(false)).ToList();
-                return links?.FirstOrDefault(l => !string.IsNullOrEmpty(l.DownloadUrl))?.DownloadUrl;
+                var ownLinksResult = await OwnLinksAsync(ownFiles).ConfigureAwait(false);
+                var ownPicked = LinkPick.FirstUsable(ownLinksResult);
+                return ownPicked == null ? null : ownPicked.DownloadUrl;
             }
             catch { return null; }
         }
