@@ -218,6 +218,9 @@ namespace GeZi
                 return items;
             }
 
+            // 转存失败（非容量类）的批次，循环结束后统一走免转存兜底。
+            var failedBatches = new List<List<ShareFileItem>>();
+
             for (int i = 0; i < files.Count; i += 50)
             {
                 ct.ThrowIfCancellationRequested();   // 每批转存前查一次 → 终止不必等整批跑完
@@ -241,7 +244,11 @@ namespace GeZi
                 }
                 catch (Exception ex)
                 {
+                    // 2026-12-05：不再「整批跳过」—— 把这批记下来，循环结束后走免转存兜底。
+                    // 原来转到一半失败（接口抖动、同名冲突、额度）这一批 50 个文件就没了，
+                    // 而夸克/UC 分享本来就有免转存直链，用户完全不必重来。
                     Log("转存失败: " + ex.Message);
+                    failedBatches.Add(batch);
                     continue;
                 }
 
@@ -317,6 +324,44 @@ namespace GeZi
                         else
                             LogDetail("无直链: " + batch[j].Name);
                     }
+                }
+            }
+
+            // 免转存兜底（2026-12-05）：只有「这家网盘本来就支持免转存直链」时才做 ——
+            // 阿里/迅雷必须转存，没有这条路。失败也只记日志，绝不影响已转存成功的那部分。
+            if (failedBatches.Count > 0)
+            {
+                if (!LinkRoutePolicy.SupportsNoSaveDirectLink(_panKind))
+                {
+                    Log("这 " + failedBatches.Count + " 批转存失败：" + PanUrlParser.DisplayNameOf(_panKind)
+                        + " 必须先转存才能下载，请检查空间与登录态后重试。");
+                }
+                else
+                {
+                    int recovered = 0;
+                    foreach (var batch in failedBatches)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        try
+                        {
+                            var alt = await NoSaveGetItemsAsync(batch, ct).ConfigureAwait(true);
+                            if (alt != null && alt.Count > 0)
+                            {
+                                items.AddRange(alt);
+                                recovered += alt.Count;
+                            }
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            throw;
+                        }
+                        catch (Exception ex)
+                        {
+                            LogDetail("免转存兜底也失败: " + ex.Message);
+                        }
+                    }
+                    Log("转存失败，已改走免转存：" + recovered + " 个文件（共 "
+                        + failedBatches.Count + " 批）");
                 }
             }
             return items;
