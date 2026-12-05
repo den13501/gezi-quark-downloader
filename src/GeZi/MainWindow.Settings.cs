@@ -539,12 +539,11 @@ namespace GeZi
         }
 
         /// <summary>
-        /// 单家网盘连接数弹窗（2026-12-05 重做）。
+        /// 单家网盘连接数弹窗（2026-12-05 完全重做，四家共用）。
         /// <para>
-        /// 上一版被用户锐评「特别丑」，三条硬伤都在这版改掉：
-        /// ① 「完成」原来和「恢复默认」同款透明按钮，没有主次 → 改成实心主按钮；
-        /// ② 顶部说明与卡片内说明重复同一句话 → 卡片里只留「连接数 + 下拉」；
-        /// ③ 三栏（名称/说明/下拉）挤在 420 宽里说明被压成两行 → 改成两栏单行。
+        /// 脱离旧样式：白底窗口、不用灰底+白卡的三层结构；表单改成「标签在上、控件在下」
+        /// （Fluent 2 / Material 3 的 field 布局）；底部右对齐，主按钮实心、次按钮文字。
+        /// 旧版三处硬伤（无主次按钮、说明重复、三栏挤两行）一并消失。
         /// </para>
         /// </summary>
         private void OpenPerPanThreadsDialog(PanKind kind)
@@ -559,15 +558,23 @@ namespace GeZi
                 ResizeMode = ResizeMode.NoResize,
                 WindowStartupLocation = WindowStartupLocation.CenterOwner,
             };
-            DialogChrome.StyleWindow(dlg, 420, 220);
+            DialogChrome.StyleWindow(dlg, 420, 240);
+            // 白底：现代 modal 的内容区是「一张纸」，不是灰底上再摆一张白卡。
+            var surface = TryFindResource("SurfaceBrush") as Brush;
+            if (surface != null) dlg.Background = surface;
 
             var root = DialogChrome.DialogRoot();
-            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });   // hint
-            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });   // card
-            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });   // btns
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });   // 说明
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });   // 表单
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });   // 按钮
 
-            var hint = DialogChrome.Hint(hintText, 0, 14);
-            hint.TextWrapping = TextWrapping.Wrap;
+            var hint = new TextBlock
+            {
+                Text = hintText,
+                FontSize = 12.5,
+                TextWrapping = TextWrapping.Wrap,
+            };
+            hint.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
             Grid.SetRow(hint, 0);
             root.Children.Add(hint);
 
@@ -575,23 +582,16 @@ namespace GeZi
                 ? SpeedTier.VisiblePresets(XunleiThreadPresets, _settings.SpeedTier)
                 : SpeedTier.VisiblePresets(ThreadPresets, _settings.SpeedTier);
 
-            var line = new Grid();
-            line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
+            var form = new StackPanel { Margin = new Thickness(0, 20, 0, 0) };
 
-            var label = new TextBlock
-            {
-                Text = "连接数",
-                FontSize = 13,
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            label.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
-            Grid.SetColumn(label, 0);
-            line.Children.Add(label);
+            var label = new TextBlock { Text = "连接数", FontSize = 12 };
+            label.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+            form.Children.Add(label);
 
             var box = new ComboBox
             {
                 Height = 34,
+                Margin = new Thickness(0, 6, 0, 0),
                 Style = TryFindResource("AppComboBox") as Style,
                 ItemContainerStyle = TryFindResource("AppComboBoxItem") as Style,
             };
@@ -601,12 +601,10 @@ namespace GeZi
                 {
                     Content = v == def ? v.ToString() + " 条（默认）" : v.ToString() + " 条"
                 });
-            Grid.SetColumn(box, 1);
-            line.Children.Add(box);
+            form.Children.Add(box);
 
-            var card = DialogChrome.Card(line);
-            Grid.SetRow(card, 1);
-            root.Children.Add(card);
+            Grid.SetRow(form, 1);
+            root.Children.Add(form);
 
             box.SelectedIndex = PresetIndexIn(presets, ThreadsFor(kind));
             box.SelectionChanged += (s2, e2) =>
@@ -614,6 +612,12 @@ namespace GeZi
                 if (box.SelectedIndex < 0 || box.SelectedIndex >= presets.Length) return;
                 WritePerPanThreads(kind, presets[box.SelectedIndex]);
             };
+
+            // 分隔线 + 右对齐按钮：完成是实心主按钮，恢复默认是文字按钮。
+            var footer = new StackPanel { Margin = new Thickness(0, 22, 0, 0) };
+            var divider = new Border { Height = 1, Margin = new Thickness(0, 0, 0, 14) };
+            divider.SetResourceReference(Border.BackgroundProperty, "BorderBrushSoft");
+            footer.Children.Add(divider);
 
             var resetBtn = DialogChrome.SecondaryButton("恢复默认");
             resetBtn.ToolTip = "恢复成按这家服务端上限取好的默认值";
@@ -628,9 +632,9 @@ namespace GeZi
             };
 
             var btns = DialogChrome.ButtonRow(resetBtn, okBtn);
-            btns.Margin = new Thickness(0, 16, 0, 0);
-            Grid.SetRow(btns, 2);
-            root.Children.Add(btns);
+            footer.Children.Add(btns);
+            Grid.SetRow(footer, 2);
+            root.Children.Add(footer);
 
             dlg.Content = root;
             dlg.ShowDialog();

@@ -2162,7 +2162,7 @@
                                                 <TextBlock Grid.Column="0" Text="全局限速"
                                                            Style="{StaticResource SettingsRowLabel}"/>
                                                 <ComboBox x:Name="MaxTotalSpeedBox" Grid.Column="1"
-                                                          Width="240" HorizontalAlignment="Left"
+                                                          Width="260" HorizontalAlignment="Left"
                                                           Style="{StaticResource AppComboBox}"
                                                           ItemContainerStyle="{StaticResource AppComboBoxItem}"
                                                           SelectionChanged="OnMaxTotalSpeedChanged"
