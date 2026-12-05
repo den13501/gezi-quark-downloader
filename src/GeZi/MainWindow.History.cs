@@ -814,7 +814,9 @@ namespace GeZi
             template.VisualTree = box;
             style.Setters.Add(new Setter(Control.TemplateProperty, template));
 
-            var hoverBrush = TryFindResource("SurfaceAltBrush") as Brush ?? Brushes.Transparent;
+            // 悬停用 Surface（浅色 = 白，深色 = 提亮一档）：弹窗底色已经是 AppBg，
+            // 行悬停时浮起来一层才是现代列表的层级感；用 SurfaceAlt 与 AppBg 太近，看不出变化。
+            var hoverBrush = TryFindResource("SurfaceBrush") as Brush ?? Brushes.Transparent;
             var selectedBrush = TryFindResource("PrimaryLightBrush") as Brush ?? hoverBrush;
 
             var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
@@ -846,6 +848,7 @@ namespace GeZi
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });  // 图标
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) }); // 文字
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });  // 状态
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });  // 行内定位按钮
 
             // ---- 左：文件类型图标（与主界面文件列表同一套）----
             var glyph = new System.Windows.Shapes.Path
@@ -935,12 +938,48 @@ namespace GeZi
             System.Windows.Controls.Grid.SetColumn(badge, 2);
             grid.Children.Add(badge);
 
-            return new Border
+            // ---- 最右：行内「定位」按钮（仅已完成且文件还在）----
+            // 2026-12-05 用户要求：把顶部那个「定位」拆到每一条完成的行里——
+            // 定位的对象本来就是「这一条记录」，先选中再点定位是多余的一步。
+            // 失败行没有文件，不放按钮，免得点了只能弹一句「定位失败」。
+            bool finished = status.Contains("完成") || status.Contains("成功");
+            if (finished && !string.IsNullOrEmpty(r.Path))
+            {
+                var locate = new Button
+                {
+                    Content = "定位",
+                    Style = TryFindResource("GhostButton") as Style,
+                    FontSize = 11,
+                    Padding = new Thickness(8, 2, 8, 3),
+                    Margin = new Thickness(10, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Focusable = false,
+                };
+                locate.SetResourceReference(ForegroundProperty, "TextSecondaryBrush");
+                locate.Click += (s2, e2) =>
+                {
+                    if (!ShellReveal.Reveal(r.Path))
+                        Log("定位失败：" + r.Path);
+                };
+                System.Windows.Controls.Grid.SetColumn(locate, 3);
+                grid.Children.Add(locate);
+            }
+
+            var row = new Border
             {
                 Child = grid,
                 Padding = new Thickness(16, 10, 16, 11),
                 Background = Brushes.Transparent,
             };
+            // 「打开」按钮被删后，打开文件本身的能力留在双击上：不占任何视觉，
+            // 也不会让界面变吵（用户 2026-12-05 只要求删按钮，没要求删功能）。
+            row.MouseLeftButtonDown += (s2, e2) =>
+            {
+                if (e2.ClickCount != 2 || string.IsNullOrEmpty(r.Path)) return;
+                if (!File.Exists(r.Path)) { Log("文件已不存在：" + r.Path); return; }
+                OpenTaskFileByPath(r.Path);
+            };
+            return row;
         }
 
 
@@ -959,9 +998,11 @@ namespace GeZi
                 Owner = this,
             };
             DialogChrome.StyleWindow(win, 760, 520);
-            // 整窗一色：原来是「深色外壳 + 白卡片」，深色主题下像黑洞里贴了一张白纸。
-            // 现在窗口底色就是 Surface，列表直接铺在这张纸上，没有壳和纸的分界。
-            DialogChrome.SetWindowSurface(win);
+            // 整窗一色，并且**跟软件主界面同一个底色**（AppBg）。
+            // 2026-12-05 用户反馈：整窗用 Surface 时，浅色主题下弹窗是一整块纯白，
+            // 比主界面的浅灰底亮一档，看着像另一个软件。用 AppBg 才和主窗连成一片，
+            // 行本身在悬停/选中时才亮起来（见 BuildHistoryRowStyle）。
+            DialogChrome.SetWindowSurface(win, "AppBgBrush");
 
             var grid = DialogChrome.DialogRoot();
             grid.RowDefinitions.Add(new System.Windows.Controls.RowDefinition { Height = GridLength.Auto });
@@ -969,27 +1010,26 @@ namespace GeZi
             grid.RowDefinitions.Add(new System.Windows.Controls.RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
             // 标题已画在自绘标题栏里（2026-10-26），内容区不再重复。
-            // 工具栏：常规操作在左，破坏性的「清空记录」单独放最右 ——
-            // 破坏性操作离常规操作越远，误点概率越低。
+            // 2026-12-05 用户要求：顶部的「打开 / 定位」删掉 ——
+            //   定位沉到每一条「已完成」的行里（见 BuildHistoryRow）；
+            //   打开文件改成双击行，不占视觉但能力不丢。
+            // 工具栏只剩两件东西：左边的记录数，右边的「清空记录」。
             var bar = new Grid { Margin = new Thickness(0, 0, 0, 10) };
-            bar.ColumnDefinitions.Add(new System.Windows.Controls.ColumnDefinition { Width = GridLength.Auto });
-            bar.ColumnDefinitions.Add(new System.Windows.Controls.ColumnDefinition { Width = GridLength.Auto });
             bar.ColumnDefinitions.Add(new System.Windows.Controls.ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             bar.ColumnDefinitions.Add(new System.Windows.Controls.ColumnDefinition { Width = GridLength.Auto });
-            // 三个按钮「模板感太浓」→ 改成透明背景的幽灵按钮。
-            // 只保留文字 + 悬停反馈；「清空记录」是破坏性操作，用**红字**而不是红底
-            // （红底实心块在这一排里视觉重量过重，且和旁边的白底描边不在一个体系）。
+            var countText = new TextBlock
+            {
+                FontSize = 11,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            countText.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush");
             var ghostStyle = TryFindResource("GhostButton") as Style;
-            var openBtn = new Button { Content = "打开", Style = ghostStyle };
-            var locateBtn = new Button { Content = "定位", Style = ghostStyle, Margin = new Thickness(6, 0, 0, 0) };
             var clearBtn = new Button { Content = "清空记录", Style = ghostStyle };
             var clearDanger = TryFindResource("DangerBrush") as Brush;
             if (clearDanger != null) clearBtn.Foreground = clearDanger;
-            System.Windows.Controls.Grid.SetColumn(openBtn, 0);
-            System.Windows.Controls.Grid.SetColumn(locateBtn, 1);
-            System.Windows.Controls.Grid.SetColumn(clearBtn, 3);
-            bar.Children.Add(openBtn);
-            bar.Children.Add(locateBtn);
+            System.Windows.Controls.Grid.SetColumn(countText, 0);
+            System.Windows.Controls.Grid.SetColumn(clearBtn, 1);
+            bar.Children.Add(countText);
             bar.Children.Add(clearBtn);
             System.Windows.Controls.Grid.SetRow(bar, 0);
             grid.Children.Add(bar);
@@ -1032,6 +1072,7 @@ namespace GeZi
             Action reload = () =>
             {
                 records = HistoryStore.GetHistory();
+                countText.Text = "共 " + records.Count + " 条记录";
                 list.Items.Clear();
                 revealed = 0;
                 if (records.Count == 0)
@@ -1065,26 +1106,6 @@ namespace GeZi
 
             reload();
 
-            HistoryRecord Sel()
-            {
-                int i = list.SelectedIndex;
-                return (i >= 0 && i < records.Count) ? records[i] : null;
-            }
-
-            openBtn.Click += (s2, e2) =>
-            {
-                var r = Sel();
-                if (r == null || string.IsNullOrEmpty(r.Path)) { Log("请先选中一条记录"); return; }
-                if (!File.Exists(r.Path)) { Log("文件已不存在：" + r.Path); return; }
-                OpenTaskFileByPath(r.Path);
-            };
-            locateBtn.Click += (s2, e2) =>
-            {
-                var r = Sel();
-                if (r == null || string.IsNullOrEmpty(r.Path)) { Log("请先选中一条记录"); return; }
-                if (!ShellReveal.Reveal(r.Path))
-                    Log("定位失败：" + r.Path);
-            };
             clearBtn.Click += (s2, e2) =>
             {
                 var ans = AppDialog.Show(win,
