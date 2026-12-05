@@ -61,15 +61,18 @@ namespace GeZi
             {
                 FileLog.Write(GeZi.Core.Support.LogLevel.Detail, "[h2bench] args=" + string.Join("|", args));
             }
-            catch { }
+            catch
+            {
+                // 基准日志只是诊断；写不进 GeZi.log 时报告文件 Append 仍是主输出，不阻断测量
+            }
 
             // 报告落到与 GeZi.log 同目录（那里一定有写权限），
             // 另在 LocalAppData 留一份副本 —— 两条路都试，谁能写用谁。
             string dir = null;
-            try { dir = Path.GetDirectoryName(LogStore.FilePath); } catch { }
+            try { dir = Path.GetDirectoryName(LogStore.FilePath); } catch { /* 取不到日志目录时 _reportPath 留空，Append 自己会捕获写失败，基准照常跑完 */ }
             if (!string.IsNullOrEmpty(dir))
                 _reportPath = Path.Combine(dir, "h2bench-report.txt");
-            try { File.Delete(_reportPath); } catch { }
+            try { File.Delete(_reportPath); } catch { /* 旧报告删不掉（被占用）就继续追加，报告文件只用于人工诊断 */ }
 
             try
             {
@@ -89,9 +92,16 @@ namespace GeZi
             lock (_reportLock)
             {
                 try { File.AppendAllText(_reportPath, line + Environment.NewLine, Encoding.UTF8); }
-                catch (Exception ex) { try { FileLog.Write(GeZi.Core.Support.LogLevel.Detail, "[h2bench] 写报告失败: " + ex.GetType().Name + " " + ex.Message + " path=" + _reportPath); } catch { } }
+                catch (Exception ex)
+                {
+                    // 报告文件写不进时把这条退回到 GeZi.log（含失败原因和路径），基准只用于人工诊断，不能因此中断测量
+                    try { FileLog.Write(GeZi.Core.Support.LogLevel.Detail, "[h2bench] 写报告失败: " + ex.GetType().Name + " " + ex.Message + " path=" + _reportPath); } catch { }   // GeZi.log 也写不进时已无处可写
+                }
                 try { FileLog.Write(GeZi.Core.Support.LogLevel.Detail, "[h2bench] " + line); }
-                catch { }
+                catch
+                {
+                    // 同一行已写进报告文件，日志副本失败不影响测量结果
+                }
             }
         }
 
@@ -183,7 +193,10 @@ namespace GeZi
                     if (string.IsNullOrEmpty(tmpFid))
                         tmpFid = await cli.MkdirAsync("/GeZiBenchTmp").ConfigureAwait(false);
                 }
-                catch { }
+                catch
+                {
+                    // 建临时目录失败就退回根目录 fid 0 转存，后面的 SaveShareAndGetFidsAsync 仍会给出直链
+                }
                 if (string.IsNullOrEmpty(tmpFid)) tmpFid = "0";
                 var saved = await cli.SaveShareAndGetFidsAsync(
                     new List<string> { target.Fid },
@@ -235,7 +248,12 @@ namespace GeZi
                 foreach (var a in Dns.GetHostAddresses(new Uri(link.DownloadUrl).Host))
                     ips.Add(a.ToString());
             }
-            catch { }
+            catch (Exception ex)
+            {
+                // 解析失败时 ips 为空、连接数会退化为全系统 443 统计：只影响连接数精度，
+                // 但必须写进报告，否则事后无法判断这一轮 MaxConnections 是否可信。
+                Append("dns=ERR " + ex.GetType().Name);
+            }
 
             var phases = new[]
             {
@@ -418,7 +436,8 @@ namespace GeZi
                                             if (Interlocked.Increment(ref badStatus) <= 3)
                                             {
                                                 string body = "";
-                                                try { body = (await resp.Content.ReadAsStringAsync().ConfigureAwait(false)); if (body.Length > 140) body = body.Substring(0, 140); } catch { }
+                                                try { body = (await resp.Content.ReadAsStringAsync().ConfigureAwait(false)); if (body.Length > 140) body = body.Substring(0, 140); }
+                                                catch (Exception ex) { body = "<读取失败:" + ex.GetType().Name + ">"; }   // 与「服务端真返回空 body」区分开，否则报告里两者看起来一样
                                                 body = body.Replace((char)13, (char)32).Replace((char)10, (char)32);
                                                 Append("h2bad status=" + sc + " range=" + start + " body=" + body);
                                             }
@@ -457,7 +476,7 @@ namespace GeZi
                 {
                     int c = CountConnections(ips);
                     if (c > maxConns) maxConns = c;
-                    try { await Task.Delay(250).ConfigureAwait(false); } catch { }
+                    try { await Task.Delay(250).ConfigureAwait(false); } catch { /* 取消后 Delay 抛的是预期的 OperationCanceledException，while 条件同一 cts 检查后退出 */ }
                 }
             });
 
@@ -471,14 +490,17 @@ namespace GeZi
             {
                 await Task.WhenAny(Task.WhenAll(tasks), Task.Delay(10000)).ConfigureAwait(false);
             }
-            catch { }
+            catch
+            {
+                // WhenAny 只返回先完成的任务，不会把 worker 的异常抛出来，这里只为不无限等卡死的连接
+            }
             await Task.WhenAny(sampler, Task.Delay(2000)).ConfigureAwait(false);
 
             if (clients != null)
             {
                 foreach (var c in clients)
                 {
-                    try { c.Dispose(); } catch { }
+                    try { c.Dispose(); } catch { /* 测量已结束，HttpClient 释放失败不影响统计值，进程退出会回收连接 */ }
                 }
             }
 

@@ -653,7 +653,10 @@ namespace GeZi
                 if (File.Exists(portable))
                     return portable;
             }
-            catch { }
+            catch
+            {
+                // 探测便携配置失败就走下面的 IsWritable 判据，仍会选出一个可写路径
+            }
 
             // 试着真的在 exe 同目录落一个文件，确认可写
             if (Util.IsWritable(AppDomain.CurrentDomain.BaseDirectory))
@@ -664,7 +667,10 @@ namespace GeZi
             {
                 Directory.CreateDirectory(fallbackDir);
             }
-            catch { }
+            catch
+            {
+                // 建目录失败时仍返回该路径，真正写盘失败会在 Save 里记进 LastError
+            }
             return Path.Combine(fallbackDir, "GeZi.config.xml");
         }
 
@@ -710,6 +716,10 @@ namespace GeZi
             catch (Exception ex)
             {
                 LastError = ex.Message;
+                // 🚨 2026-12-05：LastError 全项目没有任何读取方 —— 只记它等于完全静默。
+                //    读失败必须同时落一条 Detail，否则用户拷 GeZi.log 求助时看不到「配置读不出来」。
+                GeZi.FileLog.Write(GeZi.Core.Support.LogLevel.Detail,
+                    "[state] 配置文件读失败: " + ex.GetType().Name + " " + ex.Message);
                 // 🚨 2026-10-28：读失败**必须先把坏文件挪走**，再降级到默认值。
                 //   原来的行为是只记一句 LastError（而且全项目没人读它），
                 //   然后继续用一份全新的 AppSettings —— 紧接着任意一次 Save
@@ -841,7 +851,12 @@ namespace GeZi
             catch (Exception ex)
             {
                 LastError = ex.Message;
-                try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+                // 🚨 2026-12-05：设置/凭证保存失败原先只写 LastError（无人读）—— 用户看到「已保存」，
+                //    重开程序却全丢。这里必须落 Detail：写盘失败、权限、磁盘满都能在日志里查到。
+                GeZi.FileLog.Write(GeZi.Core.Support.LogLevel.Detail,
+                    "[state] 设置保存失败: " + ex.GetType().Name + " " + ex.Message
+                    + " path=" + FilePath);
+                try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { /* 清理写失败留下的临时文件；原配置未被替换，失败原因已记进 Detail 日志 */ }
             }
             finally
             {

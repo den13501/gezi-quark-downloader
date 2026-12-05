@@ -44,6 +44,9 @@ namespace GeZi
             new HashSet<string>(StringComparer.Ordinal);
 
         private bool _storedJournalLoaded;
+
+        /// <summary>「GeZi.cleanup.txt 读失败」标志：为 true 时**一律不写回**，避免空集合抹掉崩溃恢复记录。</summary>
+        private bool _storedJournalLoadFailed;
         private bool _storedSweepStarted;
 
         /// <summary>
@@ -69,7 +72,10 @@ namespace GeZi
             {
                 string dir = null;
                 try { dir = Path.GetDirectoryName(typeof(MainWindow).Assembly.Location); }
-                catch { }
+                catch
+                {
+                    // 单文件发布或影子复制时 Assembly.Location 可能为空或抛异常，下一行立刻退回 AppDomain.CurrentDomain.BaseDirectory，日志路径始终有值。
+                }
                 if (string.IsNullOrEmpty(dir)) dir = AppDomain.CurrentDomain.BaseDirectory;
                 return Path.Combine(dir ?? ".", "GeZi.cleanup.txt");
             }
@@ -94,11 +100,20 @@ namespace GeZi
                         _storedJournal.Add(s);
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                // 读失败绝不能当成「没有记录」：置标志后 SaveStoredJournal 直接返回，
+                // 否则下一次 NoteStored 会用空集合重写文件，把历史崩溃恢复记录永久抹掉。
+                _storedJournalLoadFailed = true;
+                LogDetail("[转存] 恢复日志读取失败，本次运行不写回（避免覆盖原记录）: "
+                    + ex.GetType().Name + " " + ex.Message);
+            }
         }
 
         private void SaveStoredJournal()
         {
+            // 读失败过就别写：手上的 _storedJournal 不完整，写回等于删记录（见 LoadStoredJournal）。
+            if (_storedJournalLoadFailed) return;
             try
             {
                 if (_storedJournal.Count == 0)
@@ -110,7 +125,13 @@ namespace GeZi
                 foreach (string rec in _storedJournal) sb.AppendLine(rec);
                 File.WriteAllText(StoredJournalPath, sb.ToString(), Encoding.UTF8);
             }
-            catch { }
+            catch (Exception ex)
+            {
+                // 写失败时这次转存只留在内存：崩溃/强杀后启动清扫找不到它，云端会留下无主文件。
+                // 不能因此让转存流程失败，但必须在日志里留下「哪次没落盘」。
+                LogDetail("[转存] 恢复日志写入失败（崩溃后可能漏清理）: "
+                    + ex.GetType().Name + " " + ex.Message);
+            }
         }
 
         /// <summary>

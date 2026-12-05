@@ -188,9 +188,12 @@ namespace GeZi
                 var checker = new GitHubReleaseChecker();
                 found = await checker.FindLatestAsync();
             }
-            catch
+            catch (Exception ex)
             {
-                // 断网 / 接口改版 —— 启动检查失败必须静默，不打扰用户
+                // 断网 / 接口改版 —— 启动检查对用户静默（不弹窗），但落一条 Detail：
+                // 否则「更新提示长期不出现」在日志里完全无痕。
+                FileLog.Write(GeZi.Core.Support.LogLevel.Detail,
+                    "[更新] 查询最新版本失败: " + ex.GetType().Name + " " + ex.Message);
                 return;
             }
 

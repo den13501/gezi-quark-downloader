@@ -127,7 +127,10 @@ namespace GeZi
                     }
                 }
             }
-            catch { }
+            catch
+            {
+                // 不能静默：阿里 refresh_token 或迅雷 pan_token 轮换后全靠这次落盘，SettingsStore.Save 却自己吞异常只写 LastError；写失败则重启拿旧令牌，应让 Save 返回失败或在其 catch 记 Detail。
+            }
         }
 
 
@@ -151,7 +154,10 @@ namespace GeZi
                     return x == null ? "" : (x.PanToken ?? "");
                 }
             }
-            catch { }
+            catch
+            {
+                // 取不到令牌原文只影响「导出凭证」和卡片展示，本方法不参与网络请求；返回空串后调用方按「无令牌」处理，登录态仍由 _ownProvider 决定。
+            }
             return "";
         }
 
@@ -401,7 +407,10 @@ namespace GeZi
                     XunleiWebLoginBtn.ToolTip = tip;
                 }
             }
-            catch { }
+            catch
+            {
+                // 运行时探测失败时按钮保持原启用状态；内嵌登录只是便利入口，手动粘贴 Cookie 或令牌的通路始终可用，不因这里失败而禁用。
+            }
         }
 
 
@@ -458,7 +467,10 @@ namespace GeZi
                     PanAccountName(PanKind.Xunlei),
                     "", SavedTip, LoginEntryName + "或粘贴令牌");
             }
-            catch { }
+            catch
+            {
+                // 四张卡是登录态的派生显示；失败时下一轮登录态变化或 RefreshPanStateList 会重画，不会反过来影响真实客户端与已保存的凭证。
+            }
         }
 
         /// <summary>
@@ -484,7 +496,10 @@ namespace GeZi
                         return cap.Trim();
                 }
             }
-            catch { }
+            catch
+            {
+                // 档案读不到就返回空串，卡片退回只显示「凭证已保存 / 未登录」这类技术说明，不会留空白；昵称只是显示字段。
+            }
             return "";
         }
 
@@ -578,7 +593,10 @@ namespace GeZi
                 else if (key == "Aliyun" && AliyunTokenBox != null) AliyunTokenBox.Focus();
                 else if (key == "Xunlei" && XunleiTokenBox != null) XunleiTokenBox.Focus();
             }
-            catch { }
+            catch
+            {
+                // Focus 只决定光标落在哪个输入框；聚焦失败时粘贴面板已经展开（SetPanPaste 在上面执行完），用户点一下输入框即可。
+            }
         }
 
 
@@ -680,7 +698,10 @@ namespace GeZi
                     DownloadAllBtn.ToolTip = pending ? "登录态正在恢复中，请稍候…" : null;
                 }
             }
-            catch { }
+            catch
+            {
+                // 这里只是登录等待期提前置灰下载按钮；异常时按钮保持可用，用户真点了也会被登录检查拦下，登录完成后会再调本方法恢复。
+            }
         }
 
 
@@ -815,7 +836,10 @@ namespace GeZi
                     // 只看本家目录（filter 为空时读四家全部）。
                     accounts.AddRange(AccountStore.LoadAll(filter));
                 }
-                catch { }
+                catch
+                {
+                    // 档案读不到时 accounts 为空，弹窗走下面「还没有保存的 X 账号」空态分支，仍可关闭重开，不会因为读盘失败建不出窗口。
+                }
 
                 if (accounts.Count == 0)
                 {
@@ -1110,9 +1134,16 @@ namespace GeZi
                     "当前昵称：" + acc.DisplayName + "（留空 = 恢复显示昵称）", acc.Remark ?? "");
                 if (input == null)
                     return;
-                AccountStore.SetRemark(acc.PanKind, acc.Key, input);
-                Log("账号「" + acc.DisplayName + "」的备注已改为「" +
-                    (string.IsNullOrEmpty(input.Trim()) ? acc.DisplayName : input.Trim()) + "」");
+                if (AccountStore.SetRemark(acc.PanKind, acc.Key, input))
+                {
+                    Log("账号「" + acc.DisplayName + "」的备注已改为「" +
+                        (string.IsNullOrEmpty(input.Trim()) ? acc.DisplayName : input.Trim()) + "」");
+                }
+                else
+                {
+                    // 写盘失败就不再报成功：rebuild 会从磁盘读回旧备注，先说清楚为什么没变。
+                    Log("账号「" + acc.DisplayName + "」的备注没能保存（写盘失败），已保留原备注");
+                }
                 rebuild();
             };
             Grid.SetColumn(renameBtn, 2);
@@ -1443,7 +1474,7 @@ namespace GeZi
         /// </remarks>
         private void DoLogout(string reason)
         {
-            try { _client?.StopKeepAlive(); } catch { }
+            try { _client?.StopKeepAlive(); } catch { /* 登出先停心跳再 Dispose；StopKeepAlive 失败不影响紧接着的 Dispose，_client 随后置空，缓存与凭证也会继续清理。 */ }
             _client?.Dispose();
             _client = null;
             // 阿里/迅雷的自有网盘客户端同样要释放并置空，否则登出后
@@ -1504,8 +1535,8 @@ namespace GeZi
                 _quarkCache.Remove(kind);
                 if (qc != null && !ReferenceEquals(qc, _client))
                 {
-                    try { qc.StopKeepAlive(); } catch { }
-                    try { qc.Dispose(); } catch { }
+                    try { qc.StopKeepAlive(); } catch { /* 先从 _quarkCache 移除再停心跳；即使 StopKeepAlive 抛错，下面仍会 Dispose，缓存里已经查不到这个实例。 */ }
+                    try { qc.Dispose(); } catch { /* Dispose 失败只留下一个已从字典移除的客户端，登出或换凭证后的新实例不会复用它。 */ }
                 }
             }
 
@@ -1515,7 +1546,7 @@ namespace GeZi
                 _providerCache.Remove(kind);
                 if (pp != null && !ReferenceEquals(pp, _ownProvider))
                 {
-                    try { pp.Dispose(); } catch { }
+                    try { pp.Dispose(); } catch { /* provider 已从 _providerCache 移除；Dispose 失败不影响 _ownProvider 与后续重新登录，废实例不会再被取到。 */ }
                 }
             }
         }
@@ -1542,12 +1573,12 @@ namespace GeZi
 
             if (_client != null)
             {
-                try { _client.StopKeepAlive(); } catch { }
+                try { _client.StopKeepAlive(); } catch { /* 停心跳失败不影响下一行的缓存或销毁分支；实例要么进 _quarkCache 复用，要么被 Dispose，不会两边同时持有。 */ }
                 if (IsLoggedInAny && !dropQuark)
                     _quarkCache[_activeKind] = _client;
                 else
                 {
-                    try { _client.Dispose(); } catch { }
+                    try { _client.Dispose(); } catch { /* replacing 有值说明这家马上换新凭证，旧实例不再入缓存；Dispose 失败只会留下无引用对象。 */ }
                 }
             }
 
@@ -1557,7 +1588,7 @@ namespace GeZi
                     _providerCache[_activeKind] = _ownProvider;
                 else
                 {
-                    try { _ownProvider.Dispose(); } catch { }
+                    try { _ownProvider.Dispose(); } catch { /* 阿里或迅雷的旧 provider 不再入缓存，Dispose 失败不影响新实例接管 _ownProvider。 */ }
                 }
             }
         }
@@ -1693,7 +1724,10 @@ namespace GeZi
                     : "保活心跳连续失败";
                 Dispatcher.BeginInvoke(new Action(() => ShowLoginExpired(reason)));
             }
-            catch { }
+            catch
+            {
+                // 回调在后台线程，这里只是切 UI 线程弹「已过期」；Dispatcher 已关闭时无需提示，下次请求失败或登录页状态刷新仍会暴露过期。
+            }
         }
 
 
@@ -1780,11 +1814,17 @@ namespace GeZi
                             _loginExpired = false;
                             UpdateAccountCard(PanLiveNick(_activeKind), 0, 0);
                         }
-                        catch { }
+                        catch
+                        {
+                            // 这里只撤界面上的「已过期」红字，_loginExpired 已置 false；刷新失败时下一次 SyncLoginPageState 会按新状态重画，不影响 Cookie 续期结果。
+                        }
                     }));
                 }
             }
-            catch { }
+            catch
+            {
+                // 不能静默：续期后的新 Cookie 全靠这次落盘，SettingsStore.Save 却自己吞异常只写 LastError；写失败则重启仍用旧 __puus、首个请求 401，应记 Detail 或让 Save 返回失败。
+            }
         }
 
 
@@ -2166,14 +2206,14 @@ namespace GeZi
                                 if (_settings.XunleiRefreshFailStreak != 0)
                                 {
                                     _settings.XunleiRefreshFailStreak = 0;
-                                    try { SettingsStore.Save(_settings); } catch { }
+                                    try { SettingsStore.Save(_settings); } catch { /* 不能静默：连续被拒计数归零后落盘失败，重启仍是旧计数，会让「已停止自动续期」继续生效；SettingsStore.Save 静默吞异常，应记 Detail。 */ }
                                 }
                                 credential = renewed.AccessToken;
                                 if (XunleiTokenBox != null)
                                     XunleiTokenBox.Text = renewed.AccessToken;
                                 _settings.XunleiPanToken = renewed.AccessToken;
 
-                                try { provider.Dispose(); } catch { }
+                                try { provider.Dispose(); } catch { /* 换新令牌前先释放旧 provider；Dispose 失败不影响下面 new XunleiClient 接管，旧实例已不再被引用。 */ }
                                 provider = AttachXunleiCaptcha(
                                     new XunleiClient(renewed.AccessToken, _settings.XunleiCaptchaToken,
                                         null, xunleiDeviceId));
@@ -2192,7 +2232,7 @@ namespace GeZi
                                 if (revoked)
                                 {
                                     _settings.XunleiRefreshFailStreak++;
-                                    try { SettingsStore.Save(_settings); } catch { }
+                                    try { SettingsStore.Save(_settings); } catch { /* 不能静默：被服务端拒绝的次数靠这次落盘跨重启；Save 静默失败会让重启后计数归零、自动续期再多试一次，应记 Detail。 */ }
                                 }
 
                                 if (_settings.XunleiRefreshFailStreak >= 2)
@@ -2227,7 +2267,7 @@ namespace GeZi
                 if (valid && kind == PanKind.Xunlei && _settings.XunleiRefreshFailStreak != 0)
                 {
                     _settings.XunleiRefreshFailStreak = 0;
-                    try { SettingsStore.Save(_settings); } catch { }
+                    try { SettingsStore.Save(_settings); } catch { /* 不能静默：登录态已有效、连续被拒计数清零，落盘失败会让重启后仍按「已停止自动续期」处理，应记 Detail。 */ }
                 }
 
                 if (!valid)
@@ -2240,7 +2280,7 @@ namespace GeZi
                         ? state.Reason : provider.LastError;
                     string panName = PanUrlParser.DisplayNameOf(kind);
 
-                    try { provider.Dispose(); } catch { }
+                    try { provider.Dispose(); } catch { /* 校验失败的 provider 不接管 _ownProvider，这里释放；Dispose 失败不影响后面 UpdateAccountCard 与日志揭示的失败结论。 */ }
 
                     if (state.NeedsRelogin)
                     {
@@ -2413,7 +2453,7 @@ namespace GeZi
             {
                 if (provider != null && !ReferenceEquals(provider, _ownProvider))
                 {
-                    try { provider.Dispose(); } catch { }
+                    try { provider.Dispose(); } catch { /* 登录整体失败时释放临时 provider（_ownProvider 另有归属），Dispose 失败不影响下面的 Log 与错误弹窗。 */ }
                 }
                 Log("登录出错: " + ex.Message);
                 if (notifyFailure)
@@ -2445,7 +2485,10 @@ namespace GeZi
                 // 不再需要在这里涂红某个控件。
                 SyncLoginPageState(null, 0, 0);
             }
-            catch { }
+            catch
+            {
+                // _loginExpired 已置 true、日志也已写；这里只是把状态卡刷成未登录，刷新失败时下一次 SyncLoginPageState 仍会读到这个标记。
+            }
 
             Log("登录已过期：" + (reason ?? "") + " 请到「登录」页重新扫码。");
             try
@@ -2453,7 +2496,10 @@ namespace GeZi
                 _tray?.ShowBalloon("登录已过期",
                     ActivePanDisplayName + " 登录状态已失效，请打开主窗口到「登录」页重新登录。");
             }
-            catch { }
+            catch
+            {
+                // 托盘气泡只是提醒的补充；显示失败时日志里已有「登录已过期」的全部信息，主窗口下次打开也会显示过期状态。
+            }
         }
 
 
@@ -2466,7 +2512,7 @@ namespace GeZi
         private async void OnCapacityTick()
         {
             if (_loginExpired) return;
-            try { await RefreshCapacityAsync(); } catch { }
+            try { await RefreshCapacityAsync(); } catch { /* RefreshCapacityAsync 自己吞掉全部异常并保留旧容量显示；async void 定时器这里只是双保险，不会让 UI 线程崩掉。 */ }
         }
 
 
@@ -2502,7 +2548,13 @@ namespace GeZi
                     UpdateAccountCard(ActivePanNick(), 0, 0);
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                // 容量查询是 5 分钟一次的轻量网络请求：失败就保留上一次「已用 / 总量」，
+                // 但留一条 Detail（带网盘名），用来区分整体掉线与单接口故障。
+                LogDetail("[账号] 容量刷新失败 kind=" + _activeKind + ": "
+                    + ex.GetType().Name + " " + ex.Message);
+            }
         }
 
 

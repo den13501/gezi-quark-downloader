@@ -365,7 +365,10 @@ namespace GeZi
                                 }
                             }
                         }
-                        catch { }
+                        catch
+                        {
+                            // 归并扫描失败就按指纹算出的 key 继续建新档案，代价只是可能多一份档案，不会丢账号
+                        }
                     }
 
                     var p = LoadRaw(profilePath) ?? new AccountProfile { Key = key };
@@ -408,7 +411,10 @@ namespace GeZi
                                 File.Delete(legacy);
                         }
                     }
-                    catch { }
+                    catch
+                    {
+                        // 旧档案清理是迁移收尾；删不掉只会在根目录留一份过期文件，新档案已原子替换落盘
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -686,12 +692,12 @@ namespace GeZi
                     // 内存里先改对（界面立刻正确），落盘交给 SetPrimary
                     primary.IsPrimary = false;
                     dedup[0].IsPrimary = true;
-                    try { SetPrimary((int)dedup[0].PanKind, dedup[0].Key); } catch { }
+                    try { SetPrimary((int)dedup[0].PanKind, dedup[0].Key); } catch { /* 内存里的主账号标记已改对（界面立即正确）；落盘失败时下次 LoadAll 会按最近使用再纠正一次 */ }
                 }
                 else if (primary == null)
                 {
                     dedup[0].IsPrimary = true;
-                    try { SetPrimary((int)dedup[0].PanKind, dedup[0].Key); } catch { }
+                    try { SetPrimary((int)dedup[0].PanKind, dedup[0].Key); } catch { /* 本家原本没有主账号：内存已补上标记；落盘失败时下次 LoadAll 仍会按最近使用补，界面这次已正确 */ }
                 }
             }
             return dedup;
@@ -929,7 +935,10 @@ namespace GeZi
                         System.Text.Encoding.UTF8);
                 }
             }
-            catch { }
+            catch
+            {
+                // 这是账号档案错误日志自身的最后兜底，再写失败已无处可写，档案操作结果不受影响
+            }
         }
 
         /// <summary>把某个档案设为本家网盘的**主账号**（同家其余档案一律取消标记）。</summary>
@@ -956,7 +965,11 @@ namespace GeZi
                         WriteRaw(f, o);
                     }
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    // GetPrimary 会退回「最近使用」那份，行为有兜底；但标记为何没更新必须可查。
+                    WriteAccountErrorLog(panKind, key, "设主账号", ex);
+                }
             }
         }
 
@@ -981,11 +994,11 @@ namespace GeZi
         }
 
 
-        /// <summary>给某个账号设置备注名（传空串 = 恢复显示昵称）。</summary>
-        public static void SetRemark(int panKind, string key, string remark)
+        /// <summary>给某个账号设置备注名（传空串 = 恢复显示昵称）。返回 false = 没能落盘。</summary>
+        public static bool SetRemark(int panKind, string key, string remark)
         {
             if (string.IsNullOrEmpty(key))
-                return;
+                return false;
             lock (Locker)
             {
                 try
@@ -993,11 +1006,17 @@ namespace GeZi
                     string path = ProfilePath(panKind, key);
                     var p = LoadRaw(path);
                     if (p == null)
-                        return;
+                        return false;
                     p.Remark = (remark ?? "").Trim();
                     WriteRaw(path, p);
+                    return true;
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    // 写盘失败后 rebuild 会从磁盘读回旧值：必须返回 false，让调用方别再报「已改为」。
+                    WriteAccountErrorLog(panKind, key, "改备注", ex);
+                    return false;
+                }
             }
         }
 
@@ -1012,7 +1031,10 @@ namespace GeZi
             foreach (PanKind k in new[] { PanKind.Quark, PanKind.Uc, PanKind.Aliyun, PanKind.Xunlei })
             {
                 try { EnsurePrimaryForKind((int)k); }
-                catch { }
+                catch
+                {
+                    // 单家网盘补标记失败不影响其余三家继续；界面读 GetPrimary 时仍会按最近使用兜底
+                }
             }
         }
 
@@ -1032,7 +1054,10 @@ namespace GeZi
                         return true;
                 }
             }
-            catch { }
+            catch
+            {
+                // 读盘失败按没有主账号处理，调用方会补一个；下次启动 EnsurePrimaryFlags 还会再校一次
+            }
             return false;
         }
 
