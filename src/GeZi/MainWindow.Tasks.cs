@@ -130,7 +130,10 @@ namespace GeZi
                 // 每秒进度对日常视图是噪音（任务行已有进度条 + 速度），算专业级
                 LogDetail(line);
             }
-            catch { }
+            catch
+            {
+                // 这里只拼一行进度汇总写 Detail 日志；拼装或写日志失败不影响下载循环与任务状态，下一次定时刷新会重新生成整行。
+            }
         }
 
 
@@ -138,7 +141,7 @@ namespace GeZi
         private void OnFileFilterChanged(object sender, TextChangedEventArgs e)
         {
             _fileFilter = (FileFilterBox.Text ?? "").Trim();
-            try { _filesView?.Refresh(); } catch { }
+            try { _filesView?.Refresh(); } catch { /* 筛选词已写入 _fileFilter，Refresh 只负责立即重排视图；失败时下一次集合变化或再次输入会按同一谓词重筛。 */ }
         }
 
 
@@ -436,7 +439,10 @@ namespace GeZi
                 else
                     Log(string.Format("已跳过 {0} 个重复任务（同一文件已在下载中）。", skipped));
             }
-            catch { }
+            catch
+            {
+                // 批末汇总只是给用户看的日志，统计失败不改变任何任务状态；下面的 CleanupTransferredAsync 仍会继续执行。
+            }
 
             await CleanupTransferredAsync().ConfigureAwait(true);
         }
@@ -522,7 +528,10 @@ namespace GeZi
                 UpdateTaskFilterCounts();
                 SyncPending();
             }
-            catch { }
+            catch
+            {
+                // 三项副作用都是可从 _tasks 重算的派生状态：空态与 Tab 计数下次任务变化会再算，SyncPending 内部自带 catch 并会自行落盘。
+            }
         }
 
 
@@ -932,13 +941,13 @@ namespace GeZi
                 ? list[0].Job.Dest
                 : string.Join("\n", list.Take(8).Select(x => "· " + x.Name))
                   + (list.Count > 8 ? "\n…" : "");
-            var ans = AppDialog.Show(this,
-                string.Format("确定删除{0}本地文件吗？\n\n{1}\n\n" +
-                              "（正在下载的会先取消；本地进度与续传信息一并清理，不可撤销）",
-                    list.Count == 1 ? "以下" : list.Count + " 个任务的", body),
-                "删除本地文件", MessageBoxButton.YesNo, MessageBoxImage.Warning,
-                MessageBoxResult.No);
-            if (ans != MessageBoxResult.Yes)
+            // 2026-12-05（T57 UI 宿主）：确认框走接缝 —— 默认真弹框，无窗口宿主注入恒 true。
+            // 不抽出去的话，宿主跑「删除」场景会卡在没人点的模态框上。
+            string confirmText = string.Format(
+                "确定删除{0}本地文件吗？\n\n{1}\n\n" +
+                "（正在下载的会先取消；本地进度与续传信息一并清理，不可撤销）",
+                list.Count == 1 ? "以下" : list.Count + " 个任务的", body);
+            if (!UiSeams.ConfirmDeleteLocalFiles(this, confirmText))
                 return;
 
             foreach (var t in list)
@@ -962,7 +971,7 @@ namespace GeZi
                     {
                         // 仍然要把这条任务取消掉（不然它会在后台继续跑），但收尾不删文件。
                         t.Job.DeleteAndRemoveRequested = true;
-                        try { t.Job.CancelJob(); } catch { }
+                        try { t.Job.CancelJob(); } catch { /* DeleteAndRemoveRequested 已先置位，CancelJob 只是发取消信号；信号没发出去时 ScheduleDeleteWatchdog 会在超时后强制摘行，文件按「只摘行」策略保留。 */ }
                         t.State = JobState.Cancelling;
                         t.DeletePending = true;
                         ScheduleDeleteWatchdog(t);
@@ -987,7 +996,7 @@ namespace GeZi
                     // 🚨 必须先置位再取消：取消信号会立刻触发下载器的收尾分支，
                     //    晚了就赶不上「不写续传快照」的判定（2026-11-07 实测竞态）。
                     t.Job.DeleteAndRemoveRequested = true;
-                    try { t.Job.CancelJob(); } catch { }
+                    try { t.Job.CancelJob(); } catch { /* DeleteAndRemoveRequested 先于取消置位；取消信号失败由 ScheduleDeleteWatchdog 的 DeleteWaitTimeoutMs 兜底摘行，不会永久卡在「正在删除…」。 */ }
                     t.State = JobState.Cancelling;
 
                     // 🚨 2026-11-22 用户要求：**行留着，直到任务真的停下**。
@@ -1091,17 +1100,23 @@ namespace GeZi
                 {
                     // 删除失败只记日志：用户要的是"任务没了"，不该因此升级成任务失败
                     try { Dispatcher.BeginInvoke(new Action(() => Log("删除本地文件失败: " + ex.Message))); }
-                    catch { }
+                    catch
+                    {
+                        // 删文件失败的原因已在上面分支写进日志；这里只是把日志切回 UI 线程，Dispatcher 关闭（退出中）时没地方写日志，不影响已移除的任务行。
+                    }
                 }
 
                 try
                 {
                     Dispatcher.BeginInvoke(new Action(() =>
                     {
-                        try { SyncPending(); RefreshPendingEntry(); } catch { }
+                        try { SyncPending(); RefreshPendingEntry(); } catch { /* SyncPending 内部自带 catch 并会刷新「未完成」入口，这里只是后台删完文件后的补刷新；失败时下一次任务变化仍会重算。 */ }
                     }));
                 }
-                catch { }
+                catch
+                {
+                    // 这里只是把「SyncPending + 刷新入口」投递到 UI 线程；Dispatcher 已关闭（退出中）时投递失败无所谓，删除本身与磁盘记录都已各自处理完。
+                }
             });
         }
 
@@ -1136,7 +1151,10 @@ namespace GeZi
                         FinishDelete(captured);
                     }));
                 }
-                catch { }
+                catch
+                {
+                    // 看门狗到点后要切回 UI 线程摘行；BeginInvoke 抛异常只可能是 Dispatcher 已关闭（程序正在退出），此时窗口与任务行都已不存在。
+                }
             });
         }
 
@@ -1178,7 +1196,10 @@ namespace GeZi
                 if (_taskView != null) _taskView.Refresh();
                 UpdateTaskFilterCounts();
             }
-            catch { }
+            catch
+            {
+                // 纯界面筛选：_taskFilter 只是视图谓词，异常时保持上一次过滤结果，任务集合与下载状态不受影响，用户再点一次 Tab 即可。
+            }
         }
 
 
@@ -1210,7 +1231,10 @@ namespace GeZi
                 }
                 TaskFilterCountText.Text = n > 0 ? "共 " + n + " 条" : "";
             }
-            catch { }
+            catch
+            {
+                // 计数只用于 Tab 右侧「共 N 条」文案，失败时保留上一次文本；过滤本身由 TaskFilterPredicate 独立计算，不读这个计数。
+            }
         }
 
 
@@ -1258,7 +1282,7 @@ namespace GeZi
             {
                 Dispatcher.BeginInvoke(new Action(async () =>
                 {
-                    try { await Task.Delay(2500); } catch { }
+                    try { await Task.Delay(2500); } catch { /* Task.Delay 没有取消令牌，正常不会抛；即便被取消，下一行 ValidatePanSessionsAsync 仍会执行，_panLiveValidating 守卫保证不会重复校验。 */ }
                     ValidatePanSessionsAsync();
                 }));
             }
@@ -1331,7 +1355,10 @@ namespace GeZi
                 };
                 PanStateBusySpin.BeginAnimation(RotateTransform.AngleProperty, spin);
             }
-            catch { }
+            catch
+            {
+                // 忙态提示只是告诉用户「正在验证登录态」，动画或可见性设置失败不影响 ValidatePanSessionsAsync，验完还会再调一次 busy=false 收起。
+            }
         }
 
         /// <summary>「当前状态」卡上次重建时刻（用于切换/刷新合并，避免频繁读盘重建）。</summary>
@@ -1366,7 +1393,10 @@ namespace GeZi
                             byPan[k] = one[0];
                     }
                 }
-                catch { }
+                catch
+                {
+                    // 读不到某家档案时 byPan 里就没有它，下面 BuildPanStateRow 用 HasPanCredential(kind) 从配置判凭证，状态卡照样画出来，不会空。
+                }
 
                 var kinds = new[] { PanKind.Quark, PanKind.Uc, PanKind.Aliyun, PanKind.Xunlei };
                 for (int i = 0; i < kinds.Length; i++)
@@ -1376,7 +1406,10 @@ namespace GeZi
                     PanStateList.Children.Add(BuildPanStateRow(kinds[i], acc, i == kinds.Length - 1));
                 }
             }
-            catch { }
+            catch
+            {
+                // 状态卡每轮刷新都会先清空重建，这一轮失败最多只画出一部分；下一次切换网盘或 300ms 后的刷新会重建，不影响账号数据。
+            }
         }
 
 
@@ -1476,7 +1509,10 @@ namespace GeZi
                 };
                 DrivePanTabs.LayoutUpdated += placeThumb;
             }
-            catch { }
+            catch
+            {
+                // 切换条每轮重建前都会清空，这一轮失败最多只画出一部分；下一次登录态变化或切页会再调本方法重建，网盘实例与目录不受影响。
+            }
         }
 
 
@@ -1668,7 +1704,10 @@ namespace GeZi
                 if (primary != null && !string.IsNullOrWhiteSpace(primary.Cookie))
                     acc = primary;
             }
-            catch { }
+            catch
+            {
+                // 读不到主账号档案时 acc 保持 null，下面 ② 段会用配置里保存的凭证兜底登录，不会因为档案缺失就判定「未登录」。
+            }
 
             if (acc != null)
             {
@@ -2190,7 +2229,10 @@ namespace GeZi
                         return truth;
                     }
                 }
-                catch { }
+                catch
+                {
+                    // GetPrimary 内部已 catch 并返回 null；这里读不到档案就继续用 _panNick 里的内存昵称，纯显示字段，下次取值还会再与档案比对。
+                }
                 return n;
             }
             return "";
@@ -2317,7 +2359,7 @@ namespace GeZi
             QuarkClient old;
             if (_quarkCache.TryGetValue(kind, out old) && old != null && !ReferenceEquals(old, client))
             {
-                try { old.Dispose(); } catch { }
+                try { old.Dispose(); } catch { /* 销毁的是被新实例替换掉的旧预热客户端，Dispose 失败只会留下一个已无人引用的对象，字典随后会被新实例覆盖。 */ }
             }
             _quarkCache[kind] = client;
         }
@@ -2330,13 +2372,13 @@ namespace GeZi
                 return;
             if (IsLoggedInAny && _activeKind == kind)
             {
-                try { provider.Dispose(); } catch { }
+                try { provider.Dispose(); } catch { /* 这家已在用，手里这份临时验证实例必须扔掉；Dispose 失败不影响已经在用的 _ownProvider，临时对象交给 GC 兜底。 */ }
                 return;
             }
             IPanProvider old;
             if (_providerCache.TryGetValue(kind, out old) && old != null && !ReferenceEquals(old, provider))
             {
-                try { old.Dispose(); } catch { }
+                try { old.Dispose(); } catch { /* 旧的缓存实例马上被新实例覆盖；Dispose 失败只会晚一点释放连接，_providerCache 里已经不再引用它。 */ }
             }
             _providerCache[kind] = provider;
         }
@@ -2406,13 +2448,13 @@ namespace GeZi
                             }
                             catch
                             {
-                                try { c.Dispose(); } catch { }
+                                try { c.Dispose(); } catch { /* 校验抛异常时先释放临时建的 QuarkClient 再原样 rethrow；Dispose 自身失败不能掩盖原始校验异常，该实例也没有进缓存。 */ }
                                 throw;
                             }
                             if (ok)
                                 PrewarmQuarkClient(kind, c);
                             else
-                                try { c.Dispose(); } catch { }
+                                try { c.Dispose(); } catch { /* 校验未通过的临时实例不会进预热缓存，必须在这里释放；Dispose 失败最多留下一个无引用客户端，不影响其它三家的结果。 */ }
                         }
                         else
                         {
@@ -2425,7 +2467,7 @@ namespace GeZi
                                 //    情况下这里为 false 但凭证其实是"需要换一张新的"，
                                 //    不是"没登录"。交给自动续期去重开内嵌登录抓新令牌。
                                 if (p != null)
-                                    try { p.Dispose(); } catch { }
+                                    try { p.Dispose(); } catch { /* provider 为 null 或未登录时本来就不会入缓存，先释放再走自动续期；Dispose 失败不影响续期流程。 */ }
                                 if (kind == PanKind.Aliyun)
                                     TryAutoRenewAliyunCredential("缺少可续期的令牌");
                                 // 迅雷 pan_token 为空但手里有 refresh_token：同样交给自动续期换新，
@@ -2442,13 +2484,13 @@ namespace GeZi
                             }
                             catch
                             {
-                                try { p.Dispose(); } catch { }
+                                try { p.Dispose(); } catch { /* provider 校验抛异常时先释放再 rethrow；Dispose 失败不能盖掉真正的网络或解析异常，该 provider 也没有被缓存。 */ }
                                 throw;
                             }
                             if (ok)
                                 PrewarmProvider(kind, p);
                             else
-                                try { p.Dispose(); } catch { }
+                                try { p.Dispose(); } catch { /* 校验失败的 provider 不入预热缓存，这里释放；即使 Dispose 抛错，_panLive[kind] 仍会被下面置 false 并记 Detail。 */ }
                         }
                         if (ok)
                         {
@@ -2481,7 +2523,10 @@ namespace GeZi
                                     AccountStore.UpdateNickByCookie((int)kind, plain, nick);
                                 }
                             }
-                            catch { }
+                            catch
+                            {
+                                // UpdateNickByCookie 内部已有 catch（昵称修正失败不影响登录），界面昵称早在上一行写入 _panNick；这里只是冗余防御，档案下次校验还会再写。
+                            }
                             // 顺手把这家的容量也查回来 —— 用户要的是四行都显示容量，
                             // 而不是只有当前激活那一家有。
                             await FillPanCapacityAsync(kind).ConfigureAwait(true);
@@ -2623,7 +2668,10 @@ namespace GeZi
                 if (TaskEmptyState != null)
                     TaskEmptyState.Visibility = _tasks.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             }
-            catch { }
+            catch
+            {
+                // 空态插画是 _files 与 _tasks 的派生显示；这一轮失败最多让显隐短暂不准，下一次集合变化或 RequestUpdateEmptyStates 会重算，不影响真实列表。
+            }
         }
 
 
@@ -2639,11 +2687,14 @@ namespace GeZi
             _emptyStatePending = true;
             try
             {
-                Dispatcher.BeginInvoke(new Action(() =>
-                {
-                    _emptyStatePending = false;
-                    UpdateEmptyStates();
-                }), System.Windows.Threading.DispatcherPriority.Background);
+                // 🚨 2026-12-05：同上，原来的重载会把 DispatcherPriority 当参数传给委托，
+                //    运行时抛 TargetParameterCountException —— 空状态刷新一次都没跑过。
+                Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background,
+                    new Action(() =>
+                    {
+                        _emptyStatePending = false;
+                        UpdateEmptyStates();
+                    }));
             }
             catch { _emptyStatePending = false; }
         }
@@ -2680,7 +2731,10 @@ namespace GeZi
                 AdvisorStore.RecordSample(sample);
                 // 样本只是落盘，卡片/弹窗在用户点「查看」时才实时取，无需在此刷新。
             }
-            catch { }
+            catch
+            {
+                // AdvisorStore.Save 自己 catch 并写 [advisor] 保存失败 Detail 日志，RecordSample 不会抛；样本只用于调参建议，丢一条不影响下载。
+            }
         }
     }
 }

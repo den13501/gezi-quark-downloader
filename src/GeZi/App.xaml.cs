@@ -115,7 +115,10 @@ namespace GeZi
                     + ex + "\r\n\r\n",
                     FatalLogMaxBytes);
             }
-            catch { }
+            catch
+            {
+                // 写 startup-error.log 失败时下面还有界面日志与 GeZi.log 第二条通道，不能因此再抛
+            }
 
             // 🚨 同时进「界面日志 + GeZi.log」（2026-11-01 修）：
             // 用户反馈「日志里显示的东西不够全面」—— 根因就是这里只写了 startup-error.log，
@@ -137,7 +140,10 @@ namespace GeZi
                     FileLog.Write(GeZi.Core.Support.LogLevel.Daily, brief);
                 }
             }
-            catch { }
+            catch
+            {
+                // 第二条通道也失败时已无处可写；原始异常仍已交给上层处理，不能再抛回启动流程
+            }
         }
 
         protected override void OnStartup(StartupEventArgs e)
@@ -164,6 +170,10 @@ namespace GeZi
                 Shutdown(0);
                 return;
             }
+
+            // 隐藏模式：--uihost，构造一次主窗口但永不 Show()，用于 CI 挡 XAML/构造回归。
+            if (UiHostMode.TryRun(this, e.Args))
+                return;
 
             // 启动期总兜底：任何构造/初始化异常都落盘，避免"闪退无痕迹"。
             // 同时保留原来的弹窗提示（用户能立刻知道出事了，而不是静默失败）。
@@ -282,13 +292,16 @@ namespace GeZi
         /// </summary>
         private static void NotifyExistingInstance()
         {
-            try { NativeMethods.AllowSetForegroundWindow(NativeMethods.ASFW_ANY); } catch { }
+            try { NativeMethods.AllowSetForegroundWindow(NativeMethods.ASFW_ANY); } catch { /* 抢前台额度只是锦上添花；失败时下面仍会广播消息并枚举窗口激活 */ }
             try
             {
                 NativeMethods.PostMessage(new IntPtr(NativeMethods.HWND_BROADCAST),
                     WmActivateMain, IntPtr.Zero, IntPtr.Zero);
             }
-            catch { }
+            catch
+            {
+                // 广播失败（旧实例还没装钩子）时，下面的枚举窗口兜底会再试一次
+            }
             // 兜底：万一旧实例的窗口钩子还没装上（启动竞态）消息会丢，
             // 这里再用"枚举窗口 + 直接激活"试一次。抢不到前台也无害。
             ActivateExistingInstance();
@@ -349,7 +362,10 @@ namespace GeZi
                     NativeMethods.SetForegroundWindow(found);
                 }
             }
-            catch { }
+            catch
+            {
+                // EnumWindows 几乎不会失败；失败时新进程直接退出，旧进程仍持有互斥体与托盘图标
+            }
         }
 
         protected override void OnExit(ExitEventArgs e)
@@ -357,8 +373,8 @@ namespace GeZi
             // ⚠️ 必须解绑 SystemEvents.UserPreferenceChanged：它内部会创建一个隐藏窗口
             //    参与消息循环，不解绑会拖住进程不退出（SystemEvents 的经典坑）。
             try { ThemeManager.Shutdown(); } catch { }
-            try { _instanceMutex?.ReleaseMutex(); } catch { }
-            try { _instanceMutex?.Dispose(); } catch { }
+            try { _instanceMutex?.ReleaseMutex(); } catch { /* 退出路径：互斥体随进程关闭自动释放，ReleaseMutex 失败无需处理 */ }
+            try { _instanceMutex?.Dispose(); } catch { /* 退出路径：句柄随进程回收，Dispose 失败不影响退出 */ }
             base.OnExit(e);
         }
     }

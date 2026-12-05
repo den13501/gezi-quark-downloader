@@ -203,12 +203,12 @@ namespace GeZi
             //   ⚠️ 不改成「只露 10 条」：快照是用户已经滚出来的那些，截断会让内容丢失。
             //   ⚠️ 同步执行、中间没有 await，解绑窗口内不会有别的 UI 代码插进来。
             var boundSrc = FileList != null ? FileList.ItemsSource : null;
-            try { if (FileList != null) FileList.ItemsSource = null; } catch { }
+            try { if (FileList != null) FileList.ItemsSource = null; } catch { /* 解绑 ItemsSource 只是为了一次性填满减少重排；失败时仍在原绑定上逐条 Add，只是退回旧的慢路径，快照内容一条不少。 */ }
 
             _files.Clear();
             foreach (var f in s.Files) _files.Add(f);
 
-            try { if (FileList != null) FileList.ItemsSource = boundSrc ?? _files; } catch { }
+            try { if (FileList != null) FileList.ItemsSource = boundSrc ?? _files; } catch { /* ItemsSource 赋值只是换引用、不会因集合内容抛；万一失败，_files 数据完好，下一次 ApplyNav 会用 _files 重新绑定。 */ }
 
             _curFid = s.CurFid ?? "0";
 
@@ -356,7 +356,7 @@ namespace GeZi
             _panShareRef = null;
             if (_panProvider != null)
             {
-                try { _panProvider.Dispose(); } catch { }
+                try { _panProvider.Dispose(); } catch { /* 换分享前释放旧的 _panProvider；Dispose 失败不影响随后置 null 和新分享解析，旧 provider 不再被引用。 */ }
                 _panProvider = null;
             }
 
@@ -407,7 +407,7 @@ namespace GeZi
             //    现在分享用独立的 _shareClient：当前账号本来就是夸克就直接复用，不新建。
             if (_shareClient != null)
             {
-                try { _shareClient.Dispose(); } catch { }
+                try { _shareClient.Dispose(); } catch { /* _shareClient 马上被替换或重建；Dispose 失败只会留下无引用客户端，不影响当前 _client（登录账号）。 */ }
                 _shareClient = null;
             }
             if (_client == null || _client.Kind != parseKind)
@@ -476,7 +476,7 @@ namespace GeZi
                 NoticeParse("该分享需要提取码，请在提取码框填写后重试");
                 if (PassBox != null)
                 {
-                    try { PassBox.Focus(); } catch { }
+                    try { PassBox.Focus(); } catch { /* 提取码框已经加载出来，Focus 只影响光标位置；聚焦失败时用户点一下输入框即可，需要提取码的业务分支已正常提示。 */ }
                 }
             }
             catch (Exception ex)
@@ -758,7 +758,7 @@ namespace GeZi
             if (!string.IsNullOrEmpty(_fileFilter))
             {
                 _fileFilter = "";
-                try { FileFilterBox.Text = ""; } catch { }
+                try { FileFilterBox.Text = ""; } catch { /* _fileFilter 已在上一行清空，过滤结果不再包含旧词；这里只是把筛选框的显示文字清掉，失败时框里留着旧词但列表已按空筛选铺开。 */ }
             }
 
             _files.Clear();
@@ -784,7 +784,10 @@ namespace GeZi
                 if (sv.ScrollableHeight - sv.VerticalOffset > sv.ViewportHeight) return;
                 LoadMoreItems();
             }
-            catch { }
+            catch
+            {
+                // 滚动加载只是增量优化：失败时已露出的条目仍在，用户再滚一下就会重新触发，目录数据与 _curDir 不受影响。
+            }
         }
 
 
@@ -849,7 +852,10 @@ namespace GeZi
                     if (FileEmptyText != null)
                         FileEmptyText.Text = "目录加载失败：" + ErrorText.Describe(ex) + "，可以点右上角「刷新」重试。";
                 }
-                catch { }
+                catch
+                {
+                    // 真正的失败原因已经通过 Log 记录；这里只是把原因写进空状态区，写不进去也不影响 finally 里的 _loadingDir=false 与 SetBusy(false)。
+                }
             }
             finally
             {
@@ -1134,10 +1140,15 @@ namespace GeZi
             {
                 // 必须异步关：Opened 事件里直接 IsOpen=false 会被 WPF 重新打开。
                 e.Handled = true;
-                cm.Dispatcher.BeginInvoke(new Action(() =>
-                {
-                    try { cm.IsOpen = false; } catch { }
-                }), System.Windows.Threading.DispatcherPriority.Background);
+                // 🚨 2026-12-05：原来写反了 —— BeginInvoke(delegate, args) 这个重载会把
+                //    DispatcherPriority 当成**委托参数**传进去，执行时抛 TargetParameterCountException，
+                //    这一段从来没跑过。正确重载是 BeginInvoke(priority, delegate)。
+                cm.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background,
+                    new Action(() =>
+                    {
+                        // 菜单已关不掉不影响后续：右键菜单已收起，IsOpen 失败只留一个不可见菜单，下次打开会重算
+                        try { cm.IsOpen = false; } catch { }   // 菜单已关，关不掉不影响后续
+                    }));
             }
         }
 
@@ -1250,7 +1261,10 @@ namespace GeZi
                                 stillThere.Add(it.Name);
                     }
                 }
-                catch { }
+                catch
+                {
+                    // 回读校验只是提示「删了还在」的附加检查；读不到 _curDir 就当没有残留，删除本身已被网盘受理，用户可点刷新确认。
+                }
                 if (stillThere.Count > 0)
                 {
                     Log("删除已提交，但列表里仍显示 " + stillThere.Count + " 项："
@@ -1357,7 +1371,10 @@ namespace GeZi
                     DrivePathScroll.ScrollToRightEnd();
                 }
             }
-            catch { }
+            catch
+            {
+                // 面包屑是纯显示，这一轮可能只画出前几节；_fidStack、_pathList、_curFid 都已更新，下一次导航或刷新会清空重画。
+            }
         }
 
 
@@ -1516,7 +1533,10 @@ namespace GeZi
                     if (fids.All(f => existing.Contains(f)))
                         return fids;
                 }
-                catch { }
+                catch
+                {
+                    // 这轮列目录只是确认转存结果可见，失败就等下一轮（共 6 轮、逐步退避）；即使全失败也返回原 fids，调用方按原路径继续。
+                }
             }
             return fids;
         }
@@ -1681,12 +1701,15 @@ namespace GeZi
                     long sum = 0;
                     foreach (string f in Directory.GetFiles(path, "*", SearchOption.AllDirectories))
                     {
-                        try { sum += new FileInfo(f).Length; } catch { }
+                        try { sum += new FileInfo(f).Length; } catch { /* 单个文件读不到大小就跳过不计，求和只用于日志里的体积估算，不影响删除或续传决策。 */ }
                     }
                     return sum;
                 }
             }
-            catch { }
+            catch
+            {
+                // 整个路径读不了就返回 0，调用方只用它写日志，删文件与任务状态都不依赖这个数字。
+            }
             return 0;
         }
 
@@ -1736,7 +1759,10 @@ namespace GeZi
             // 收尾再补一刀：万一中途又被取消流程写回来，最后再删一次。
             // 这一刀是幂等的，文件不存在时 File.Delete 不会抛。
             try { if (File.Exists(dest + ".geziresume")) File.Delete(dest + ".geziresume"); }
-            catch { }
+            catch
+            {
+                // 收尾补删是幂等的尽力而为：主循环已连续两轮确认目标与 .geziresume 不存在；这里删不掉最多残留一个续传文件，不影响任务行移除。
+            }
 
             // 日志尽量只有一行（用户要求：「日志上只会显示已成功删除本地文件XXX」）。
             // 出问题时才追加说明 —— 那种情况必须让用户看到。
@@ -1806,7 +1832,7 @@ namespace GeZi
             //  播放器只会甩一句「无法播放此文件」，用户很容易误以为文件坏了、白删重下。
             //  → 先看一眼实际长度：还是空的就直接说清楚，别把播放器的报错丢给用户。
             long curSize = 0;
-            try { curSize = new System.IO.FileInfo(dest).Length; } catch { }
+            try { curSize = new System.IO.FileInfo(dest).Length; } catch { /* 读不到长度就按 0 处理，走下面「文件还没下到能播放的部分」提示；File.Exists 刚检查过，用户稍后重试即可，不会误删文件。 */ }
             if (curSize <= 0)
             {
                 Log("这个文件目前是 0 字节，还没到能播放的程度：" + dest);
@@ -2009,7 +2035,10 @@ namespace GeZi
                     "打开「关于 → 检查更新」查看更新说明并下载" + size, null);
                 Log("发现新版本 v" + m.Version + "（" + m.TagName + "）— 可在「关于」页点击「检查更新」。");
             }
-            catch { }
+            catch
+            {
+                // 更新提示只是附加通知；气泡或日志失败不影响版本检查结果本身，「关于 → 检查更新」仍可手动看到同一版本信息。
+            }
         }
 
 
@@ -2021,7 +2050,10 @@ namespace GeZi
                 if (Directory.Exists(path)) Directory.Delete(path, true);
                 else if (File.Exists(path)) File.Delete(path);
             }
-            catch { }
+            catch
+            {
+                // 调用方删完都会用 File.Exists 或 Directory.Exists 复核并计入 failed（或登记重启后删除），这里再抛只会打断整批清理。
+            }
         }
 
 
@@ -2146,7 +2178,10 @@ namespace GeZi
                 _syncingNav = true;
                 Tabs.SelectedIndex = i;
             }
-            catch { }
+            catch
+            {
+                // _syncingNav 在 finally 里复位，同步失败不会卡死双向联动；用户再点一次导航会重新同步 Tabs.SelectedIndex。
+            }
             finally { _syncingNav = false; }
             RefreshLogViewIfStale();
         }
@@ -2164,7 +2199,10 @@ namespace GeZi
                 _syncingNav = true;
                 NavList.SelectedIndex = i;
             }
-            catch { }
+            catch
+            {
+                // 这次同步失败只是侧栏选中项没跟上，finally 已复位 _syncingNav，下一次切换会补上，页面内容不受影响。
+            }
             finally { _syncingNav = false; }
             RefreshLogViewIfStale();
         }
@@ -2194,7 +2232,10 @@ namespace GeZi
                 if (_logViewDirty)
                     FlushLogs();
             }
-            catch { }
+            catch
+            {
+                // 日志视图补刷只是显示层；失败时 _logViewDirty 仍为 true，下一次 200ms 心跳 FlushLogs 会再刷。
+            }
         }
     }
 }

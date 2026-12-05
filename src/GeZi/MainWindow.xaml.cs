@@ -847,7 +847,7 @@ namespace GeZi
             _logPurgeTimer = new System.Windows.Threading.DispatcherTimer(
                 TimeSpan.FromHours(6),
                 System.Windows.Threading.DispatcherPriority.Background,
-                (s, e) => { try { LogStore.PurgeOldLogs(); } catch { } },
+                (s, e) => { try { LogStore.PurgeOldLogs(); } catch { /* LogStore.PurgeOldLogs 内部整段 try/catch（每份文件的占用/权限也都单独跳过），不会外抛；6 小时后的下一次 Tick 会重试。 */ } },
                 Dispatcher);
             _logPurgeTimer.Start();
 
@@ -934,36 +934,36 @@ namespace GeZi
             // 只会发现「未完成任务和历史记录都空了」，完全不知道发生了什么。
             HistoryStore.LogSink = msg =>
             {
-                try { Log(msg); } catch { }
+                try { Log(msg); } catch { /* LogSink 是给 HistoryStore 这类无 UI 依赖的类回调用的，契约要求绝不抛；Log 走 EnqueueLog，链路自身已兜底。 */ }
             };
             AdvisorStore.LogSink = msg =>
             {
-                try { Log(msg); } catch { }
+                try { Log(msg); } catch { /* 同上：AdvisorStore 的提示走 Log→EnqueueLog，自带 try/catch；丢一行界面日志不影响风控建议的采集。 */ }
             };
             FavoriteStore.LogSink = msg =>
             {
-                try { Log(msg); } catch { }
+                try { Log(msg); } catch { /* 同上：FavoriteStore 的提示走 Log→EnqueueLog；收藏数据的读写不依赖这条提示。 */ }
             };
             // 2026-12-04：续传文件的读写失败原来全是裸 catch ——
             // 「续传凭空消失」在日志里没有任何痕迹。走 LogDetail（详细视图 + 落盘），
             // 不往简单视图里刷：绝大多数会话里它是空的。
             GeZi.DownloadEngine.Resume.FileResumeStore.LogSink = msg =>
             {
-                try { LogDetail(msg); } catch { }
+                try { LogDetail(msg); } catch { /* LogDetail 直接转 EnqueueLog（自带 try/catch）；续传存储的这条提示丢了只是少一行详细日志，续传文件本身由 FileResumeStore 自己兜底。 */ }
             };
             // 夸克/UC 的重试与限流排队：为什么「今天这家特别慢」，这几行能直接回答。
             GeZi.Providers.Quark.QuarkSession.DiagSink = msg =>
             {
-                try { LogDetail(msg); } catch { }
+                try { LogDetail(msg); } catch { /* LogDetail 走 EnqueueLog 已兜底；夸克会话的诊断行丢了不影响重试与限流排队。 */ }
             };
             // 阿里/迅雷批量取链的部分失败（并发化后失败被隔离，不能变成静默）。
             GeZi.Providers.Aliyun.AliyunClient.DiagSink = msg =>
             {
-                try { LogDetail(msg); } catch { }
+                try { LogDetail(msg); } catch { /* LogDetail 走 EnqueueLog 已兜底；阿里批量取链的部分失败仍由调用点自己上报，不靠这条 sink。 */ }
             };
             GeZi.Providers.Xunlei.XunleiClient.DiagSink = msg =>
             {
-                try { LogDetail(msg); } catch { }
+                try { LogDetail(msg); } catch { /* LogDetail 走 EnqueueLog 已兜底；迅雷诊断行丢了不影响取链与 captcha 流程。 */ }
             };
 
             // 迅雷取码器与「内嵌登录」窗口共用 profile-xunlei（deviceid 必须一致，
@@ -985,7 +985,10 @@ namespace GeZi
                     _settings.XunleiWebDeviceId = dev;
                     SettingsStore.Save(_settings);
                 }
-                catch { }
+                catch
+                {
+                    // SettingsStore.Save 内部从不外抛（失败只记 LastError）；设备号回写失败只是下次启动仍拿旧 deviceid 试错，captcha 会重新申请。
+                }
             };
 
             // 🚨 2026-12-03（T03）：上次因不可写被降级的目录，如果现在恢复可写就切回去。
@@ -1058,7 +1061,10 @@ namespace GeZi
                     if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
                     Activate();
                 }
-                catch { }
+                catch
+                {
+                    // 启动时强制显示/激活只是姿态兜底；失败时从托盘双击仍能拉起窗口（RestoreFromTray 是独立实现）。
+                }
 
                 // 先启动分片清扫（后台线程），再弹续传询问 ——
                 // 清扫只回收"超过阈值没被碰过"的孤儿分片，不会动正在续传的，
@@ -1085,10 +1091,16 @@ namespace GeZi
                 //   表现就是「日志说正在等登录，然后再无下文，续传框永远不弹」。
                 //   现在把整个异步体包进一个真正的 async Task 方法，
                 //   并在最外层兜住所有异常 + 落日志，绝不静默。
-                Dispatcher.BeginInvoke(new Action(() =>
-                {
-                    _ = ShowPendingAfterLoginAsync();
-                }), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                // 🚨🚨 2026-12-05：这个重载写反了 —— BeginInvoke(delegate, args) 把
+                //    DispatcherPriority 当**委托参数**传，执行时抛 TargetParameterCountException。
+                //    后果是 ShowPendingAfterLoginAsync **从来没被调用过**：
+                //    登录后「要不要继续未完成任务」的询问永远不出现。
+                //    正确重载：BeginInvoke(priority, delegate)。
+                Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle,
+                    new Action(() =>
+                    {
+                        _ = ShowPendingAfterLoginAsync();
+                    }));
 
                 // 顺手把「未完成 N」入口点亮（不弹窗，只是让入口在页签行右侧可见）。
                 try { RefreshPendingEntry(); } catch { }
@@ -1096,11 +1108,22 @@ namespace GeZi
                 // 启动检查更新。
                 // 同样推到 ApplicationIdle：先让主窗画出来，后台的事晚一点无所谓。
                 // ⚠️ 全程静默 —— 网络不通/接口改版都不弹窗（理由见 UpdateService 的注释）。
-                Dispatcher.BeginInvoke(new Action(async () =>
-                {
-                    try { await UpdateService.RunStartupCheckAsync(_settings, OnUpdateFound); }
-                    catch { }
-                }), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                // 🚨 2026-12-05：这里原来是 BeginInvoke(delegate, priority) —— 命中
+                //    BeginInvoke(delegate, params object[]) 重载，优先级被当成委托参数，
+                //    执行时抛 TargetParameterCountException。**启动检查更新从来没跑过**
+                //    （更新提示长期失效，且日志里没有任何线索）。
+                //    正确重载：BeginInvoke(priority, delegate)。
+                Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle,
+                    new Action(async () =>
+                    {
+                        try { await UpdateService.RunStartupCheckAsync(_settings, OnUpdateFound); }
+                        catch (Exception ex)
+                        {
+                            // 启动检查必须静默（不弹窗，理由见 UpdateService），但要落一条 Detail：
+                            // 更新提示长期不出现时，这是唯一能查的线索。
+                            LogDetail("[更新] 启动检查失败: " + ex.GetType().Name + " " + ex.Message);
+                        }
+                    }));
 
                 // 窗口圆角（用户反馈「整个软件窗口四个角太尖了，微微加一些圆角」）。
                 // ⚠️ **必须放在 Loaded 里**：它要拿窗口句柄（HWND），
@@ -1211,10 +1234,13 @@ namespace GeZi
                             {
                                 Dispatcher.BeginInvoke(new Action(() =>
                                 {
-                                    try { UpdateLoginPendingUi(); } catch { }
+                                    try { UpdateLoginPendingUi(); } catch { /* UpdateLoginPendingUi 内部自己 try/catch，且每次调用都按 _startupLoginTask/IsLoggedInAny 现算；异常到不了这里。 */ }
                                 }));
                             }
-                            catch { }
+                            catch
+                            {
+                                // ContinueWith 在窗口已销毁时 BeginInvoke 会抛；跳过这一次 UI 刷新即可，登录任务本身已结束。
+                            }
                         }, System.Threading.Tasks.TaskScheduler.Default);
                     }
                 }

@@ -101,7 +101,10 @@ namespace GeZi
                 };
                 lagThread.Start();
             }
-            catch { }
+            catch
+            {
+                // 诊断线程起不来只是少一路卡顿采样，探针整体可选，主程序照常运行
+            }
 
             try
             {
@@ -110,7 +113,10 @@ namespace GeZi
                     _ => Report(DescribeResources()),
                     null, 10 * 1000, SampleIntervalMs);
             }
-            catch { }
+            catch
+            {
+                // 资源采样定时器建不起来只是少一路内存与句柄报告，不影响任何业务逻辑
+            }
         }
 
         /// <summary>包住一个 UI 操作计时：超过阈值记一条，并把名字留给卡顿报告。</summary>
@@ -227,10 +233,23 @@ namespace GeZi
 
                     try
                     {
-                        _dispatcher.Invoke(
-                            DispatcherPriority.Send,
-                            (Action)(() => { }),
-                            TimeSpan.FromMilliseconds(ProbeTimeoutMs));
+                        // 🚨 2026-12-05：原来是 Invoke(priority, (Action)(() => {}), TimeSpan) ——
+                        //    命中 Invoke(priority, delegate, object) 重载，把 TimeSpan 当成
+                        //    **委托参数**传，执行时抛 TargetParameterCountException（不是 TimeoutException），
+                        //    于是 LagWatch 永远判不出「卡顿」，超时探测形同虚设。
+                        //    改成显式等待 DispatcherOperation：超时才 Abort 并抛 TimeoutException。
+                        var probe = _dispatcher.InvokeAsync((Action)(() => { }),
+                            DispatcherPriority.Send);
+                        // Wait(TimeSpan) 返回 DispatcherOperationStatus（.NET Framework 签名），
+                        // 不是 bool：Completed=已跑完，Executing=已经开始跑（都说明界面有响应）。
+                        var probeStatus = probe.Wait(TimeSpan.FromMilliseconds(ProbeTimeoutMs));
+                        if (probeStatus != DispatcherOperationStatus.Completed
+                            && probeStatus != DispatcherOperationStatus.Executing)
+                        {
+                            // Abort 失败只是空委托留在队列里，下一次探测会重新入队；不能因清理失败而掩盖超时判断
+                            try { probe.Abort(); } catch { }   // 探测用空委托，Abort 失败无副作用
+                            throw new TimeoutException("UI 线程超过 " + ProbeTimeoutMs + "ms 无响应");
+                        }
 
                         if (lagging)
                         {
