@@ -2027,12 +2027,45 @@
                                                 <TextBlock Grid.Column="0" Text="单文件并发连接数"
                                                            Style="{StaticResource SettingsRowLabel}"/>
                                                 <StackPanel Grid.Column="1">
-                                                    <Button x:Name="PerPanThreadsButton" Content="网盘线程设置"
-                                                            MinWidth="150" Height="34" Padding="16,0"
-                                                            HorizontalAlignment="Left"
-                                                            Style="{StaticResource SecondaryButton}"
-                                                            Click="OnGuardedPerPanThreadsClick"
-                                                            ToolTip="给夸克 / UC / 阿里云盘 / 迅雷分别设置并发连接数。"/>
+                                                    <!-- 2026-12-05：按钮换成四段网盘选择器。
+                                                         每段点一下：该段反色（选中）+ 打开该网盘的单家连接数弹窗。
+                                                         高 34 与原按钮一致，行高不变；反色用 TextPrimaryBrush/SurfaceBrush，
+                                                         亮色=黑底白字、暗色=白底深字，两套主题都对比。 -->
+                                                    <Border CornerRadius="9" BorderThickness="1"
+                                                            BorderBrush="{DynamicResource BorderBrushSoft}"
+                                                            Background="{DynamicResource SurfaceBrush}"
+                                                            Height="34" HorizontalAlignment="Left">
+                                                        <Grid>
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="88"/>
+                                                                <ColumnDefinition Width="1"/>
+                                                                <ColumnDefinition Width="88"/>
+                                                                <ColumnDefinition Width="1"/>
+                                                                <ColumnDefinition Width="88"/>
+                                                                <ColumnDefinition Width="1"/>
+                                                                <ColumnDefinition Width="88"/>
+                                                            </Grid.ColumnDefinitions>
+                                                            <RadioButton x:Name="PanThreadQuarkRadio" Grid.Column="0" Content="夸克"
+                                                                         GroupName="PanThreads" Style="{StaticResource PanThreadSegment}"
+                                                                         Checked="OnPerPanSegmentChecked"
+                                                                         AutomationProperties.Name="夸克网盘连接数"/>
+                                                            <Border Grid.Column="1" Background="{DynamicResource BorderBrushSoft}" Margin="0,7"/>
+                                                            <RadioButton x:Name="PanThreadUcRadio" Grid.Column="2" Content="UC"
+                                                                         GroupName="PanThreads" Style="{StaticResource PanThreadSegment}"
+                                                                         Checked="OnPerPanSegmentChecked"
+                                                                         AutomationProperties.Name="UC 网盘连接数"/>
+                                                            <Border Grid.Column="3" Background="{DynamicResource BorderBrushSoft}" Margin="0,7"/>
+                                                            <RadioButton x:Name="PanThreadAliyunRadio" Grid.Column="4" Content="阿里"
+                                                                         GroupName="PanThreads" Style="{StaticResource PanThreadSegment}"
+                                                                         Checked="OnPerPanSegmentChecked"
+                                                                         AutomationProperties.Name="阿里云盘连接数"/>
+                                                            <Border Grid.Column="5" Background="{DynamicResource BorderBrushSoft}" Margin="0,7"/>
+                                                            <RadioButton x:Name="PanThreadXunleiRadio" Grid.Column="6" Content="迅雷"
+                                                                         GroupName="PanThreads" Style="{StaticResource PanThreadSegment}"
+                                                                         Checked="OnPerPanSegmentChecked"
+                                                                         AutomationProperties.Name="迅雷云盘连接数"/>
+                                                        </Grid>
+                                                    </Border>
                                                 </StackPanel>
                                             </Grid>
 
@@ -2214,8 +2247,8 @@
                                                 </Border>
                                             </Grid>
                                             <TextBlock FontSize="12" TextWrapping="Wrap"
-                                                       Foreground="{DynamicResource TextTertiaryBrush}"
-                                                       Text="大文件预取多条直链并分流，减少单链限速。"/>
+                                                       Foreground="{DynamicResource WarningBrush}"
+                                                       Text="多链分流提速，但会多打取链接口，可能触发风控。"/>
                                         </StackPanel>
                                     </Border>
                                     <Border Style="{StaticResource SettingsCard}"

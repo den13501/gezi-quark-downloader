@@ -435,6 +435,9 @@ namespace GeZi
                 ClipboardAutoParseCheck.IsChecked = _settings.ClipboardAutoParse;
                 // 跟随系统代理（默认关 = 直连）
                 UseSystemProxyCheck.IsChecked = _settings.UseSystemProxy;
+                // 四段网盘选择器：默认停在夸克（只决定"要调哪家"，不影响下载行为）。
+                PanThreadQuarkRadio.IsChecked = true;
+
                 // 链接池换链加速（默认关）：AltLinks >= 2 视为开启。
                 // 两段单选必须显式各设一次，否则两段都不选中、滑块会停在错误位置。
                 if (_settings.AltLinks >= 2)
@@ -495,104 +498,102 @@ namespace GeZi
 
 
         /// <summary>
-        /// 2026-11-05：「四网盘分别设置」弹窗。
-        ///
-        /// <para>
-        /// 🚨 2026-11-07：设置页的全局并发下拉已删，这里成了唯一的连接数设置入口。
-        /// 每家一个下拉，**直接显示当前生效的连接数**（没有「跟随全局」占位项）：
-        /// 没单独改过就显示按各家上限取好的默认值，改过就显示改过的值。
-        /// 选完立刻写进 Settings、走 <see cref="ApplySettings"/> 落盘并重建调度器，与其它设置项同一条路径。
-        /// 「恢复默认」把四家重置为 <c>DefaultThreadsFor</c> 的默认值。
-        /// </para>
-        /// <para>
-        /// ⚠️ 服务端硬上限（迅雷 16 / 阿里 64 / UC 256）由 <c>ThreadsFor</c> 保留，
-        /// 这里只是让用户能**调低**或按网盘区分，不能突破阈值搞挂下载。
-        /// </para>
+        /// 点四段网盘选择器的某一段：该段自己反色（RadioButton 模板），
+        /// 然后打开**这一家**的连接数弹窗。只决定「要调哪家」，不改变任何下载行为。
         /// </summary>
-        private void OnPerPanThreadsClick(object sender, RoutedEventArgs e)
+        private void OnPerPanSegmentChecked(object sender, RoutedEventArgs e)
         {
-            // 🚨 2026-11-07 重做为现代简约风：
-            //   旧版是「一段长说明 + 4 行裸 Grid + 按钮行」，信息挤、层次弱。
-            //   新版：标题 + 一行短说明 + 一张 Card 包住四行（名称 / 说明 / 下拉三栏），
-            //   留白充足、颜色全部走主题资源，不手写任何色值。
+            if (_applyingSettings) return;
+            if (BlockSettingsWhenBusy(sender)) return;
+
+            PanKind kind = PanKind.Quark;
+            if (ReferenceEquals(sender, PanThreadUcRadio)) kind = PanKind.Uc;
+            else if (ReferenceEquals(sender, PanThreadAliyunRadio)) kind = PanKind.Aliyun;
+            else if (ReferenceEquals(sender, PanThreadXunleiRadio)) kind = PanKind.Xunlei;
+
+            OpenPerPanThreadsDialog(kind);
+        }
+
+        /// <summary>四段选择器/弹窗里用的网盘全名。</summary>
+        private static string PanThreadsNameOf(PanKind kind)
+        {
+            switch (kind)
+            {
+                case PanKind.Uc: return "UC 网盘";
+                case PanKind.Aliyun: return "阿里云盘";
+                case PanKind.Xunlei: return "迅雷云盘";
+                default: return "夸克网盘";
+            }
+        }
+
+        /// <summary>每家一句「为什么要这么设」的说明（与旧四家弹窗同一套文案）。</summary>
+        private static string PanThreadsHintOf(PanKind kind)
+        {
+            switch (kind)
+            {
+                case PanKind.Uc: return "单 IP 总带宽约 7~8 MB/s";
+                case PanKind.Aliyun: return "单 IP 约 2.5 MB/s 硬限速";
+                case PanKind.Xunlei: return "16 路以上易 503，降到 8 路常常更快";
+                default: return "按连接限速，加连接线性有效";
+            }
+        }
+
+        /// <summary>
+        /// 单家网盘连接数弹窗（2026-12-05 从「四家挤一屏」改成一个网盘一窗）。
+        /// 下拉候选仍按当前速度档位过滤；选中即写盘，与主设置页「改动即时生效」一致。
+        /// </summary>
+        private void OpenPerPanThreadsDialog(PanKind kind)
+        {
+            string name = PanThreadsNameOf(kind);
+            string hintText = PanThreadsHintOf(kind);
+
             var dlg = new Window
             {
                 Owner = this,
-                Title = "四网盘连接数",
+                Title = name + "连接数",
                 ResizeMode = ResizeMode.NoResize,
                 WindowStartupLocation = WindowStartupLocation.CenterOwner,
             };
-            // 🚨 2026-11-07 修「下方控件被盖住不完整」：
-            //   原高度 360 的内容区放不下「标题 + 说明 + 4 行(每行34+14) + 卡片内边距 + 按钮行」，
-            //   底部按钮行被挤出可视区。加高到 440，并让卡片行(Row 2)=Star 自适应、按钮行固定在底部。
-            // 🚨 2026-11-08 第二次修正：窗口 440 → 340。
-            //   440 是「标题 + 说明 + 卡片 + 按钮」四行估出来的，但标题是重复的
-            //   （见下），且卡片行用了 Star 把四行网盘拉满整卡，多出约 150px 死白。
-            //   删掉重复标题 + 卡片贴内容（Auto）后，实际内容 ≈ 340，窗口跟着收。
-            // 🚨🚨 2026-11-08 第五次修正：窗口 370 → 350。
-            //   精确内容高：上边距 20 + hint(单行 19 + 下距 12) + card(内边距 18×2 + 四行 34+4×14 ≈ 228)
-            //   + btns(32 + 上距 14) + 下边距 20 ≈ 305。
-            //   370 时底部多出约 25px 死白。收到 350（可用 310）留 5px 呼吸，刚好不挡也不空。
-            //   ⚠️ 前提：hint 必须**单行**（两行会撑高 19px、又会挡按钮），所以下方文字已缩短。
-            DialogChrome.StyleWindow(dlg, 460, 350);
+            DialogChrome.StyleWindow(dlg, 420, 250);
 
             var root = DialogChrome.DialogRoot();
-            // 🚨 2026-11-08 修「标题画两遍」：`StyleWindow` 的窗口标题已经画在自绘标题栏里，
-            //   内容区不能再调 `PageTitle`（DialogChrome.cs 注释明确写过这条规矩，
-            //   本弹窗是漏网之鱼）。删掉 title 行，hint / card / btns 依次上移一行。
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });   // hint
-            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });   // card（贴内容）
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });   // card
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });   // btns
 
-            var hint = DialogChrome.Hint("默认已按各家服务端上限取好，可单独调整；选太高会自动降下来。", 0, 12);
+            var hint = DialogChrome.Hint(hintText, 0, 12);
             hint.TextWrapping = TextWrapping.Wrap;
             Grid.SetRow(hint, 0);
             root.Children.Add(hint);
 
-            var rows = new StackPanel { Margin = new Thickness(0, 0, 0, 0) };
+            int[] presets = kind == PanKind.Xunlei
+                ? SpeedTier.VisiblePresets(XunleiThreadPresets, _settings.SpeedTier)
+                : SpeedTier.VisiblePresets(ThreadPresets, _settings.SpeedTier);
+
+            var rows = new StackPanel();
             var boxes = new Dictionary<PanKind, ComboBox>();
-
-            // 🚨 2026-11-08：下拉候选必须按当前速度档位的天花板过滤，
-            //    否则「标准」档下用户还能在下拉里选到 4096，等于档位形同虚设。
-            //    VisiblePresets 至少会返回一项（最小那档），不会出现空下拉。
-            int[] presets = SpeedTier.VisiblePresets(ThreadPresets, _settings.SpeedTier);
-            // 🚨 2026-11-22：迅雷单独一份候选（多出 6 / 8 两档），其余三家仍用通用档位。
-            //   每家的下拉、初值、恢复默认、写盘都必须用**自己那份**数组，
-            //   漏一处就会出现「下拉显示 8、实际写进去 16」这种静默错位。
-            int[] xunleiPresets = SpeedTier.VisiblePresets(XunleiThreadPresets, _settings.SpeedTier);
-            var presetsOf = new Dictionary<PanKind, int[]>
-            {
-                { PanKind.Quark, presets },
-                { PanKind.Uc, presets },
-                { PanKind.Aliyun, presets },
-                { PanKind.Xunlei, xunleiPresets },
-            };
-
-            AddPerPanRow(rows, boxes, presets, PanKind.Quark, "夸克网盘", "按连接限速，加连接线性有效");
-            AddPerPanRow(rows, boxes, presets, PanKind.Uc, "UC 网盘", "单 IP 总带宽约 7~8 MB/s");
-            AddPerPanRow(rows, boxes, presets, PanKind.Aliyun, "阿里云盘", "单 IP 约 2.5 MB/s 硬限速");
-            AddPerPanRow(rows, boxes, xunleiPresets, PanKind.Xunlei, "迅雷云盘", "16 路以上易 503，降到 8 路常常更快");
+            AddPerPanRow(rows, boxes, presets, kind, name, hintText);
 
             var card = DialogChrome.Card(rows);
             Grid.SetRow(card, 1);
             root.Children.Add(card);
 
-            // 🚨 2026-11-07：下拉里已没有「跟随全局」占位项，直接显示各家**当前生效**的连接数
-            //    （单独改过就显示改过的值，没改过就显示按各家上限取好的默认值）。
-            // 🚨 2026-11-08：档位可能把候选列表截短了，所以这里按**过滤后的 presets** 找最近项；
-            //    先赋初值、后面才挂 SelectionChanged 事件，所以不会误触发写盘。
-            foreach (var kv in boxes)
-                kv.Value.SelectedIndex = PresetIndexIn(presetsOf[kv.Key], ThreadsFor(kv.Key));
+            ComboBox box = boxes[kind];
+            box.SelectedIndex = PresetIndexIn(presets, ThreadsFor(kind));
+            box.SelectionChanged += (s2, e2) =>
+            {
+                if (box.SelectedIndex < 0 || box.SelectedIndex >= presets.Length) return;
+                WritePerPanThreads(kind, presets[box.SelectedIndex]);
+            };
 
             var resetBtn = DialogChrome.SecondaryButton("恢复默认");
-            resetBtn.ToolTip = "把四家网盘的连接数恢复成按各家上限取好的默认值";
+            resetBtn.ToolTip = "恢复成按这家服务端上限取好的默认值";
             var okBtn = DialogChrome.PrimaryButton("完成");
             okBtn.MinWidth = 96;
 
             resetBtn.Click += (s2, e2) =>
             {
-                foreach (var kv in boxes)
-                    kv.Value.SelectedIndex = PresetIndexIn(presetsOf[kv.Key], DefaultThreadsFor(kv.Key));
+                box.SelectedIndex = PresetIndexIn(presets, DefaultThreadsFor(kind));
             };
             okBtn.Click += (s2, e2) => { dlg.Close(); };
 
@@ -602,26 +603,6 @@ namespace GeZi
             root.Children.Add(btns);
 
             dlg.Content = root;
-
-            // 每个下拉改动都即时写盘，与主设置页「选中即生效」保持一致。
-            // 用闭包捕获 PanKind，避免循环变量被最后一项覆盖。
-            foreach (var kv in boxes)
-            {
-                PanKind kind = kv.Key;
-                ComboBox box = kv.Value;
-                box.SelectionChanged += (s2, e2) =>
-                {
-                    // 🚨 2026-11-08：索引对的是**按档位过滤后**的 presets，不是全局 ThreadPresets。
-                    // 🚨 2026-11-22：而且必须是**这一家自己**那份（迅雷多 6/8 两档）。
-                    int[] own = presetsOf[kind];
-                    if (box.SelectedIndex < 0 || box.SelectedIndex >= own.Length) return;
-                    // 🚨 2026-11-07：没有「跟随全局」占位项了，索引直接对应档位。
-                    //    选中即写 per-pan 覆盖值（迅雷/阿里等仍会被 ThreadsFor 的上限夹住）。
-                    int val = own[box.SelectedIndex];
-                    WritePerPanThreads(kind, val);
-                };
-            }
-
             dlg.ShowDialog();
         }
 

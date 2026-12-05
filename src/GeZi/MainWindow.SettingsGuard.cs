@@ -97,7 +97,7 @@ namespace GeZi
                 || ReferenceEquals(control, OutDirBox)
                 || ReferenceEquals(control, AutoCleanCheck)
                 || ReferenceEquals(control, UseSystemProxyCheck)
-                || ReferenceEquals(control, PerPanThreadsButton);
+                || ReferenceEquals(control, PanThreadQuarkRadio);
         }
 
         /// <summary>
@@ -192,14 +192,6 @@ namespace GeZi
             if (_applyingSettings) return;
             if (BlockSettingsWhenBusy(sender)) return;
             OnUseSystemProxyChanged(sender, e);
-        }
-
-
-        /// <summary>「四家网盘分别设置」按钮 —— 弹窗前就拦，别让用户白开一个弹窗。</summary>
-        private void OnGuardedPerPanThreadsClick(object sender, RoutedEventArgs e)
-        {
-            if (BlockSettingsWhenBusy(sender)) return;
-            OnPerPanThreadsClick(sender, e);
         }
 
 
