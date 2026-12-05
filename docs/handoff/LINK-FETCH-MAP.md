@@ -207,11 +207,11 @@
 
 **改哪些文件**
 
-- 新增 `src/GeZi.Providers/Shared/LinkFetchPipeline.cs`
+- 新增 `GeZi.Providers/Shared/LinkFetchPipeline.cs`（S2 待建）
   - `LinkFetchOptions { int[] Delays = {0,800,1600,3000,5000}; int BatchSize = 20; int Concurrency = 4; int SingleRetryMax = 30; int SingleRetryDelayMs = 150; }`
   - `LinkFetchResult { Dictionary<string,DownloadLink> Links; Dictionary<string,string> Failures; int Cached; }`
   - `RunAsync(IList<LinkTarget> targets, Func<IReadOnlyList<LinkTarget>, CancellationToken, Task<List<DownloadLink>>> fetch, Func<string,DownloadLink> cacheGet, Action<DownloadLink> cachePut, Action<string> detail, Action<string> log, LinkFetchOptions options, CancellationToken ct)`
-- 把 `MainWindow.xaml.cs:1702-1707` 的私有 `LinkTarget` 移到 `src/GeZi.Core/Models/LinkTarget.cs`（字段 Fid/Token/Name 不变），删掉嵌套类。
+- 把 `MainWindow.xaml.cs:1702-1707` 的私有 `LinkTarget` 移到 Core 的新文件 `GeZi.Core/Models/LinkTarget.cs`（S2 待建；字段 Fid/Token/Name 不变），删掉嵌套类。
 - `src/GeZi/MainWindow.Download.cs:2057-2210`
   - `FetchUrlsWithRetryAsync` 变成约 20 行装配：构造 options、传 `FetchBatchAsync` 作为 fetcher、传 `LinkCacheForAccount.GetLink/PutLink`、传 `LogDetail/Log`。
 - `tests/GeZi.SelfTest/Program.cs`
@@ -251,7 +251,7 @@
 
 **改哪些文件**
 
-- 新增 `src/GeZi.Providers/Shared/LinkFetchGateway.cs`
+- 新增 `GeZi.Providers/Shared/LinkFetchGateway.cs`（S3 待建）
   - `FetchTransitAsync(QuarkClient transit, IList<LinkTarget> batch, CancellationToken ct)`
   - `FetchQuarkShareAsync(QuarkClient shareClient, string pwdId, string stoken, IList<LinkTarget> batch, CancellationToken ct)`
   - `FetchProviderShareAsync(IPanProvider provider, PanShareRef shareRef, IList<LinkTarget> batch, CancellationToken ct)`
@@ -307,7 +307,7 @@
   - **不碰缓存**（现状）；
   - 外层 `catch { return null; }` `:2374`（这一步不改 F6）。
 - `src/GeZi/MainWindow.Pending.cs:1771-1885`：续传入队的 QuarkOwn / QuarkShare 两支改 gateway；Provider 两支**仍经** `FetchShareLinkForPendingAsync` / `FetchOwnLinkForPendingAsync`（它们带 `Error/NeedLogin/Size` 三件套），只把这两个包装内部的 provider 调用换成 gateway。保留 45 秒 `linkCts`、账号择 client、`p.Size` 回填、`LinkSnapshot` 兜底。
-- 新增 `src/GeZi.Providers/Shared/LinkPick.cs`：`FirstUsable(IEnumerable<DownloadLink>)`，以及 `ApplyHashes` 不做（哈希写回留在 UI，因为写的是 `DownloadItem`/`PendingInfo`）。
+- 新增 `GeZi.Providers/Shared/LinkPick.cs`（S4 待建）：`FirstUsable(IEnumerable<DownloadLink>)`，以及 `ApplyHashes` 不做（哈希写回留在 UI，因为写的是 `DownloadItem`/`PendingInfo`）。
 - `tests/GeZi.SelfTest/Program.cs`：新增 `linkpick.*` 断言。
 
 **调用链变化**
