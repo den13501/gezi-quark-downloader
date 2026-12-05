@@ -26,6 +26,7 @@ using GeZi.DownloadEngine.Framework;
 using GeZi.DownloadEngine.Storage;
 using GeZi.DownloadEngine.Media;
 using GeZi.DownloadEngine.Resume;
+using GeZi.DownloadEngine.Planning;
 using GeZi.Core.Models;
 using GeZi.Core.Support;
 using GeZi.Providers;
@@ -134,6 +135,7 @@ namespace GeZi.SelfTest
         Run("share_probe_classify", TestShareProbeClassify);
         Run("link_route_policy", TestLinkRoutePolicy);
         Run("log_classify", TestLogClassify);
+        Run("download_policy", TestDownloadPolicy);
         Run("link_age_preswitch", TestLinkAgePreswitch);
         Run("pack_redact", TestPackRedactor);
         Run("h2_connections", TestH2Connections);
@@ -5699,6 +5701,72 @@ namespace GeZi.SelfTest
                 !GeZi.Core.Support.LogClassify.IsDiagnosticOnly("")
                 && !GeZi.Core.Support.LogClassify.IsDiagnosticOnly(null),
                 "空/ null 不能判成诊断级（否则一行空白也会被吞进文件）");
+        }
+
+        /// <summary>
+        /// 下载策略快照（2026-12-05）：每网盘并发、档位天花板、全局限速、慢连接下限。
+        /// 这些规则原来直接读可变的 _settings，而且全在 WPF 类里 —— 自检一行都测不到；
+        /// 四家的默认值一旦被谁「顺手统一」，只有真机才看得出来。
+        /// </summary>
+        private static void TestDownloadPolicy()
+        {
+            Func<int, int, int, int, DownloadPolicy> make = (tier, q, uc, ali) =>
+                new DownloadPolicy(1, 3, tier, q, uc, ali, 0, 32, 0, 1, true, true, "", "", null);
+
+            var standard = make(GeZi.Core.Support.SpeedTier.Standard, 0, 0, 0);
+            Check("policy.default.quark", standard.ThreadsFor(PanKind.Quark) == 512,
+                "夸克默认 512（按连接限速，加连接线性有效）");
+            Check("policy.default.uc", standard.ThreadsFor(PanKind.Uc) == 256,
+                "UC 默认 256（单 IP 7~8 MB/s，超 256 掉速）");
+            Check("policy.default.aliyun", standard.ThreadsFor(PanKind.Aliyun) == 64,
+                "阿里默认 64（单 IP 约 2.5~2.7 MB/s）");
+            Check("policy.default.xunlei", standard.ThreadsFor(PanKind.Xunlei) == 16,
+                "迅雷默认 16（单 IP 封 16 条，再多 503）");
+
+            Check("policy.override.wins", make(0, 300, 0, 0).ThreadsFor(PanKind.Quark) == 300,
+                "per-pan 覆盖值优先");
+            Check("policy.override.clamped_by_tier",
+                make(0, 1024, 0, 0).ThreadsFor(PanKind.Quark) == 512,
+                "标准档下 1024 被夹到 512（档位是天花板不是预设）");
+            Check("policy.override.zero_falls_back",
+                make(0, 0, 0, 0).ThreadsOverrideFor(PanKind.Quark) == 0
+                && standard.ThreadsFor(PanKind.Quark) == 512,
+                "覆盖值 0 = 没配过，回落默认");
+
+            Check("policy.tier.boost",
+                make(GeZi.Core.Support.SpeedTier.Boost, 1024, 0, 0).ThreadsFor(PanKind.Quark) == 1024,
+                "输出档天花板 1024");
+            Check("policy.tier.overload",
+                make(GeZi.Core.Support.SpeedTier.Overload, 3000, 0, 0).ThreadsFor(PanKind.Quark) == 3000,
+                "超载档天花板 3000（不是 4096）");
+            Check("policy.tier.ceiling_values",
+                GeZi.Core.Support.SpeedTier.Ceiling(0) == 512
+                && GeZi.Core.Support.SpeedTier.Ceiling(1) == 1024
+                && GeZi.Core.Support.SpeedTier.Ceiling(2) == 3000,
+                "档位天花板本身就是 512/1024/3000");
+
+            Check("policy.slow_floor.quark", DownloadPolicy.SlowFloorFor(PanKind.Quark) == 16 * 1024,
+                "夸克慢连接下限 16 KB/s");
+            Check("policy.slow_floor.uc", DownloadPolicy.SlowFloorFor(PanKind.Uc) == 8 * 1024,
+                "UC 慢连接下限 8 KB/s（16 会触发重连风暴）");
+            Check("policy.slow_floor.aliyun", DownloadPolicy.SlowFloorFor(PanKind.Aliyun) == 8 * 1024,
+                "阿里慢连接下限 8 KB/s（151 次慢重连全卡在 10~12 KB/s）");
+            Check("policy.slow_floor.xunlei", DownloadPolicy.SlowFloorFor(PanKind.Xunlei) == 16 * 1024,
+                "迅雷慢连接下限 16 KB/s");
+
+            Check("policy.speed_cap.zero",
+                new DownloadPolicy(1, 3, 0, 0, 0, 0, 0, 32, 0, 1, true, true, "", "", null)
+                    .TotalSpeedCapBytes == 0,
+                "0 = 不限速（引擎把 <=0 当无上限）");
+            Check("policy.speed_cap.bytes",
+                new DownloadPolicy(1, 3, 0, 0, 0, 0, 0, 32, 1024, 1, true, true, "", "", null)
+                    .TotalSpeedCapBytes == 1048576,
+                "KB/s 换字节/秒：1024 → 1048576");
+
+            Check("policy.parts_dirs.copied",
+                new DownloadPolicy(1, 3, 0, 0, 0, 0, 0, 32, 0, 1, true, true, "", "",
+                    new System.Collections.Generic.List<string> { "a", "", "b" }).PartsDirsKnown.Length == 2,
+                "历史分片目录深拷贝且丢掉空项");
         }
 
         private static void TestAutoRetryPolicy()
