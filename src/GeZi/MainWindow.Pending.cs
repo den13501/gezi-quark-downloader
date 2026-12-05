@@ -2014,128 +2014,14 @@ namespace GeZi
                     }
                 }
 
-                // 统一汇总：跳过几条、分别叫什么，一条日志说清，别让用户猜。
-                if (skipped.Count > 0)
-                {
-                    Log(string.Format("有 {0} 个任务这次没能开始续传：{1}",
-                        skipped.Count, string.Join("、", skipped.Select(s => s.Name).ToArray())));
-                }
-                // 🚨 2026-11-02：阿里/迅雷「缺分享信息」这一类**不是网络问题**，
-                //   是记录本身缺数据（旧版本建的），用户能自己解决 ——
-                //   必须在界面上说清楚「怎么办」，而不是只留一句「续传失败」。
-                if (needReparse.Count > 0)
-                {
-                    Log(string.Format("有 {0} 个阿里/迅雷任务缺分享信息，需要重新解析：{1}",
-                        needReparse.Count, string.Join("、", needReparse.ToArray())));
-                    int rn = needReparse.Count;
-                    // 用**非模态**通知条而不是模态弹窗：
-                    // 用户可能一次恢复十几个任务，为一个「旧记录缺数据」的问题
-                    // 弹窗打断整批续传不划算；通知条照样说清了原因和下一步。
-                    RunOnUi(() => NotifyToast.Show("需要重新解析分享",
-                        string.Format("{0} 个旧任务缺分享信息，回「下载」页重新解析该链接即可接着下（不会重下）", rn),
-                        null));
-                }
-
+                ReportResumeSkips(skipped, needReparse);
                 if (jobs.Count == 0)
                 {
-                    Log("没有任务成功取到直链。");
-                    // 有跳过项时说明记录还在，用户可以从「未完成 N」入口再试一次。
-                    if (skipped.Count > 0)
-                    {
-                        int n = skipped.Count;
-                        // 2026-11-22：这句原来**无条件**说"需要登录对应网盘"，
-                        //   于是取链超时、分享失效、账号判错全被说成"没登录" ——
-                        //   用户明明登着，被告知去登录，重登一遍当然还是失败。
-                        //   现在只有条目里明确是缺登录态时才这么提示。
-                        bool anyLogin = skipped.Any(s => s.NeedLogin);
-                        string why = ResumeBatchRules.JoinDistinctReasons(
-                            skipped.Select(s => s.Reason), 3);
-                        if (anyLogin)
-                        {
-                            NoticeNeedLogin(string.Format(
-                                "这 {0} 个任务需要登录对应网盘才能续传，记录和进度都在，登录后可再试一次", n));
-                        }
-                        else
-                        {
-                            Log("重新取直链失败的原因：" + why);
-                            RunOnUi(() => NotifyToast.Show("这次没能续传",
-                                string.Format("这 {0} 个任务这次没重新取到直链：{1}。"
-                                    + "进度和记录都在，稍后再点「继续下载」就行；一直不行就回「下载」页"
-                                    + "重新解析这个分享，已下载的部分不会重下", n, why),
-                                null));
-                        }
-                    }
+                    ReportNothingResumed(skipped);
                     return;
                 }
-
-                // 2026-11-02 修「夸克续传只有 4 条线程」：
-                //   根因是 alloc 在**取链之前**就按全部任务算好了。用户这次续传 4 个任务，
-                //   其中 3 个阿里分享因缺分享 ID 失败被跳过，只剩 1 个夸克任务；
-                //   但它的 Threads 仍是按"4 个任务里最小的那个"分到的 4 路
-                //   （日志：已按文件大小分配连接数：256、256、4、4）。
-                //   一个 45MB 文件只开 4 条连接，速度被单连接带宽卡死。
-                //   正解：取链结束后，用**实际成功的那批**重新分配一次。
-                // 🚨 2026-11-02：只要**任何一个**任务的大小是取链时才补到的，就要重分配。
-                //   原来只在「成功数 != 总数」时重分配（为了修「3 个失败导致剩下的只拿 4 路」），
-                //   但 Size=0 的任务即使成功取链，也会因为「大小未知」被钉在 4 路 ——
-                //   必须用 knownSizes 里的真实大小重算一次。
-                if (ResumeBatchRules.ShouldReallocateThreads(jobs.Count, tasks.Count, knownSizes.Count))
-                {
-                    // 用「取链拿到的真实大小」优先，没有就退回记录里的大小。
-                    var realSizes = new List<long>(jobs.Count);
-                    foreach (var j in jobs)
-                    {
-                        long sz = 0;
-                        if (j.Pending != null)
-                        {
-                            sz = j.Pending.Size;
-                            // 若这条任务在 knownSizes 里有更准的值，用它
-                            foreach (var kv in knownSizes)
-                            {
-                                if (kv.Key.Fid == j.Pending.Fid && kv.Value > 0)
-                                {
-                                    sz = kv.Value;
-                                    break;
-                                }
-                            }
-                        }
-                        realSizes.Add(sz);
-                    }
-                    // 🚨 2026-11-07：续传批可能混合网盘，重分配也必须**按网盘分桶**
-                    //    （见 AllocateThreadsByPan）。整批用一个 cap 会把迅雷撑爆或把夸克饿死。
-                    var realAlloc = AllocateThreadsByPan(
-                        realSizes,
-                        jobs.Select(j => (PanKind)j.PanKind).ToList());
-                    for (int i = 0; i < jobs.Count; i++)
-                    {
-                        if (i < realAlloc.Length && realAlloc[i] > 0)
-                            jobs[i].Threads = realAlloc[i];
-                    }
-                    LogDetail(string.Format(
-                        "按实际成功续传的 {0} 个任务重新分配连接数：{1}（原预估值是按 {2} 个算的，含已失败的）",
-                        jobs.Count,
-                        string.Join(" / ", realAlloc.Select(x => x.ToString()).ToArray()),
-                        tasks.Count));
-                }
-
-                LogAllocation(alloc);
-                // 一次性加：续传可能一次恢复几十上百条，逐条加会让分组视图反复重排
-                var resumedRows = new List<TaskItem>(jobs.Count);
-                foreach (var job in jobs)
-                    resumedRows.Add(new TaskItem(job, job.Name));
-
-                // 🚨 2026-11-01：这三步**全是 UI 操作**（改 _tasks 集合、刷日志框、
-                //   启动任务并把状态推给界面）。上面有大量 ConfigureAwait(false)，
-                //   到这里很可能已经在线程池线程上 —— 直接调会抛
-                //   InvalidOperationException（"另一个线程拥有该对象"），
-                //   而且是**静默**抛在 async void / 未观察 Task 里，用户只看到
-                //   「任务加进来了但一直排队、没速度」。必须整体切回主线程。
-                RunOnUi(() =>
-                {
-                    AddTaskRows(resumedRows);
-                    Log("已续传 " + jobs.Count + " 个任务。");
-                    RunJobs(jobs);
-                });
+                ReallocateResumeThreads(jobs, knownSizes, tasks.Count);
+                CommitResumedJobs(jobs, alloc);
             }
             finally
             {
@@ -2155,6 +2041,146 @@ namespace GeZi
                 //   ⇒ 所有 UI 操作必须显式回主线程。
                 RunOnUi(() => SetBusy(false));
             }
+        }
+
+        /// <summary>续传批次收尾：把「跳过几条 / 哪些需要重新解析」说清楚（一条日志 + 一条通知条）。</summary>
+        private void ReportResumeSkips(List<SkippedResume> skipped, List<string> needReparse)
+        {
+            // 统一汇总：跳过几条、分别叫什么，一条日志说清，别让用户猜。
+            if (skipped.Count > 0)
+            {
+                Log(string.Format("有 {0} 个任务这次没能开始续传：{1}",
+                    skipped.Count, string.Join("、", skipped.Select(s => s.Name).ToArray())));
+            }
+            // 🚨 2026-11-02：阿里/迅雷「缺分享信息」这一类**不是网络问题**，
+            //   是记录本身缺数据（旧版本建的），用户能自己解决 ——
+            //   必须在界面上说清楚「怎么办」，而不是只留一句「续传失败」。
+            if (needReparse.Count > 0)
+            {
+                Log(string.Format("有 {0} 个阿里/迅雷任务缺分享信息，需要重新解析：{1}",
+                    needReparse.Count, string.Join("、", needReparse.ToArray())));
+                int rn = needReparse.Count;
+                // 用**非模态**通知条而不是模态弹窗：
+                // 用户可能一次恢复十几个任务，为一个「旧记录缺数据」的问题
+                // 弹窗打断整批续传不划算；通知条照样说清了原因和下一步。
+                RunOnUi(() => NotifyToast.Show("需要重新解析分享",
+                    string.Format("{0} 个旧任务缺分享信息，回「下载」页重新解析该链接即可接着下（不会重下）", rn),
+                    null));
+            }
+        }
+
+        /// <summary>续传一条都没成功时的收尾：说清原因、给出下一步（记录与进度都还在）。</summary>
+        private void ReportNothingResumed(List<SkippedResume> skipped)
+        {
+            Log("没有任务成功取到直链。");
+            // 有跳过项时说明记录还在，用户可以从「未完成 N」入口再试一次。
+            if (skipped.Count > 0)
+            {
+                int n = skipped.Count;
+                // 2026-11-22：这句原来**无条件**说"需要登录对应网盘"，
+                //   于是取链超时、分享失效、账号判错全被说成"没登录" ——
+                //   用户明明登着，被告知去登录，重登一遍当然还是失败。
+                //   现在只有条目里明确是缺登录态时才这么提示。
+                bool anyLogin = skipped.Any(s => s.NeedLogin);
+                string why = ResumeBatchRules.JoinDistinctReasons(
+                    skipped.Select(s => s.Reason), 3);
+                if (anyLogin)
+                {
+                    NoticeNeedLogin(string.Format(
+                        "这 {0} 个任务需要登录对应网盘才能续传，记录和进度都在，登录后可再试一次", n));
+                }
+                else
+                {
+                    Log("重新取直链失败的原因：" + why);
+                    RunOnUi(() => NotifyToast.Show("这次没能续传",
+                        string.Format("这 {0} 个任务这次没重新取到直链：{1}。"
+                            + "进度和记录都在，稍后再点「继续下载」就行；一直不行就回「下载」页"
+                            + "重新解析这个分享，已下载的部分不会重下", n, why),
+                        null));
+                }
+            }
+            return;
+    }
+
+        /// <summary>
+        /// 用**实际成功的那批**重排线程：预分配是按全部任务算的，失败几条后会只剩 4 路；
+        /// Size=0 的任务也要用取链时拿到的真实大小重算（否则永远 4 路）。
+        /// </summary>
+        private void ReallocateResumeThreads(List<DownloadJob> jobs,
+            IDictionary<PendingTask, long> knownSizes, int taskCount)
+        {
+            // 2026-11-02 修「夸克续传只有 4 条线程」：
+            //   根因是 alloc 在**取链之前**就按全部任务算好了。用户这次续传 4 个任务，
+            //   其中 3 个阿里分享因缺分享 ID 失败被跳过，只剩 1 个夸克任务；
+            //   但它的 Threads 仍是按"4 个任务里最小的那个"分到的 4 路
+            //   （日志：已按文件大小分配连接数：256、256、4、4）。
+            //   一个 45MB 文件只开 4 条连接，速度被单连接带宽卡死。
+            //   正解：取链结束后，用**实际成功的那批**重新分配一次。
+            // 🚨 2026-11-02：只要**任何一个**任务的大小是取链时才补到的，就要重分配。
+            //   原来只在「成功数 != 总数」时重分配（为了修「3 个失败导致剩下的只拿 4 路」），
+            //   但 Size=0 的任务即使成功取链，也会因为「大小未知」被钉在 4 路 ——
+            //   必须用 knownSizes 里的真实大小重算一次。
+            if (ResumeBatchRules.ShouldReallocateThreads(jobs.Count, taskCount, knownSizes.Count))
+            {
+                // 用「取链拿到的真实大小」优先，没有就退回记录里的大小。
+                var realSizes = new List<long>(jobs.Count);
+                foreach (var j in jobs)
+                {
+                    long sz = 0;
+                    if (j.Pending != null)
+                    {
+                        sz = j.Pending.Size;
+                        // 若这条任务在 knownSizes 里有更准的值，用它
+                        foreach (var kv in knownSizes)
+                        {
+                            if (kv.Key.Fid == j.Pending.Fid && kv.Value > 0)
+                            {
+                                sz = kv.Value;
+                                break;
+                            }
+                        }
+                    }
+                    realSizes.Add(sz);
+                }
+                // 🚨 2026-11-07：续传批可能混合网盘，重分配也必须**按网盘分桶**
+                //    （见 AllocateThreadsByPan）。整批用一个 cap 会把迅雷撑爆或把夸克饿死。
+                var realAlloc = AllocateThreadsByPan(
+                    realSizes,
+                    jobs.Select(j => (PanKind)j.PanKind).ToList());
+                for (int i = 0; i < jobs.Count; i++)
+                {
+                    if (i < realAlloc.Length && realAlloc[i] > 0)
+                        jobs[i].Threads = realAlloc[i];
+                }
+                LogDetail(string.Format(
+                    "按实际成功续传的 {0} 个任务重新分配连接数：{1}（原预估值是按 {2} 个算的，含已失败的）",
+                    jobs.Count,
+                    string.Join(" / ", realAlloc.Select(x => x.ToString()).ToArray()),
+                    taskCount));
+            }
+        }
+
+        /// <summary>续传批次提交：打印预分配、建行、一次性切回 UI 线程把任务加进去并启动。</summary>
+        private void CommitResumedJobs(List<DownloadJob> jobs, int[] alloc)
+        {
+            LogAllocation(alloc);
+            // 一次性加：续传可能一次恢复几十上百条，逐条加会让分组视图反复重排
+            var resumedRows = new List<TaskItem>(jobs.Count);
+            foreach (var job in jobs)
+                resumedRows.Add(new TaskItem(job, job.Name));
+
+            // 🚨 2026-11-01：这三步**全是 UI 操作**（改 _tasks 集合、刷日志框、
+            //   启动任务并把状态推给界面）。上面有大量 ConfigureAwait(false)，
+            //   到这里很可能已经在线程池线程上 —— 直接调会抛
+            //   InvalidOperationException（"另一个线程拥有该对象"），
+            //   而且是**静默**抛在 async void / 未观察 Task 里，用户只看到
+            //   「任务加进来了但一直排队、没速度」。必须整体切回主线程。
+            RunOnUi(() =>
+            {
+                AddTaskRows(resumedRows);
+                Log("已续传 " + jobs.Count + " 个任务。");
+                RunJobs(jobs);
+            });
         }
 
 
