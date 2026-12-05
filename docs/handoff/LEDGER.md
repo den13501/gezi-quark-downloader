@@ -254,14 +254,14 @@
 |---|---|---|---|---|
 | 拆 `MainWindow` | 1905 行 + 12 个 partial | 最高 | 高 | L |
 | 拆 `DownloadService`（3888 行）/`FusionDownloader`（1979 行） | 调度+续传+校验+清理混在一起 | 高 | 高 | L |
-| 收敛两套取链（映射与分步方案见 `docs/handoff/LINK-FETCH-MAP.md`） | `QuarkProviderAdapter` 与 `QuarkClient` 各一套；UC 删除也两套。**S1 已完成（37f23be）**：分享凭证过期重解析下沉 `QuarkClient`（新增 partial `QuarkClient.ShareLinks.cs` + 纯函数 `ShareRelPath`，6 条断言）；剩 S2 抽 `LinkFetchPipeline`、S3 抽 `LinkFetchGateway`、S4 换链/续传统一、S5 Adapter 变薄 | 中 | 中 | M |
+| ~~收敛两套取链~~ **✅ 已完成 2026-12-05（S1~S5）** | S1 `37f23be` 分享凭证重解析下沉 `QuarkClient`（+`ShareRelPath`，6 断言）；S2 `dec24e1` `LinkFetchPipeline`（缓存/5 轮重试/单请求兜底/逐条归因，+9 断言，`LinkTarget` 挪进 Core）；S3 `39b12a5` `LinkFetchGateway`（路由→客户端调用唯一一处，+3 断言）；S4a `0349535` 换链/续传换链走网关 + `LinkPick.FirstUsable`（+4 断言）；S4b `baf2c15` 续传入队走网关；S5 `65b009a` `QuarkClient` 四个取链接口补可选 ct、Adapter 只转发。**刻意未修**：F2/F5/F6 —— 每条都是独立的行为变更 | — | — | — |
 | ~~空 catch 逐类标注~~ **✅ 已完成 2026-12-05** | 基线 421 → 327 → **0**：305 处（三组并行审计）+ 25 处（`src/GeZi.Application` 等）全部标注，`tools/empty_catch_baseline.json` 同步为 0，新增一处即拦包 | — | — | — |
 | ~~日志收敛~~ **✅ 已完成 2026-12-05** | 判据进 Core（`LogClassify`）、落盘收口 `FileLog`；核对：全仓库 `LogStore.Append` 只剩 `FileLog` 一处调用点，`LogRedactor.Redact` 也只剩 `FileLog` 与 `PackRedactor`（诊断包，走自己的路径规则）两处 —— `AppendEngineDebugToDisk` 早已改为 `FileLog.Write(Trace, …)`，队列/诊断包没有第二条落盘旁路 | — | — | — |
-| `_settings` 直读改快照注入 | **配置子集已快照**（`DownloadPolicy`, 2026-12-05）：5 个判据改读快照。剩两步：① 批处理路径入口取一次策略（`BuildJobs`/续传/`AllPartsRoots`）；② 凭证/身份拆成 `LiveCredentials`（12 凭证 + 8 身份，每次写入重建），并把 `SettingsStore.Save` 改成序列化副本（现在会临时改共享对象） | 中 | 中 | M |
+| `_settings` 直读改快照注入（**Step 6a 已完成，6b 判定不做**） | ① 策略子集快照 + 三个批处理入口快照已完成；② `SettingsStore.Save` 改序列化副本 `bee23f6`（XmlSerializer 往返深拷贝，副本上加密 + 置 `ClipboardAutoParseSet`，内存对象一字段不动），消掉「Save 期间别的线程读到密文」与「finally 漏还原导致二次加密」两个真风险；③ **6b 凭证拆 `LiveCredentials` 判定不做**：200+ 直读点拆成两份状态 + 每次写入重建，同步漏一处就是两份凭证打架 | — | — | — |
 | 集成测试宿主（T57 UI 部分） | 只有 `pan-probe` 无 UI 探针 | 高（唯一防回归手段） | 中 | L |
 | 交接文档进 CI 校验 | 打包已是**硬失败**（2026-12-05）；仓库里仍无 `.github/workflows`，等有 CI 宿主再挂 | 低 | 低 | S |
 | **`HistoryStore` 的 JSON 往返** | DPAPI 成本已由记忆化消除（见已做表）；剩下的「每次整份 JSON 序列化/反序列化」仍是 O(N)，2000 任务一次约几毫秒，暂不动 —— 再压只能改落盘时机，需真机验证 | 中 | 中 | M |
-| **`ResumePendingBatchAsync` 489 行** | 凭证解析 / 分享 ID 回溯 / 三种取链分支 / 线程重分配 / UI 编组全在一个方法里，只能真机组合验证 | 高 | 中 | L |
+| 拆 `ResumePendingBatchAsync`（**Step 1/5 已完成**） | 实测 **613 行**（不是 489）：凭证解析 / 分享 ID 回溯 / 四路取链分支 / 线程重分配 / UI 编组全在一个方法里。Step 1 `2cf3463`：三个内联判据（线程重排条件、跳过原因文案、原因去重取 3）上移 `GeZi.Core.Support.ResumeBatchRules` + 11 条断言；Step 2~5 待做 | 高 | 中 | L |
 | **「给一条任务取直链」四份实现合并** | 判据已收敛（`LinkRoutePolicy`，2026-12-04 已做），**四段实现里重复的重试/兜底/缓存逻辑**仍各一份：`OwnLinksAsync` / `FetchUrlsWithRetryAsync` / 续传循环 / `RefreshLinkAsyncForPending` | 高 | 中 | L |
 
 ## 十四、用户反馈三症状：根因与处置（2026-12-04）
