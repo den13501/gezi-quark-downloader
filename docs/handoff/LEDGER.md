@@ -28,13 +28,13 @@
 |---|---|---|---|---|---|---|
 | T01 | 打包门禁 | ✅ | `package_release.py`：h2 五依赖 `required=True`、mtime ≥ 源码、bindingRedirect 目标齐全、同名包 WARN、参数门禁告警；mtime 门禁反向实测 exit=1 | deploy.py 清目录未做（脚本在仓库外，且整目录清会误删用户 config，白名单覆盖更安全） | 删一个 DLL / 用旧 bin 打包 → 非 0 退出 | 低 |
 | T02 | 空间判定扣已落盘 | ✅ | `CheckSizes(ResumeState)` 用 `ReceivedBytes`；`MainWindow.Tasks.cs` 用任务行 `Done` 扣减 | — | 纯函数 + 真机续传不误报 | 低 |
-| T03 | 目录降级 | ◐ | `OutDirFallbackFrom` 记录来源、可写时切回 | 候选目录空间检查；降级前确认；不写回 `Settings.OutDir` | 只读目录、小盘各一次 | 低 |
+| T03 | 目录降级 | ✅ | `OutDirFallbackFrom` 记录来源、可写时切回；本轮补 `OutDirFallbackRules.Pick`（可写 → 剩余 ≥1GB → 空间查不到则放行），候选循环改调它（`53dac49`） | 降级前确认→**不做**（用户 2026-12-05 拍板：兜底弹框会打断批量下载）；「不写回 OutDir」保持现有自愈链路（落盘 + `OutDirFallbackFrom` 下次启动切回），本轮不动 | 只读目录、小盘各一次 | 低 |
 | T04 | 未观察异常兜底 | ✅ | `FinishBatchAsync` 整体进 try；`UnobservedTaskException` 调 `SetObserved()` | — | 注入必抛任务不崩 | 低 |
 | T05 | Watcher 异常落状态机 | ✅ | `SetException` + `ForceResume` 已有；新增 `StreamFaultKind`（Write/FlushTimeout/Unknown），写线程异常标 Write | — | 写盘时把文件设只读（未真机） | 中 |
 | T06 | 续传快照循环 | ✅ | `StartResumeSaver` 每轮 try/catch，连续 3 次失败停并记日志 | — | 模拟 IO 异常 | 低 |
 | T07 | 刷盘超时 | ✅ | 新增 `FlushTimeoutException`：收尾刷盘（force）超时即失败，已故障时带内层异常；周期刷盘仍只告警 | `ForceResume` 未收敛到只留取消路径（见备注） | 慢盘注入（未真机） | 中高 |
 | T08 | `actualLen == -1` | ✅ | `FusionDownloader.TryFileLength` 返回 -1 判失败 | — | 文件被占用时下载 | 低 |
-| T09 | 并发预算 | ❌ | 每任务 64 / 全局 256 只在讨论里 | `ConcurrencyBudget.For(memory,cpu,disk)` 纯函数 + 在飞信号量 | 纯函数用例 + 内存/线程曲线 | 中 |
+| T09 | 并发预算 | ✅ | `ConcurrencyBudget` 纯函数（标准档自动：min(CPU×64, 内存GB×64) 夹 [64,256]；输出/超载档跟用户档位 1024/3000）+ `DownloadScheduler` 全局在飞池（至少 1 条、拿不满退网盘租约、finally 分开归还）—— `8bcf9c4`、`a7a737e` | 无（已实现） | 真机下载看「全局预算只给得出 N 条」日志 | 中 |
 | T10 | ResumeGuard | ✅ | 三关齐：① 快照存活＝`FileResumeStore` 的 temp + `FileOptions.WriteThrough` + `Flush(true)` + 一次 `File.Replace`（读码确认）；② 计划签名＝本轮修真缺口：共写 `Chunk.Position` 是「已入队」不是「已落盘」，原来先刷盘再读 Position，刷盘期间推进的字节会进快照 → 下次跳过没写过的区间；改为**锁内先拍位置 → 再刷盘 → 按连续前缀裁剪**（`ResumeSnapshotPolicy`），并加「暂停期间不做周期保存」「共写刷盘失败本轮不保存」；③ 失败可续＝4.4.5 已有 `ResumeGuard.ValidatorUsable`（validator 探测不到时用本地 SourceKey 裁决），未重复实现 | 真实下载→强杀→续传→哈希比对 | 删文件/改线程数/杀进程 | 中 |
 | T11 | 同路径互删 | ✅ | `HasOtherLiveTaskForDest` + `KeepLocalFiles`，只摘行不动磁盘 | — | 两条同 Dest 任务 | 低 |
 | T12 | 同步等待 | ✅ | `ThrottledStream` 已改真阻塞；本轮修掉两处真死锁：① `DownloadPackage.Flush()` 的 `FlushAsync(force:true).Wait()` 会捕获调用方同步上下文 → 放线程池执行再取结果；② `AbstractDownloadService.Clear()` 的 await 同样捕获上下文，而 `Dispose` 用 `Clear().Wait()` 同步等 → 改全链 `ConfigureAwait(false)`、Dispose 先取消 + `Task.Run(Clear)` + 2 秒上限、finally 只在真拿到信号量时才 Release。`Flush()` 保留 Obsolete 标记未删（外部可能调用） | 限速下载 + 删任务各一次 | 编译 + 一次限速下载 | 中 |
@@ -68,7 +68,7 @@
 | T31 | tag/STATE/记忆 | ✅ | 本地 tag `v4.4.5`、`STATE.md` 重新生成、记忆第 86 篇 | — | 目视 | 无 |
 | T32 | 分片数口径 | ✅ | 快速校验分片数改用 `coverage.Message`，不再两处各算 | — | 同一次下载两行日志 | 低 |
 | T33 | 取链错误文案 | ✅ | 401/403/404/412 已有；新增 23018 文案（不武断定性）；原始 detail 由 `OnJobUpdate` 记进日志 | 每种错误真机各造一次 | 低 |
-| T34 | h2 池在途 | ❌ | — | 池参数从 T09 预算推导，按在途最少优先 | 日志 `inflightUsed` | 中 |
+| T34 | h2 池在途 | ✅ | `FusionDownloader` 传给 `SetTargetStreams` 的从「设置上限」改成 `eff`（实得并发，已经过网盘租约 + 全局预算两层夹取），池容量自然从预算推导（`1173ffe`）；在途最少优先与 20 秒在途分布日志为既有实现 | 无（已实现） | 真机 h2 下载看「连接数」与实际在途是否匹配 | 中 |
 | T35 | 迅雷续期终态 | ✅ | `Settings.XunleiRefreshFailStreak` 持久化；只在 HTTP 400 / invalid_grant 计数，连续 2 次停止自动续期并提示重扫码；续期成功或登录有效归零 | 未真机（需一条被吊销的刷新令牌） | 低 |
 | T36 | WebView2 释放 | ✅ | `WebLoginWindow.OnClosed` 已经在关窗时 `_web.Dispose()` 并置空（读码确认）；数据目录按设计保留 | 开关登录窗 10 次看进程数（未真机） | 中 |
 | T37 | 网盘容量提示 | ✅ | `MainWindow.Download.NoticePanCapacityShortfall`：容量已查到且不够时日志+灵动岛提示「必要时自动走免转存」，不改路径、查不到就沉默 | 未真机（需小容量账号） | 低 |
