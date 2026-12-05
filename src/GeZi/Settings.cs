@@ -714,20 +714,14 @@ namespace GeZi
                             s = loaded;
                     }
                 }
-                else
-                {
-                    // 便携路径没文件时，兜底再看一眼 %LOCALAPPDATA%，实现两种位置互认
-                    string alt = Path.Combine(Util.GetLocalAppDataDir(), "GeZi.config.xml");
-                    if (File.Exists(alt))
-                    {
-                        using (var fs = File.OpenRead(alt))
-                        {
-                            var loaded = Ser.Deserialize(fs) as AppSettings;
-                            if (loaded != null)
-                                s = loaded;
-                        }
-                    }
-                }
+                // 2026-12-05（用户要求）：**不再跨位置互认配置**。
+                //    原来这里在便携目录没有配置时，会去读
+                //    %LOCALAPPDATA%\鸽子下载\GeZi.config.xml。后果是：把包解压到一个**全新文件夹**，
+                //    程序却默默继承了老配置 —— 下载目录、账号、设置全是旧的，
+                //    用户以为解压出来的就是默认状态，却发现下载目录变成了旧路径。
+                //    现在：没有便携配置 = 真正的首次启动，用默认值（下载目录 = 系统「下载」鸽子下载）。
+                //    想带着老设置过去的用户，把旧的 GeZi.config.xml 复制到新目录即可。
+                //    （exe 目录不可写时 FilePath 本身就是 %LOCALAPPDATA% 那份，不影响安装版读取。）
             }
             catch (Exception ex)
             {
