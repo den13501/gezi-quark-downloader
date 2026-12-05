@@ -236,15 +236,14 @@
                         <Popup x:Name="PART_Popup" AllowsTransparency="True"
                                Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}"
                                PopupAnimation="Fade" Focusable="False">
-                            <!-- 面板：圆角 12、更大更柔的阴影、6px 内边距（现代大厂 select 的常规做法） -->
+                            <!-- 面板：圆角 12 + 1px 边框 + 6px 内边距。
+                                 🚨 2026-12-05 去掉阴影：WPF 的 DropShadowEffect 按矩形绘制、
+                                 不认 CornerRadius，圆角外侧会露出四个直角阴影（用户截图指出）。
+                                 Fluent 2 的菜单同样只用边框做层次。 -->
                             <Border Background="{DynamicResource SurfaceBrush}"
                                     BorderBrush="{DynamicResource BorderBrushSoft}"
                                     BorderThickness="1" CornerRadius="12"
                                     Margin="0,4,0,0" MinWidth="{TemplateBinding ActualWidth}">
-                                <Border.Effect>
-                                    <DropShadowEffect Color="{DynamicResource ShadowColor}" BlurRadius="24"
-                                                      ShadowDepth="4" Opacity="0.12"/>
-                                </Border.Effect>
                                 <ScrollViewer MaxHeight="260" Margin="6">
                                     <ItemsPresenter/>
                                 </ScrollViewer>

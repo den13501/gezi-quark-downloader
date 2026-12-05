@@ -2034,7 +2034,7 @@
                                                     <Border CornerRadius="9" BorderThickness="1"
                                                             BorderBrush="{DynamicResource BorderBrushSoft}"
                                                             Background="{DynamicResource SurfaceBrush}"
-                                                            Height="34">
+                                                            Height="34" Width="260">
                                                         <Grid>
                                                             <Grid.ColumnDefinitions>
                                                                 <ColumnDefinition Width="*"/>
