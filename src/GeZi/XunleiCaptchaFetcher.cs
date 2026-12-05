@@ -166,7 +166,10 @@ namespace GeZi
                 {
                     web.CoreWebView2.Settings.UserAgent = XunleiConstants.DesktopUa;
                 }
-                catch { }
+                catch
+                {
+                    // UA 只决定网页给我们哪套页面；设不上时用 WebView2 默认 UA，网页仍会把 captcha 写进 localStorage
+                }
 
                 web.CoreWebView2.Navigate(LoginUrl);
 
@@ -213,7 +216,7 @@ namespace GeZi
                         {
                             askedReload = true;
                             await RemoveStorageAsync(web, capKey).ConfigureAwait(true);
-                            try { web.CoreWebView2.Reload(); } catch { }
+                            try { web.CoreWebView2.Reload(); } catch { /* 清掉过期键后让网页重载以重签；Reload 失败时下一轮仍读到空键，超时返回 null 交上层换路线 */ }
                         }
                         continue;
                     }
@@ -240,7 +243,10 @@ namespace GeZi
                         if (sink != null && !string.IsNullOrEmpty(primary))
                             sink(primary);
                     }
-                    catch { }
+                    catch
+                    {
+                        // 回写设备号失败只影响下次启动的初始设备号；本次仍把 primary 返回给调用方
+                    }
 
                     return (token, primary, alt);
                 }
@@ -260,7 +266,10 @@ namespace GeZi
                         web.Dispose();
                     }
                 }
-                catch { }
+                catch
+                {
+                    // 收尾：WebView2 随隐藏窗口关闭，Dispose 失败只是进程回收
+                }
                 try
                 {
                     if (win != null)
@@ -268,7 +277,10 @@ namespace GeZi
                         win.Close();
                     }
                 }
-                catch { }
+                catch
+                {
+                    // 收尾：屏幕外的隐藏窗口，关不掉也不可见，进程退出会回收
+                }
             }
         }
 
@@ -404,6 +416,7 @@ namespace GeZi
             }
             catch
             {
+                // 删键失败时循环继续读，过期 captcha 会被 IsExpired 跳过，超时后返回 null 由上层换路线
             }
         }
 

@@ -107,8 +107,8 @@ namespace GeZi
                     // ⚠️ 只改这一个字段 + 落盘，**不要**走 ApplySettings()：
                     //    那会重读所有控件、重建调度器、还打一行"设置已生效"，纯属副作用。
                     _settings.OnCloseButton = action;
-                    try { SettingsStore.Save(_settings); } catch { }
-                    try { LoadSettingsToUi(); } catch { }
+                    try { SettingsStore.Save(_settings); } catch { /* SettingsStore.Save 内部整段 try/catch，失败只写 LastError、从不外抛；关闭行为本次已在内存生效，设置页也能改回来。 */ }
+                    try { LoadSettingsToUi(); } catch { /* 要记的选择上一行已经落盘；这里只是把设置页控件刷一遍，失败不影响已保存的值。 */ }
                     Log("已记住「关闭按钮」行为：" +
                         (action == CloseAction.MinimizeToTray ? "最小化到托盘" : "直接退出程序") +
                         "（可在设置页修改）");
@@ -160,7 +160,10 @@ namespace GeZi
                 }
                 Log("已最小化到托盘，下载继续。右键托盘图标可选「退出」。");
             }
-            catch { }
+            catch
+            {
+                // Hide() 是 try 的第一句；即便中途抛了，窗口也只是留在桌面上（e.Cancel 已置 true，不会误关），托盘双击仍能恢复。
+            }
         }
 
 
@@ -182,7 +185,10 @@ namespace GeZi
                     NativeMethods.SetForegroundWindow(h);
                 }
             }
-            catch { }
+            catch
+            {
+                // Show/Activate 已执行，Win32 的 SetForegroundWindow 只是抢前台的补刀；抢不到时用户点一下窗口即可。
+            }
         }
 
 
@@ -194,10 +200,10 @@ namespace GeZi
             // 不解绑的话：静态事件根 → 这个 MainWindow 的委托 → 整个可视树，
             // 窗口关了也回收不掉（关窗后仍能收到主题通知，然后往一个已关闭的窗口上 BeginInvoke）。
             try { ThemeManager.ThemeChanged -= OnThemeChangedRedrawTray; } catch { }
-            try { _tray?.Dispose(); _tray = null; } catch { }
-            try { CloseMiniWindow(); } catch { }
-            try { Close(); } catch { }
-            try { Application.Current.Shutdown(); } catch { }
+            try { _tray?.Dispose(); _tray = null; } catch { /* 退出路径释放托盘图标；TrayIcon.Dispose 内部每步都自带 catch，后面还有 Close/Shutdown，图标随进程退出被系统清掉。 */ }
+            try { CloseMiniWindow(); } catch { /* 关小窗失败不影响主窗关闭；MiniWindow.Shutdown 本身也只停定时器/解事件，小窗句柄随进程退出释放。 */ }
+            try { Close(); } catch { /* Close 失败（比如已在关闭中）不影响随后的 Application.Shutdown；退出路径不依赖窗口状态。 */ }
+            try { Application.Current.Shutdown(); } catch { /* Shutdown 是退出链的最后一步，抛了也没有后续逻辑依赖；托盘与小窗资源已在前几行释放，进程随主窗关闭退出。 */ }
         }
 
 
@@ -302,7 +308,10 @@ namespace GeZi
                     _mini.Close();
                 }
             }
-            catch { }
+            catch
+            {
+                // 关小窗失败也照样把 _mini 置空并 SetMiniVisible(false)（两行都在 catch 外），托盘菜单不会停在「已开」。
+            }
             _mini = null;
             _tray?.SetMiniVisible(false);
         }
@@ -322,7 +331,7 @@ namespace GeZi
             }
             if (e.LeftButton == MouseButtonState.Pressed)
             {
-                try { DragMove(); } catch { }
+                try { DragMove(); } catch { /* DragMove 在鼠标已松开或窗口最大化时会抛 InvalidOperationException（WPF 已知行为）；窗口位置没变，再拖一次即可。 */ }
             }
         }
 
@@ -346,7 +355,10 @@ namespace GeZi
                 if (Content is Border bd && bd.Child is Grid g)
                     g.Margin = WindowState == WindowState.Maximized ? new Thickness(7) : new Thickness(0);
             }
-            catch { }
+            catch
+            {
+                // 只管最大化时的 7px 内边距，失败只是贴边时少一圈留白；OnStateChanged 每次状态变化都会重调。
+            }
         }
 
 
@@ -379,7 +391,10 @@ namespace GeZi
                         ? (Geometry)FindResource("IconRestore")
                         : (Geometry)FindResource("IconMaximize");
             }
-            catch { }
+            catch
+            {
+                // 图标资源取不到时 MaxIcon 保持原图形；下一次窗口状态变化会再取一次。
+            }
             RootPadding();
         }
     }

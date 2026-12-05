@@ -172,7 +172,10 @@ namespace GeZi
                 LogSink?.Invoke("收藏数据读不动（" + cause.GetType().Name +
                                 "），已留档为 " + Path.GetFileName(target) + "，本次重新开始。");
             }
-            catch { }
+            catch
+            {
+                // 坏文件留档失败（被占用或无权限）时仍降级成空收藏；原文件没删，下次启动再留档
+            }
         }
 
         /// <summary>
@@ -198,7 +201,10 @@ namespace GeZi
                     FileLog.Write(GeZi.Core.Support.LogLevel.Detail, "[favorite] 保存失败: "
                         + (err == null ? "未知原因" : err.GetType().Name + " " + err.Message));
                 }
-                catch { }
+                catch
+                {
+                    // 保存失败已由返回值告诉调用方，连日志都写不进时无处可写，不能让收藏操作抛
+                }
             }
             return ok;
         }
@@ -351,7 +357,10 @@ namespace GeZi
                     if (changed) Save(st);
                 }
             }
-            catch { }
+            catch
+            {
+                // 批量校验由 Save 统一记 Detail、Load 读坏会先留档，这里没有需要再处理的异常
+            }
         }
 
         /// <summary>清空全部收藏。</summary>

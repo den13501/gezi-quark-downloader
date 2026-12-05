@@ -95,7 +95,10 @@ namespace GeZi
                     var src = System.Windows.Interop.HwndSource.FromHwnd(h);
                     src?.AddHook(WndProc);
                 }
-                catch { }
+                catch
+                {
+                    // HwndSource.FromHwnd 拿不到源时 src?.AddHook 本来就是空操作，唯一会抛的是源已随窗口销毁；下面仍会记 _hooksOnHwnd 并调 ApplyClipboardListener，句柄重建（SourceInitialized）会重新走这条路径。
+                }
 
                 _hooksOnHwnd = h;
                 ApplyClipboardListener();
@@ -233,7 +236,7 @@ namespace GeZi
             }
             catch (Exception ex)
             {
-                try { Log("剪贴板自动解析失败: " + ex.Message); } catch { }
+                try { Log("剪贴板自动解析失败: " + ex.Message); } catch { /* Log 走 EnqueueLog、落盘走 FileLog，两者各自带 try/catch，抛不出来；这里只是不让 catch 块自己再抛，真正的失败原因已经进了日志。 */ }
             }
         }
 
@@ -312,7 +315,10 @@ namespace GeZi
                 //    ⚠️ 只切页签，不 Show / 不 Activate —— 窗口藏在托盘时静默解析，不抢焦点。
                 Tabs.SelectedIndex = 0;
             }
-            catch { }
+            catch
+            {
+                // 切模式/切页签只为让结果可见；控件还没建好（启动早期）时抛了也无妨，下面照样写入 LinkBox/PassBox 并调 OnParseClick，解析按当前模式走。
+            }
 
             LinkBox.Text = url;
             LinkBox.CaretIndex = url.Length;

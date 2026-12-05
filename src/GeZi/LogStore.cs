@@ -201,7 +201,10 @@ namespace GeZi
                     }
                 }
             }
-            catch { }
+            catch
+            {
+                // 日志是纯诊断副作用，任何失败都不能抛回下载线程；内层 catch 已丢弃本行并关句柄，下一行重开
+            }
         }
 
         /// <summary>
@@ -296,7 +299,10 @@ namespace GeZi
                     }
                 }
             }
-            catch { }
+            catch
+            {
+                // 归档失败只影响历史日志整理，启动流程继续；下次启动 ArchiveIfCrossedDay 会再试
+            }
         }
 
 
@@ -386,11 +392,17 @@ namespace GeZi
                                 survivors[i].Delete();
                                 removed++;
                             }
-                            catch { }
+                            catch
+                            {
+                                // 文件被占用或权限不足时跳过这一个，余下的继续删；下次清理还会再试
+                            }
                         }
                     }
                 }
-                catch { }
+                catch
+                {
+                    // survivors 是内存列表，排序与删除都不会抛，这里只是不让份数配额兜底影响启动
+                }
 
                 if (removed > 0)
                 {
@@ -399,10 +411,16 @@ namespace GeZi
                         Append("[日志] 已清理 " + removed + " 个过期日志文件（保留最近 "
                                + KeepHours + " 小时、最多 " + KeepFiles + " 份）");
                     }
-                    catch { }
+                    catch
+                    {
+                        // 清理结果只是通知，写不进日志不影响已完成的删除
+                    }
                 }
             }
-            catch { }
+            catch
+            {
+                // 清理失败不影响运行；主窗口每 6 小时的定时器会再调一次
+            }
         }
 
 
@@ -445,7 +463,10 @@ namespace GeZi
                     fs.Write(buf, skip, buf.Length - skip);
                 }
             }
-            catch { }
+            catch
+            {
+                // 截断失败时文件继续增长，每 200 行再试一次；日志写入本身已在 Append 里兜底
+            }
         }
 
         /// <summary>
@@ -489,7 +510,10 @@ namespace GeZi
                     }
                 }
             }
-            catch { }
+            catch
+            {
+                // 读不到就返回空列表，界面从空日志启动；下次启动会重新读
+            }
             return lines;
         }
 
@@ -507,7 +531,10 @@ namespace GeZi
                     if (File.Exists(path)) File.Delete(path);
                 }
             }
-            catch { }
+            catch
+            {
+                // 文件被占用时删不掉，Append 下次打开会继续写同一个文件；写句柄已先放下
+            }
         }
     }
 }

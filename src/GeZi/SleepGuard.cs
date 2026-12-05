@@ -75,7 +75,10 @@ namespace GeZi
                 var log = Log;
                 if (log != null) log(msg);
             }
-            catch { }
+            catch
+            {
+                // 保活说明只是告知，Log 回调由界面挂载，写不进界面日志不影响保活本身
+            }
         }
 
         /// <summary>
@@ -142,7 +145,10 @@ namespace GeZi
                 NativeMethods.SetThreadExecutionState(flags);
                 legacyOk = true;
             }
-            catch { }
+            catch
+            {
+                // 老 API 失败时下面还有 PowerSetRequest；两条都不通会走 !legacyOk && !modernOk 分支统一记一次失败
+            }
 
             // ---- 2) 新 API：S0ix（Modern Standby）靠它 ----
             EnsurePowerHandle();
@@ -167,7 +173,10 @@ namespace GeZi
                         modernOk = true;
                     }
                 }
-                catch { }
+                catch
+                {
+                    // 新 API 失败时老 API 已置位 legacyOk；两条都不通同样由 !legacyOk && !modernOk 分支统一记录
+                }
             }
 
             if (!legacyOk && !modernOk)
@@ -201,7 +210,10 @@ namespace GeZi
                     _powerReady = false;
                 }
             }
-            catch { }
+            catch
+            {
+                // 退出时关句柄，关不掉也会随进程退出回收
+            }
         }
     }
 }

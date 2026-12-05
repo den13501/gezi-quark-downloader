@@ -81,7 +81,10 @@ namespace GeZi
                         if (!string.IsNullOrEmpty(v) && File.Exists(v)) return v;
                     }
                 }
-                catch { }
+                catch
+                {
+                    // 注册表读不到（权限或键不存在）就试下一个 App Paths 根；三路都失败时返回 null，调用方回退系统默认程序
+                }
             }
 
             // ② 常见安装目录
@@ -100,7 +103,10 @@ namespace GeZi
                         string p = Path.Combine(baseDir, rel);
                         if (File.Exists(p)) return p;
                     }
-                    catch { }
+                    catch
+                    {
+                        // 某个安装目录不可访问就跳过它，后面的 PATH 探测仍会兜底
+                    }
                 }
             }
 
@@ -116,10 +122,16 @@ namespace GeZi
                         string p = Path.Combine(dir.Trim(), exeName);
                         if (File.Exists(p)) return p;
                     }
-                    catch { }
+                    catch
+                    {
+                        // 这个 PATH 目录拼接或存在性检查失败就跳过，继续下一个目录
+                    }
                 }
             }
-            catch { }
+            catch
+            {
+                // PATH 整体读不到时返回 null，由调用方回退系统默认程序
+            }
 
             return null;
         }

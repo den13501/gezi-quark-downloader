@@ -382,7 +382,10 @@ namespace GeZi
                     + "try{sessionStorage.clear();}catch(e){}";
                 await core.ExecuteScriptAsync(wipe);
             }
-            catch { }
+            catch
+            {
+                // 主清理已由 Profile.ClearBrowsingDataAsync 按存储类型覆盖所有 origin，这段页面内脚本只是补刀
+            }
 
             // 给 Cookie 管理器一点落盘时间
             await Task.Delay(300);
@@ -507,7 +510,7 @@ namespace GeZi
                 if (ok)
                 {
                     _finished = true;
-                    try { _poll?.Stop(); } catch { }
+                    try { _poll?.Stop(); } catch { /* 登录已判定成功；轮询计时器停不下来也会在窗口关闭时再停一次 */ }
 
                     SetStatus("登录成功：" + nick, "SuccessBrush");
                     _log?.Invoke("[登录] " + PanUrlParser.DisplayNameOf(_kind) + " 登录成功: " + nick);
@@ -581,7 +584,7 @@ namespace GeZi
                 if (ok)
                 {
                     _finished = true;
-                    try { _poll?.Stop(); } catch { }
+                    try { _poll?.Stop(); } catch { /* 令牌登录已成功并即将关窗；OnClosed 还会再停一次轮询，这里失败不影响结果 */ }
 
                     SetStatus("登录成功：" + nick, "SuccessBrush");
                     _log?.Invoke("[登录] " + PanUrlParser.DisplayNameOf(_kind) + " 登录成功: " + nick);
@@ -1129,7 +1132,10 @@ namespace GeZi
                         }
                     }
                 }
-                catch { }
+                catch
+                {
+                    // 按域名没读到 Cookie 才走这里，再失败就返回空串，界面继续轮询等登录
+                }
             }
 
             if (merged.Count == 0)
@@ -1233,7 +1239,10 @@ namespace GeZi
                         string.IsNullOrEmpty(brushKey) ? "TextTertiaryBrush" : brushKey);
                 }
             }
-            catch { }
+            catch
+            {
+                // 窗口可能已关闭或控件已释放；状态文字只影响提示，登录结论由 Cookie 回调决定
+            }
         }
 
 
@@ -1279,7 +1288,7 @@ namespace GeZi
             if (dlg.ShowDialog() == true && !string.IsNullOrWhiteSpace(dlg.Cookie))
             {
                 _finished = true;
-                try { _poll?.Stop(); } catch { }
+                try { _poll?.Stop(); } catch { /* 手动粘贴成功后即将关窗，OnClosed 会再停一次轮询 */ }
                 _onCaptured?.Invoke(dlg.Cookie.Trim());
                 Close();
             }
@@ -1287,7 +1296,7 @@ namespace GeZi
 
         private void OnClosed(object sender, EventArgs e)
         {
-            try { _poll?.Stop(); } catch { }
+            try { _poll?.Stop(); } catch { /* 关窗收尾：轮询可能已停过，重复 Stop 无害 */ }
 
             try
             {
@@ -1297,7 +1306,10 @@ namespace GeZi
                     _web = null;
                 }
             }
-            catch { }
+            catch
+            {
+                // WebView2 已随窗口关闭，Dispose 失败也只是进程退出时回收
+            }
 
             // 不删数据目录：这里是按网盘固定的 profile，删掉就等于把登录态一起扔了。
             // 目录本身在 %LOCALAPPDATA%\GeZi\webview2 下，属于用户配置，应当保留。

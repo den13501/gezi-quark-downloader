@@ -125,7 +125,10 @@ namespace GeZi
                         return;
                 }
             }
-            catch { }
+            catch
+            {
+                // 持久化冷却读失败只影响跨重启的那 10 分钟，同一次运行里下一行仍用 _aliyunAutoRenewLastTry 做 30 秒去重，不会连开两个续期窗口。
+            }
             if (now - _aliyunAutoRenewLastTry < AliyunAutoRenewDebounce)
                 return;
 
@@ -196,7 +199,10 @@ namespace GeZi
                     if (win != null && win.IsVisible)
                         win.Close();
                 }
-                catch { }
+                catch
+                {
+                    // finally 里关的是屏幕外的登录窗口；Close 抛了也只是这个隐藏窗晚一点随进程销毁，状态机由下一行 _aliyunAutoRenewing = false 复位，不会卡住下次续期。
+                }
                 _aliyunAutoRenewing = false;
             }
 

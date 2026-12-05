@@ -125,7 +125,7 @@ namespace GeZi
             rx.Completed += (s, e) =>
             {
                 if (my != _themeRevealSeq) return;
-                try { afterApply(); } catch { }
+                try { afterApply(); } catch { /* afterApply 内部每一步都自带兜底（SettingsStore.Save 全捕获、两个 Refresh 各有 try、Log 走 EnqueueLog），且下一行无条件清 Clip，动画收尾不会停在裁剪态。 */ }
                 rootEl.Clip = null;
                 ThemeOldSnapshot.Visibility = Visibility.Collapsed;
                 ThemeOldSnapshot.Source = null;
@@ -161,7 +161,7 @@ namespace GeZi
                     // 「当前状态」四行与四张网盘卡的颜色都是构建时从资源里取的，
                     // 换肤后必须重建一次，否则会停留在旧主题的配色上。
                     try { RefreshPanStateList(); } catch { }
-                    try { RefreshPanCards(); } catch { }
+                    try { RefreshPanCards(); } catch { /* 四张网盘卡的颜色是构建时从资源取的；这次没重建只是停留旧主题配色，下次换肤或登录刷新会重建。 */ }
                     Log(ThemeLogText(want));
                 };
 
@@ -203,7 +203,10 @@ namespace GeZi
                 }
                 UpdateThemeHint();
             }
-            catch { }
+            catch
+            {
+                // 启动时主题已由 App 里的 ThemeManager.Initialize 应用，这里只回填单选按钮；控件异常时按钮停在默认项，实际配色不受影响。
+            }
         }
 
 
@@ -239,7 +242,10 @@ namespace GeZi
                     ThemeHintText.Text = "始终使用浅色界面，不受系统设置影响。";
                 }
             }
-            catch { }
+            catch
+            {
+                // 说明行是纯文案，失败时保留上一句；下一次切换主题会重写。
+            }
         }
 
 
@@ -271,7 +277,10 @@ namespace GeZi
                 }
                 _tray?.RefreshIcon();
             }
-            catch { }
+            catch
+            {
+                // 托盘图标重绘失败只是图标与新主题不一致；下一次主题切换（静态事件还在）或 InitTray 重建托盘时会再刷。
+            }
         }
     }
 }

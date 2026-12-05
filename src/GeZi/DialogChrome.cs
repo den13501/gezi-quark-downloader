@@ -87,7 +87,10 @@ namespace GeZi
                         NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE |
                         NativeMethods.SWP_NOZORDER | NativeMethods.SWP_FRAMECHANGED);
                 }
-                catch { }
+                catch
+                {
+                    // 只是让标题栏立即重绘；SetWindowPos 失败时等窗口激活后系统自己刷，返回值仍按 DwmSetWindowAttribute 判定
+                }
 
                 return hr == 0;
             }
@@ -122,7 +125,10 @@ namespace GeZi
                     DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, ref pref, sizeof(int));
                 }
             }
-            catch { }
+            catch
+            {
+                // Win10 没有圆角属性，DWM 返回失败就保持方角，窗口功能与标题栏深浅都不受影响
+            }
 
             // 标题栏深浅。取 IsDarkEffective 而不是 Current：Current 是用户偏好
             // （可能是「跟随系统」），IsDarkEffective 才是这一刻真实生效的那个。
@@ -251,10 +257,16 @@ namespace GeZi
                             p.Data = Res<Geometry>(w.WindowState == WindowState.Maximized
                                 ? "IconRestore" : "IconMaximize", null);
                     }
-                    catch { }
+                    catch
+                    {
+                        // 只是最大化后重排边距与图标；状态切换已生效，失败最多留 1px 描边被吃掉
+                    }
                 };
             }
-            catch { }
+            catch
+            {
+                // 标题栏装不上时窗口仍由 WindowChrome 提供拖动与缩放，Alt+F4 可关，不能让弹窗因此打不开
+            }
         }
 
 
@@ -311,13 +323,16 @@ namespace GeZi
                         w.WindowState = w.WindowState == WindowState.Maximized
                             ? WindowState.Normal : WindowState.Maximized;
                     }
-                    catch { }
+                    catch
+                    {
+                        // 最大化按钮：状态切换失败时保持原状态，用户可再点一次或拖边缘
+                    }
                 };
                 buttons.Children.Add(max);
             }
 
             var close = CaptionIconButton("IconClose", 12, "关闭窗口", "关闭", "CaptionCloseButton");
-            close.Click += (s, e) => { try { w.Close(); } catch { } };
+            close.Click += (s, e) => { try { w.Close(); } catch { /* 关闭按钮：窗口已关闭时再 Close 无害 */ } };
             buttons.Children.Add(close);
 
             bar.Children.Add(buttons);

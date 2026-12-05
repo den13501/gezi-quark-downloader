@@ -112,7 +112,7 @@ namespace GeZi
 
         private void HideFavoritePanel()
         {
-            try { if (FavoriteOverlay != null) FavoriteOverlay.Visibility = Visibility.Collapsed; } catch { }
+            try { if (FavoriteOverlay != null) FavoriteOverlay.Visibility = Visibility.Collapsed; } catch { /* 收起收藏面板只改 Visibility；面板没显示时这一步本来就无事可做，下次点开、按 Esc 或点遮罩都会再走同一条路径。 */ }
         }
 
         /// <summary>点遮罩（面板外的暗色区域）= 关闭。</summary>
@@ -341,7 +341,10 @@ namespace GeZi
                                     }
                                 }));
                             }
-                            catch { }
+                            catch
+                            {
+                                // 这是探测线程里点亮失效徽标的 BeginInvoke；代次 gen 已保证过期结果不落地，窗口关闭时抛了也没有界面可更新，下次打开面板会重建徽标。
+                            }
                         }));
                     }
                     await Task.WhenAll(tasks).ConfigureAwait(false);
@@ -351,7 +354,7 @@ namespace GeZi
                 // 落盘之后重开面板/重启软件都能立刻看到「已失效」，不用再等网络。
                 if (verdicts.Count > 0)
                 {
-                    try { FavoriteStore.SetValidity(verdicts); } catch { }
+                    try { FavoriteStore.SetValidity(verdicts); } catch { /* FavoriteStore.SetValidity 内部整段 try/catch（含 Load/Save），异常到不了这里；结论本轮已显示在徽标上，落盘失败则下次打开面板重新探测。 */ }
                 }
             }
             finally
@@ -359,7 +362,7 @@ namespace GeZi
                 foreach (var kv in providers)
                 {
                     if (kv.Value == null) continue;
-                    try { kv.Value.Dispose(); } catch { }
+                    try { kv.Value.Dispose(); } catch { /* 探测用的临时 provider 只是尽释放义务；Dispose 抛了也没有待回滚的状态，未释放的 HttpClient 由进程回收。 */ }
                 }
             }
         }
@@ -805,7 +808,10 @@ namespace GeZi
                     FileList.SelectedItem = item;
                     FileList.ScrollIntoView(item);
                 }
-                catch { }
+                catch
+                {
+                    // 定位只改选中态与滚动位置；目录已经导航过去、列表也加载了，失败只是没自动选中那一行，用户按提示里的文件名自己点开即可。
+                }
                 NoticeFavorite("已定位到：" + item.Name);
             }
             catch (Exception ex)
@@ -851,7 +857,10 @@ namespace GeZi
                     ShowIslandNotice(message);
                 });
             }
-            catch { }
+            catch
+            {
+                // RunOnUi 内部已 catch 全部异常（注释写明 UI 更新失败不能反过来打断主流程），异常到不了这里；收藏提示丢一条不影响收藏数据。
+            }
         }
     }
 }

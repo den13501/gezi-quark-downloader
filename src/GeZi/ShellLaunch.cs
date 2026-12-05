@@ -213,11 +213,17 @@ namespace GeZi
                                 list.Add(h);
                         }
                     }
-                    catch { }
+                    catch
+                    {
+                        // 进程已退出或取不到进程名时跳过这个窗口，枚举继续；新窗口判定还会用标题匹配
+                    }
                     return true;
                 }, IntPtr.Zero);
             }
-            catch { }
+            catch
+            {
+                // EnumWindows 失败返回已收集的列表；调用方主要判据是 ShellExecute 返回码，窗口枚举只是复核
+            }
             return list;
         }
 
@@ -307,7 +313,10 @@ namespace GeZi
                 BringWindowToTop(hwnd);
                 SetForegroundWindow(hwnd);
             }
-            catch { }
+            catch
+            {
+                // 置前失败不影响窗口已出现的判定，用户可自己在任务栏点开
+            }
         }
 
         private static string WindowTitle(IntPtr hwnd)
@@ -323,7 +332,7 @@ namespace GeZi
 
         private static void Report(string message)
         {
-            try { Log?.Invoke("[Shell] " + message); } catch { }
+            try { Log?.Invoke("[Shell] " + message); } catch { /* 诊断日志回调由界面挂载，记不上就放弃，ShellLaunch 的返回值不依赖它 */ }
         }
 
         private static string Quote(string value)

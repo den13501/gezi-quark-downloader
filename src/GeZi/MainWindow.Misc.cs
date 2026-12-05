@@ -104,18 +104,18 @@ namespace GeZi
 
         protected override void OnClosed(EventArgs e)
         {
-            try { _logFlushTimer?.Stop(); } catch { }
-            try { _sleepGuardTimer?.Stop(); } catch { }
+            try { _logFlushTimer?.Stop(); } catch { /* 退出路径停日志刷新定时器；停不掉最多多跑一次空回调，进程随即结束。 */ }
+            try { _sleepGuardTimer?.Stop(); } catch { /* 退出路径停睡眠守护定时器；后面 SleepGuard.Release() 是独立的，仍会把「阻止睡眠」交还系统。 */ }
             // 释放保活。其实进程退出时线程级状态会自动释放，这里显式写更清楚，
             // 也避免"关窗后进程还活着"的路径（如托盘常驻）把保活留着。
             try { SleepGuard.Release(); } catch { }
-            try { _client?.StopKeepAlive(); } catch { }
+            try { _client?.StopKeepAlive(); } catch { /* StopKeepAlive 失败只让后台保活线程晚一点结束；进程退出时线程与连接由系统一并回收。 */ }
             // 多网盘客户端：不释放会留下未关闭的 HttpClient 与连接池
             try { _panProvider?.Dispose(); _panProvider = null; } catch { }
             // ⚠️ 托盘图标必须释放：不释放的话进程退出后图标会留在通知区，
             //    鼠标划过去才消失（最经典的托盘 bug）。
             try { _tray?.Dispose(); _tray = null; } catch { }
-            try { _mini?.Shutdown(); } catch { }
+            try { _mini?.Shutdown(); } catch { /* 小窗 Shutdown 只停它自己的定时器与集合事件，失败不影响主窗关闭与 Application.Shutdown。 */ }
             // 摘掉剪贴板监听：进程退出时系统也会回收这条注册，但显式摘掉更干净，
             // 且与 SourceInitialized 里的注册成对出现（窗口在托盘常驻期间一直持有它）。
             try
@@ -126,7 +126,10 @@ namespace GeZi
                     _clipboardHookHwnd = IntPtr.Zero;
                 }
             }
-            catch { }
+            catch
+            {
+                // 进程退出时系统会回收 WM_CLIPBOARDUPDATE 注册；这里显式摘是为了与 SourceInitialized 的注册成对出现，失败无残留。
+            }
             base.OnClosed(e);
         }
 
@@ -195,7 +198,7 @@ namespace GeZi
             {
                 e.Handled = true;                    // 关键：阻止 WPF 的"连选"
                 item.IsSelected = !item.IsSelected;
-                try { item.Focus(); } catch { }
+                try { item.Focus(); } catch { /* 选中态已在上一行改好，Focus 只是把键盘操作接到这一行；聚焦失败不影响选择结果。 */ }
                 return;
             }
 
@@ -208,7 +211,7 @@ namespace GeZi
                 var lb = sender as ListBox;
                 if (lb != null) lb.SelectedItems.Clear();
                 item.IsSelected = true;
-                try { item.Focus(); } catch { }
+                try { item.Focus(); } catch { /* 同一段逻辑：SelectedItems 已清空并选中本行，Focus 失败只影响键盘焦点。 */ }
                 return;
             }
 
@@ -743,7 +746,10 @@ namespace GeZi
                 if (AboutVersionText != null) AboutVersionText.Text = v;
                 if (AboutVersionBadge != null) AboutVersionBadge.Text = v;
             }
-            catch { }
+            catch
+            {
+                // 版本号取自本程序集，取不到时两个文本控件保持 XAML 里的占位符，关于页其余内容照常显示。
+            }
         }
 
         /// <summary>关于页「检查更新」：复用现有的更新服务。</summary>
@@ -791,7 +797,10 @@ namespace GeZi
                     TextBlock.ForegroundProperty,
                     isError ? "DangerBrush" : "TextTertiaryBrush");
             }
-            catch { }
+            catch
+            {
+                // 状态文字只是可见反馈；检查更新的结果已经在调用点同时写进日志，这里失败不改变结论。
+            }
         }
 
         /// <summary>关于页的检查更新（独立成方法，避免 async void 吞异常）。</summary>
@@ -848,7 +857,10 @@ namespace GeZi
                 {
                     if (btn != null) { btn.IsEnabled = true; btn.Content = "检查更新"; }
                 }
-                catch { }
+                catch
+                {
+                    // btn 是 XAML 里的常驻按钮，正常路径不会抛；真抛只可能是窗口已销毁，那时按钮状态已无意义。
+                }
             }
         }
 

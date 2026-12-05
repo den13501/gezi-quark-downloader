@@ -97,7 +97,10 @@ namespace GeZi
                         return;
                 }
             }
-            catch { }
+            catch
+            {
+                // 持久化冷却读失败只影响跨重启的那 10 分钟，同一次运行里下一行仍用 _xunleiAutoRenewLastTry 做 30 秒去重，不会连着换两次 token。
+            }
             if (now - _xunleiAutoRenewLastTry < XunleiAutoRenewDebounce)
                 return;
 
@@ -209,7 +212,7 @@ namespace GeZi
                     }
                     else
                     {
-                        try { probe.Dispose(); } catch { }
+                        try { probe.Dispose(); } catch { /* 续期后仍无效的分支在退出前释放临时 provider；Dispose 失败只是晚到 GC，没有状态需要回滚。 */ }
                         Log("迅雷云盘令牌续期后仍无效：" + probe.LastError);
                     }
                 }

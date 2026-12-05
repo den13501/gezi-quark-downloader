@@ -85,6 +85,7 @@ namespace GeZi.Services
 
             try
             {
+                // 取更新接口返回体失败就向上抛：由 UpdateService 判定为「检查失败、静默」，这里不做降级
                 using (ct.Register(() => { try { request.Abort(); } catch { } }))
                 using (var resp = (HttpWebResponse)await request.GetResponseAsync().ConfigureAwait(false))
                 using (var stream = resp.GetResponseStream())

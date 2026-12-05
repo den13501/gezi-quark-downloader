@@ -142,6 +142,7 @@ namespace GeZi
                 // 其它 sender（「四家网盘分别设置」「浏览…」）在弹窗前就被拦，
                 // 界面状态根本没变，无需回滚。
             }
+            // 回滚界面控件失败就跳过：设置值本身已在 _applyingSettings 保护下，界面残留由下次刷新纠正
             catch { }
             finally
             {

@@ -106,6 +106,7 @@ namespace GeZi
                 dlg.Content = root;
                 dlg.ShowDialog();
             }
+            // 顾问建议窗构造/弹窗失败就放弃这次弹窗：它是可选提示，不影响下载与其它界面
             catch { }
         }
 

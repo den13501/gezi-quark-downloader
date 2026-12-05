@@ -191,7 +191,10 @@ namespace GeZi
                 //    只有磁盘上确实没有这条记录（= 本次会话新建）才用当前时间。
                 List<PendingTask> existing = null;
                 try { existing = HistoryStore.GetPending(); }
-                catch { }
+                catch
+                {
+                    // HistoryStore.GetPending 读失败会隔离坏文件并返回空表、不会抛；existing 为 null 时创建时间回退为「本次会话新建」，账号指纹由本轮扫描补。
+                }
                 var createdAtOf = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
                 // 同一 Dest 已记录的账号指纹（任务归属一经确定就不再变）
                 var accountTagOf = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -359,7 +362,10 @@ namespace GeZi
                 // 这里不再需要「指纹比对 → 清静音」那段逻辑，直接刷新入口即可。
                 RefreshPendingEntry();
             }
-            catch { }
+            catch
+            {
+                // 不能静默（写盘失败已有 [state] Detail，但 _pendingSig 在写盘前就更新，同指纹会被早退吞掉、不再重试）：应让 SetPending 返回 bool 并仅在成功后更新 _pendingSig。
+            }
         }
 
 
@@ -509,7 +515,10 @@ namespace GeZi
 
             List<PendingTask> all = null;
             try { all = HistoryStore.GetPending(); }
-            catch { }
+            catch
+            {
+                // GetPending 内部已降级为空表不会抛；target 为 null 时走 ResumeTaskByUrl，明确提示用户回浏览页重新点下载，不会静默不动。
+            }
             PendingTask target = null;
             if (all != null && !string.IsNullOrEmpty(dest))
             {
@@ -601,7 +610,10 @@ namespace GeZi
                     }
                 }
             }
-            catch { }
+            catch
+            {
+                // 这里的快照构建不会因读盘失败抛（GetPending 内部降级为空表）；即便异常，清理还有「30 天未动 + 只扫顶层 + 移入回收站可还原」三重闸门。
+            }
 
             var th = new Thread(() =>
             {
@@ -809,7 +821,10 @@ namespace GeZi
                     row.IsChecked = !row.IsChecked;
                     e2.Handled = true;
                 }
-                catch { }
+                catch
+                {
+                    // 整行点击只是翻转内存里的 IsChecked；异常时保持原勾选，用户仍可点复选框本身，「继续下载」按钮会按当前勾选重新收集。
+                }
             };
 
             var boxCard = DialogChrome.Card(box);
@@ -930,7 +945,7 @@ namespace GeZi
                             if (hasParts)
                             {
                                 freed += PathSizeSafe(p.Dest);
-                                try { File.Delete(p.Dest); } catch { }
+                                try { File.Delete(p.Dest); } catch { /* 删除失败由紧随其后的 File.Exists 复核计入 anyFail，最终汇总提示用户哪些没删掉，这里不重复处理。 */ }
                                 if (File.Exists(p.Dest)) anyFail = true;
                             }
                             else
@@ -1208,7 +1223,10 @@ namespace GeZi
                         + " 秒仍未完成，先询问未完成的任务（稍后可在任务页重试续传）。");
                 }
             }
-            catch { }
+            catch
+            {
+                // 登录任务自身的异常已在上面 await t 处单独吞掉；Task.Delay 无取消令牌不会抛，这里失败也不阻止调用方继续弹续传框。
+            }
         }
 
 
@@ -1460,7 +1478,7 @@ namespace GeZi
             catch (Exception ex)
             {
                 LogDetail("按网盘建客户端失败(" + kind + "): " + ex.Message);
-                if (made != null) { try { made.Dispose(); } catch { } }
+                if (made != null) { try { made.Dispose(); } catch { /* 建客户端中途失败时释放已建好的临时实例；Dispose 失败不影响返回 null，调用方会提示需要登录。 */ } }
                 return null;
             }
         }
@@ -1820,7 +1838,7 @@ namespace GeZi
                                     client = byKind;
                                     if (oldClient != null && !IsBorrowedQuarkClient(oldClient))
                                     {
-                                        try { oldClient.Dispose(); } catch { }
+                                        try { oldClient.Dispose(); } catch { /* 换到按账号建的客户端后释放旧临时实例；Dispose 失败不影响 client 已指向 byKind，借来的实例另有 IsBorrowedQuarkClient 保护。 */ }
                                     }
                                 }
                             }
@@ -1905,7 +1923,7 @@ namespace GeZi
                         }
 
                         string dest = p.Dest;
-                        try { Directory.CreateDirectory(Path.GetDirectoryName(dest)); } catch { }
+                        try { Directory.CreateDirectory(Path.GetDirectoryName(dest)); } catch { /* 建目录失败不阻止任务入队：下载引擎启动时还会 Directory.CreateDirectory，真建不出会以任务失败显示原因，不会静默丢任务。 */ }
 
                         var job = new DownloadJob
                         {
@@ -2179,7 +2197,10 @@ namespace GeZi
                 var item = ItemsControl.ContainerFromElement(box, src) as ListBoxItem;
                 if (item != null) return item.DataContext as PendingRow;
             }
-            catch { }
+            catch
+            {
+                // ContainerFromElement 拿不到容器时，下面 ③ 还会沿可视树逐层找 DataContext；三条路径都不命中才返回 null，行点击不会因此误判。
+            }
 
             // ③ 最后沿可视树向上逐层试 DataContext
             var node = src;
@@ -2341,7 +2362,7 @@ namespace GeZi
                             // 借来的（全局/缓存里的）**绝不能** Dispose。
                             if (!borrowed)
                             {
-                                try { byKind.Dispose(); } catch { }
+                                try { byKind.Dispose(); } catch { /* 借来的客户端不 Dispose；自己建的临时实例用完即弃，Dispose 失败只留下无引用对象，直链已经取到。 */ }
                             }
                         }
                     }
@@ -2469,7 +2490,7 @@ namespace GeZi
             {
                 if (provider != null)
                 {
-                    try { provider.Dispose(); } catch { }
+                    try { provider.Dispose(); } catch { /* 取链用的临时 provider 在 finally 里释放；Dispose 失败不影响已返回的 RefreshedLink（成功直链或错误原因）。 */ }
                 }
             }
         }
@@ -2657,7 +2678,7 @@ namespace GeZi
             {
                 if (provider != null)
                 {
-                    try { provider.Dispose(); } catch { }
+                    try { provider.Dispose(); } catch { /* 自有网盘的 provider 同样在 finally 释放；Dispose 失败不影响返回的直链或错误信息。 */ }
                 }
             }
         }

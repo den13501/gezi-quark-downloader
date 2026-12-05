@@ -108,6 +108,7 @@ namespace GeZi
             // ③ 退到打开所在目录（与 Python 的兜底一致）
             if (!string.IsNullOrEmpty(parent) && ShellLaunch.OpenFolder(parent)) return true;
 
+            // 写诊断日志本身就是可失败路径：Reveal 的返回值仍按 hr 与文件是否存在判断
             try { ShellLaunch.Log?.Invoke("[Shell] Reveal 失败 hr=" + hr + " path=" + path); } catch { }
 
             // 文件确实存在，那失败就不是"找不到"，而是权限/环境问题

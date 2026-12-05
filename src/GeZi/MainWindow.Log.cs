@@ -665,7 +665,10 @@ namespace GeZi
                     LogBox.ScrollToEnd();
                 }
             }
-            catch { }
+            catch
+            {
+                // 重画失败只让界面停在上一版文本；_logAll 未受影响，攒够 200 行或切回日志页时 _logViewDirty 会再次触发 RebuildLogBox。
+            }
         }
 
         /// <summary>
@@ -711,7 +714,10 @@ namespace GeZi
                     _logAll.RemoveRange(0, _logAll.Count - LogMaxLines);
                 RebuildLogBox();
             }
-            catch { }
+            catch
+            {
+                // LogStore.LoadTail 内部已 catch 并返回已读到的行，RebuildLogBox 自己也兜底；最坏是本次启动日志区为空，GeZi.log 文件本身还在。
+            }
         }
 
 
@@ -790,10 +796,13 @@ namespace GeZi
                         logText = (logText ?? "") + fatalSb.ToString();
                     }
                 }
-                catch { }
+                catch
+                {
+                    // 这一节只是给诊断包补 startup-error.log 尾部，读不到就少一节；诊断包仍会生成，同方法末尾的 catch 还会记「导出诊断包失败」。
+                }
 
                 string version = "";
-                try { version = typeof(MainWindow).Assembly.GetName().Version.ToString(); } catch { }
+                try { version = typeof(MainWindow).Assembly.GetName().Version.ToString(); } catch { /* version 初始化为空串，程序集版本取不到时诊断包只是少一个版本号，其余字段照常写。 */ }
 
                 var info = new List<KeyValuePair<string, string>>
                 {
@@ -896,7 +905,10 @@ namespace GeZi
                                 string.IsNullOrEmpty(t.Error) ? "(无错误)" : t.Error)));
                     }
                 }
-                catch { }
+                catch
+                {
+                    // 任务现场是尽力采集：某一项取值抛了就少几条现场信息，同方法末尾的 catch 会把整次导出失败记进日志。
+                }
 
                 string path = DiagnosticsPack.Create(dlg.FileName, "鸽子下载 GeZi", version, logText, info);
                 LogDetail("诊断包已导出: " + path);
@@ -1060,7 +1072,10 @@ namespace GeZi
                 if (IsVisible) return;
                 _tray?.ShowBalloon(title, text);
             }
-            catch { }
+            catch
+            {
+                // _tray?.ShowBalloon 对空托盘是空操作，ShowBalloon 内部也自带 try/catch；失败只少一条气泡，窗口可见时本来就不该弹。
+            }
         }
 
 
@@ -1160,7 +1175,10 @@ namespace GeZi
                     if (snap.Stalled) hit.StalledOnce = true;
                 }
             }
-            catch { }
+            catch
+            {
+                // 这次快照没落到任务行没关系：引擎每隔一段时间推一次，同一批 ActiveConnections/WorkerCount 会被下一次快照覆盖。
+            }
         }
 
 
@@ -1280,7 +1298,10 @@ namespace GeZi
                     .ConvertFromString(colorHex);
                 return new System.Windows.Media.SolidColorBrush(c);
             }
-            catch { }
+            catch
+            {
+                // 颜色串解析失败立刻落到下面的 TextPrimaryBrush ?? Brushes.Black，状态文字仍有可读颜色。
+            }
 
             return (TryFindResource("TextPrimaryBrush") as System.Windows.Media.Brush)
                    ?? System.Windows.Media.Brushes.Black;

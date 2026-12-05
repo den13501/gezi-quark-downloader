@@ -109,7 +109,10 @@ namespace GeZi
                 LogSink?.Invoke("风控参谋数据读不动（" + cause.GetType().Name +
                                 "），已留档为 " + Path.GetFileName(target) + "，本次重新开始采集。");
             }
-            catch { }
+            catch
+            {
+                // 留档失败（被占用或无权限）时仍按空数据继续；原文件没删，下次启动再留档
+            }
         }
 
         /// <summary>
@@ -135,7 +138,10 @@ namespace GeZi
                     FileLog.Write(GeZi.Core.Support.LogLevel.Detail, "[advisor] 保存失败: "
                         + (err == null ? "未知原因" : err.GetType().Name + " " + err.Message));
                 }
-                catch { }
+                catch
+                {
+                    // 保存失败已由返回值告诉调用方，连日志都写不进时无处可写
+                }
             }
             return ok;
         }

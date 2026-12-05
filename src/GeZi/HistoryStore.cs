@@ -286,15 +286,15 @@ namespace GeZi
             }
             catch (Exception ex)
             {
-                try { if (!string.IsNullOrEmpty(tmp)) File.Delete(tmp); } catch { }
-                try { FileLog.Write(LogLevel.Detail, "[state] 保存失败: " + ex.GetType().Name + " " + ex.Message); } catch { }
+                try { if (!string.IsNullOrEmpty(tmp)) File.Delete(tmp); } catch { /* 删不掉临时文件只会留下一个 .tmp 残片；state.json 未被覆盖（Replace/Move 之前失败才会进这里） */ }
+                try { FileLog.Write(LogLevel.Detail, "[state] 保存失败: " + ex.GetType().Name + " " + ex.Message); } catch { /* 保存失败已返回 false 交给调用方，连日志都写不进时无处可写，不能反过来抛 */ }
                 return false;
             }
             finally
             {
                 if (restore != null)
                 {
-                    try { restore(); } catch { }
+                    try { restore(); } catch { /* finally 里把临时密文字段还原成明文；还原失败时 ProtectField 对已加密值原样返回，下次 Save 不会二次加密 */ }
                 }
             }
             return true;
@@ -378,7 +378,7 @@ namespace GeZi
             {
                 foreach (var r in restore)
                 {
-                    try { r(); } catch { }
+                    try { r(); } catch { /* 每个字段的还原互相独立，某个失败不影响其它字段；未还原的那个保持密文，重新加密时原样返回 */ }
                 }
             };
         }
@@ -489,7 +489,10 @@ namespace GeZi
                 Save(s);
                 }
             }
-            catch { }
+            catch
+            {
+                // Load 读坏会先留档成空状态、Save 失败自己记 Detail，这里没有需要再处理的异常
+            }
         }
 
         /// <summary>置顶 / 取消置顶某条解析历史。</summary>
@@ -509,7 +512,10 @@ namespace GeZi
                     Save(s);
                 }
             }
-            catch { }
+            catch
+            {
+                // 置顶只改内存加一次 Save；Save 失败已在内部记 Detail，最坏是这次置顶重启后回退
+            }
         }
 
         /// <summary>
@@ -543,7 +549,10 @@ namespace GeZi
                 if (changed) Save(s);
                 }
             }
-            catch { }
+            catch
+            {
+                // 批量结论一次写盘，Save 失败已在内部记 Detail；下次打开面板会重新校验
+            }
         }
 
         /// <summary>删掉某条解析历史（按 pwd_id）。</summary>
@@ -563,7 +572,10 @@ namespace GeZi
                     Save(s);
                 }
             }
-            catch { }
+            catch
+            {
+                // 删除同样走 Load 改 Save；Save 失败已在内部记 Detail，最坏是这条记录下次还在
+            }
         }
 
         /// <summary>

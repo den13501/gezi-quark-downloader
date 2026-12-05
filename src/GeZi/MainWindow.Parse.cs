@@ -47,6 +47,7 @@ namespace GeZi
                 {
                     ShowIslandNotice(message);
                 }
+                // 岛内提示只是可选反馈，ShowIslandNotice 抛异常不能影响解析结果与剪贴板流程
                 catch { }
             });
         }

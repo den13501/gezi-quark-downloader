@@ -425,7 +425,10 @@ namespace GeZi
                     //    （XunleiClient.InitCaptchaAsync() 会自动申请，见 AGENTS.md 10.3）。
                     //    _settings.XunleiCaptchaToken 字段保留，只作为自动申请失败时的历史兜底。
                 }
-                catch { }
+                catch
+                {
+                    // 回填的是设置页控件，旧布局里可能不存在；抛了之后各框保持 XAML 默认空值，_settings 本身不受影响，后面的 Refresh* 照常执行。
+                }
 
                 // 内嵌登录的可用性（运行时缺失时置灰按钮，不阻塞任何东西）
                 RefreshUcRuntimeStatus();
@@ -1015,7 +1018,10 @@ namespace GeZi
                     // x-captcha-token 输入框已删除，这里不再写 _settings.XunleiCaptchaToken：
                     // 自动申请的 token 由 XunleiClient 内部持有，不落盘（临时、5 分钟过期）。
                 }
-                catch { }
+                catch
+                {
+                    // 注释写明这几个控件在旧布局里可能不存在；读不到时剩余凭证字段保持 Load 出来的旧值，紧接着的 SettingsStore.Save 不会把已存凭证写空。
+                }
 
                 SettingsStore.Save(_settings);
                 // 捕获点 2/4：绝大多数设置项走这里。

@@ -98,7 +98,7 @@ namespace GeZi
                 return;
             }
             OpenUrl(url);
-            try { Close(); } catch { }
+            try { Close(); } catch { /* 地址已交给浏览器；关提示窗失败只留一个空窗，用户可自己关 */ }
         }
 
         /// <summary>「前往下载」：打开 Release 详情页（浏览器下载安装包）。</summary>
@@ -108,7 +108,7 @@ namespace GeZi
             if (string.IsNullOrEmpty(url))
                 url = UpdateService.ReleasesPageUrl;
             OpenUrl(url);
-            try { Close(); } catch { }
+            try { Close(); } catch { /* 同上：链接已打开，关闭失败不影响更新提示的其它入口 */ }
         }
 
         /// <summary>用默认浏览器打开一个地址；失败就把地址摆出来让用户手动复制。</summary>
@@ -134,12 +134,12 @@ namespace GeZi
         private void OnIgnoreClick(object sender, RoutedEventArgs e)
         {
             IgnoredByUser = true;
-            try { Close(); } catch { }
+            try { Close(); } catch { /* 忽略标记已记在内存，关窗失败不影响下次启动的判断 */ }
         }
 
         private void OnCloseClick(object sender, RoutedEventArgs e)
         {
-            try { Close(); } catch { }
+            try { Close(); } catch { /* 关闭提示窗，失败时窗口已不存在 */ }
         }
     }
 }

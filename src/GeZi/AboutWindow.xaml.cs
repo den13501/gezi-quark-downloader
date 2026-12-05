@@ -82,7 +82,10 @@ namespace GeZi
                 var ver = Assembly.GetExecutingAssembly().GetName().Version;
                 VersionPillText.Text = "v" + (ver != null ? ver.ToString(3) : "4.4.5");
             }
-            catch { }
+            catch
+            {
+                // 读不到程序集版本时保留 XAML 里的 v? 默认文案，窗口照常显示
+            }
 
             BuildFeatureList();
             RefreshUpdateDot();
@@ -108,7 +111,10 @@ namespace GeZi
                     ? Visibility.Visible
                     : Visibility.Collapsed;
             }
-            catch { }
+            catch
+            {
+                // UpdateDot 由 XAML 实例化，这里只防测试宿主没走 InitializeComponent，红点不显示不影响其它内容
+            }
         }
 
         /// <summary>
@@ -264,7 +270,7 @@ namespace GeZi
 
         private void OnCloseClick(object sender, RoutedEventArgs e)
         {
-            try { Close(); } catch { }
+            try { Close(); } catch { /* 关闭按钮：窗口已关闭或正在关闭时再调 Close 无害 */ }
         }
 
         private void OnBiliClick(object sender, RoutedEventArgs e)
@@ -274,7 +280,10 @@ namespace GeZi
                 if (!ShellLaunch.OpenUrl(BiliUrl))
                     AppDialog.Show(this, "打开浏览器失败，请手动访问：\n\n" + BiliUrl, "打开链接");
             }
-            catch { }
+            catch
+            {
+                // ShellLaunch.OpenUrl 内部已捕获并返回 false（下一行就是失败提示），这里只防提示框自身创建失败
+            }
         }
 
         /// <summary>点「开源地址」→ 用默认浏览器打开 GitHub 仓库。</summary>
@@ -285,13 +294,16 @@ namespace GeZi
                 if (!ShellLaunch.OpenUrl(RepoUrl))
                     AppDialog.Show(this, "打开浏览器失败，请手动访问：\n\n" + RepoUrl, "打开链接");
             }
-            catch { }
+            catch
+            {
+                // 同上：OpenUrl 的失败已经由返回值分支处理，外层只兜提示框异常
+            }
         }
 
         /// <summary>点赞赏码 → 弹一个放大的窗口（和 Flet 版的「赞赏支持」弹窗同一个意思）。</summary>
         private void OnQrClick(object sender, RoutedEventArgs e)
         {
-            try { ShowReward(this); } catch { }
+            try { ShowReward(this); } catch { /* 赞赏窗只是展示，资源缺失或创建失败时最多不弹窗，不影响主流程 */ }
         }
 
         /// <summary>
@@ -349,7 +361,7 @@ namespace GeZi
                 Margin = new Thickness(0, 14, 0, 0),
                 Style = Application.Current.FindResource("PrimaryButton") as Style,
             };
-            close.Click += (s2, e2) => { try { win.Close(); } catch { } };
+            close.Click += (s2, e2) => { try { win.Close(); } catch { /* 赞赏窗关闭按钮：窗口已关闭时再 Close 无害 */ } };
 
             var panel = new StackPanel { Margin = new Thickness(16) };
             panel.Children.Add(new TextBlock

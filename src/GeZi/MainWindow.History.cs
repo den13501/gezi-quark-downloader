@@ -92,7 +92,7 @@ namespace GeZi
 
         private void HideHistoryPanel()
         {
-            try { if (HistoryOverlay != null) HistoryOverlay.Visibility = Visibility.Collapsed; } catch { }
+            try { if (HistoryOverlay != null) HistoryOverlay.Visibility = Visibility.Collapsed; } catch { /* 收起历史面板只改 Visibility；面板没显示时这一步本来就无事可做，下次点开、按 Esc 或点遮罩都会再走同一条路径。 */ }
         }
 
 
@@ -401,7 +401,10 @@ namespace GeZi
                                         b.Visibility = Visibility.Visible;
                                 }));
                             }
-                            catch { }
+                            catch
+                            {
+                                // 这是探测线程里点亮失效徽标的 BeginInvoke；代次 gen 已判过过期结果，窗口关闭时抛了也没有界面可更新，下次打开面板会重建徽标。
+                            }
                         }));
                     }
                     await Task.WhenAll(tasks).ConfigureAwait(false);
@@ -411,7 +414,7 @@ namespace GeZi
                 // 落盘之后重开面板/重启软件都能立刻看到「已失效」，不用再等网络。
                 if (verdicts.Count > 0)
                 {
-                    try { HistoryStore.SetShareValidity(verdicts); } catch { }
+                    try { HistoryStore.SetShareValidity(verdicts); } catch { /* HistoryStore.SetShareValidity 内部整段 try/catch（含 Load/Save），异常到不了这里；结论已显示在面板上，落盘失败下次打开会重新探测。 */ }
                 }
             }
             finally
@@ -419,7 +422,7 @@ namespace GeZi
                 foreach (var kv in providers)
                 {
                     if (kv.Value == null) continue;
-                    try { kv.Value.Dispose(); } catch { }
+                    try { kv.Value.Dispose(); } catch { /* 探测用的临时 provider 只是尽释放义务；Dispose 抛了也没有待回滚的状态，未释放的 HttpClient 最终由进程回收。 */ }
                 }
             }
         }
@@ -770,7 +773,10 @@ namespace GeZi
                 HistoryStore.AddShareHistory(pwdId, passcode, startFid, name, firstDir != null,
                     (int)_panKind);
             }
-            catch { }
+            catch
+            {
+                // HistoryStore.AddShareHistory 内部已 catch（含 state.json 的 Load/Save），这里不会真的接到异常；记历史失败最多是这条不进列表，解析结果本身不受影响。
+            }
         }
 
 

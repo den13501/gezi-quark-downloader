@@ -165,6 +165,7 @@ namespace GeZi.Services
                         if (File.Exists(meta) && File.GetLastWriteTime(meta) < cutoff)
                         {
                             long size = 0;
+                            // 取不到 meta 文件大小按 0 计：大小只用于统计释放空间，清理动作照常执行
                             try { size = new FileInfo(meta).Length; } catch { }
                             File.Delete(meta);
                             result.Scanned++;
@@ -176,6 +177,7 @@ namespace GeZi.Services
                         if (File.Exists(metaBak) && File.GetLastWriteTime(metaBak) < cutoff)
                         {
                             long size = 0;
+                            // 取不到 meta.bak 大小按 0 计：大小只用于统计释放空间，清理动作照常执行
                             try { size = new FileInfo(metaBak).Length; } catch { }
                             File.Delete(metaBak);
                             result.Scanned++;
@@ -273,6 +275,7 @@ namespace GeZi.Services
                     if (fi.LastWriteTime >= cutoff) continue;
 
                     long size = 0;
+                    // 取不到分片文件大小按 0 计：这次清扫照常删它，FreedBytes 少算这一份
                     try { size = fi.Length; } catch { }
 
                     // FileOptions.DeleteOnClose 的思路在这里不适用：我们需要"删不掉就跳过"。

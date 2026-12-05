@@ -111,6 +111,7 @@ namespace GeZi.Services
             }
             catch
             {
+                // 清理诊断包临时文件失败不能掩盖原始异常：把异常原样抛给调用方（生成失败原因由上一层提示）
                 try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
                 throw;
             }
@@ -226,6 +227,7 @@ namespace GeZi.Services
                     sb.Append("线程数: ").Append(p.Threads.Count).Append('\n');
                 }
             }
+            // 取进程内存信息失败就跳过这几行：诊断包其它段落（GC/线程池/连接）照常生成，缺项不影响排查
             catch { }
             sb.Append("GC 已用托管内存: ").Append(GC.GetTotalMemory(false) / (1024 * 1024)).Append(" MB\n");
             AppendMemorySection(sb);
@@ -272,6 +274,7 @@ namespace GeZi.Services
                 sb.Append("累计分配: ").Append(AppDomain.CurrentDomain.MonitoringTotalAllocatedMemorySize / (1024 * 1024)).Append(" MB\n");
                 sb.Append("存活托管: ").Append(AppDomain.CurrentDomain.MonitoringSurvivedMemorySize / (1024 * 1024)).Append(" MB\n");
             }
+            // AppDomain 分配统计需要宿主允许 MonitoringIsEnabled，取不到就跳过这两行，其余诊断项继续
             catch { }
 
             try
@@ -281,6 +284,7 @@ namespace GeZi.Services
                   .Append(" gen2=").Append(GC.CollectionCount(2)).Append('\n');
                 sb.Append("GC 模式: ").Append(System.Runtime.GCSettings.IsServerGC ? "Server（按核数建堆，内存 ×核数）" : "Workstation").Append('\n');
             }
+            // GC 次数/模式读取失败就跳过这两行：它只用于解释内存占用，不影响下载与其它诊断段
             catch { }
 
             try
@@ -292,6 +296,7 @@ namespace GeZi.Services
                 sb.Append("线程池: 活跃 worker≈").Append(maxW - availW).Append('/').Append(maxW)
                   .Append("，最小保留 ").Append(minW).Append('\n');
             }
+            // 线程池查询失败就跳过这一行：线程池数值只是参考，缺了不影响其它段落
             catch { }
 
             try
@@ -301,6 +306,7 @@ namespace GeZi.Services
                 foreach (var wp in Process.GetProcessesByName("msedgewebview2"))
                 {
                     try { count++; total += wp.WorkingSet64; }
+                    // 单个 WebView2 子进程取不到工作集（进程刚好退出/权限不足）就跳过它，计数与合计仍按其余进程给出
                     catch { }
                     finally { wp.Dispose(); }
                 }

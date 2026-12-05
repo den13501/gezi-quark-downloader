@@ -91,6 +91,7 @@ namespace GeZi
                 if (job != null && job.Pending != null)
                     group = PanUrlParser.DisplayNameOf((GeZi.Core.Api.PanKind)job.Pending.PanKind);
             }
+            // 取不到网盘显示名时退回夸克默认名：Pending 为空是刚入队还没解析，分组排序仍可用
             catch { }
             PanGroup = string.IsNullOrWhiteSpace(group)
                 ? PanUrlParser.DisplayNameOf(GeZi.Core.Api.PanKind.Quark)

@@ -345,7 +345,7 @@ namespace GeZi
                 var action = it.Item2;
                 btn.Click += (s2, e2) =>
                 {
-                    try { pop.IsOpen = false; } catch { }
+                    try { pop.IsOpen = false; } catch { /* 关菜单失败只是 Popup 留在原地；下一行 action 照常执行，再点一次会重开/关闭。 */ }
                     try { action(); } catch (Exception ex) { Log("操作失败：" + ex.Message); }
                 };
                 panel.Children.Add(btn);
@@ -594,7 +594,7 @@ namespace GeZi
         /// <summary>换目录时重置：停掉上一轮、清空待办、重置预算。</summary>
         private void ResetDirSizeScan()
         {
-            try { _dirSizeCts?.Cancel(); } catch { }
+            try { _dirSizeCts?.Cancel(); } catch { /* Cancel 可能撞上已 Dispose 的令牌源；紧接着就 new 一个新的 CTS 并换代，旧一轮靠 _dirSizeGen 序号作废。 */ }
             _dirSizeCts = new CancellationTokenSource();
             _dirSizeQueue.Clear();
             _dirSizeBudget = DirSizeRequestBudget;

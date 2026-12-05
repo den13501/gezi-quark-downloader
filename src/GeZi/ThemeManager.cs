@@ -102,7 +102,10 @@ namespace GeZi
             {
                 SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
             }
-            catch { }
+            catch
+            {
+                // 退出时解绑 SystemEvents；解绑失败也只是进程退出时回收，_hooked 已置 false 不会重复解绑
+            }
             _hooked = false;
         }
 
@@ -244,7 +247,10 @@ namespace GeZi
                     if (v is int) return (int)v == 0;
                 }
             }
-            catch { }
+            catch
+            {
+                // 读不到注册表时保守按亮色处理（与文档一致），用户看到的不会是意外的黑界面
+            }
             return false;
         }
 
@@ -257,7 +263,10 @@ namespace GeZi
                     SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
                     _hooked = true;
                 }
-                catch { }
+                catch
+                {
+                    // 订阅失败时 _hooked 保持 false，主题只在 Apply 时按当前值计算；下次切主题会再试订阅
+                }
             }
             else if (!needed && _hooked)
             {
@@ -297,7 +306,10 @@ namespace GeZi
                     var tcb = ThemeChanged;
                     if (tcb != null) tcb(dark);
                 }
-                catch { }
+                catch
+                {
+                    // 只是把跟随系统的变化映射到配色，失败保留原配色，下次 Apply（手动切主题或重启）会重算
+                }
             }));
         }
 

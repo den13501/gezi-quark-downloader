@@ -139,7 +139,10 @@ namespace GeZi
                 // ⚠️ 旧 Icon 是 GDI 对象，不释放会泄漏（每次切主题漏一个）
                 if (old != null && !ReferenceEquals(old, _ni.Icon)) old.Dispose();
             }
-            catch { }
+            catch
+            {
+                // 重画失败时托盘继续显示旧图标（_ni 仍持有它），刷新只为跟随主题，不能把异常抛进切主题流程
+            }
         }
 
         /// <summary>
@@ -221,8 +224,11 @@ namespace GeZi
                         return new System.Drawing.Icon(s, WinForms.SystemInformation.SmallIconSize);
                 }
             }
-            catch { }
-            try { return System.Drawing.SystemIcons.Application; } catch { }
+            catch
+            {
+                // 资源里的 app.ico 取不到就落到下一行的系统默认图标，托盘仍能显示
+            }
+            try { return System.Drawing.SystemIcons.Application; } catch { /* 连系统默认图标都取不到时返回 null，NotifyIcon 仍可创建（只是没有图案），菜单与单击双击不受影响 */ }
             return null;
         }
 
@@ -294,7 +300,7 @@ namespace GeZi
                     // 光标处会**吃掉那一个像素的点击**（点桌面图标时可能点到它）。
                     _menu.Closed += (s2, e2) =>
                     {
-                        try { _menuHost.Left = -32000; _menuHost.Top = -32000; } catch { }
+                        try { _menuHost.Left = -32000; _menuHost.Top = -32000; } catch { /* 菜单已收起；挪不回屏幕外只让 1×1 透明宿主停在光标处，下次 ShowMenu 会重新定位 */ }
                     };
                 }
 
@@ -315,7 +321,10 @@ namespace GeZi
 
                 _menu.IsOpen = true;
             }
-            catch { }
+            catch
+            {
+                // 弹菜单失败只是这次不弹，双击托盘仍会打开主窗口（走独立事件）
+            }
         }
 
         private ContextMenu BuildMenu()
@@ -361,7 +370,10 @@ namespace GeZi
                     : null;
                 if (sepStyle != null) sep.Style = sepStyle;
             }
-            catch { }
+            catch
+            {
+                // 找不到 Separator 样式就用 WPF 默认分隔条，仅外观不同，菜单项本身照常可用
+            }
             cm.Items.Add(sep);
 
             var miExit = new MenuItem { Header = "退出", Style = itemStyle };
@@ -396,12 +408,12 @@ namespace GeZi
         /// </summary>
         public void ShowBalloon(string title, string text)
         {
-            try { NotifyToast.Show(title, text, RenderGlyph(32)); } catch { }
+            try { NotifyToast.Show(title, text, RenderGlyph(32)); } catch { /* 气泡只是提醒，同一事件已写进主界面日志；通知弹不出来不影响下载或登录状态 */ }
         }
 
         private static void Raise(Action a)
         {
-            if (a != null) { try { a(); } catch { } }
+            if (a != null) { try { a(); } catch { /* 订阅方异常不能打断托盘消息循环，事件无返回值，失败只丢这一次点击对应的处理 */ } }
         }
 
         private static string Truncate(string s, int max)
@@ -418,10 +430,10 @@ namespace GeZi
             // ⚠️ 顺序：先 Visible=false 再 Dispose，否则某些 Windows 版本上
             //    托盘会留下一个"死图标"直到鼠标划过才消失。
             try { _clickTimer?.Stop(); _clickTimer?.Dispose(); } catch { }
-            try { _ni.Visible = false; } catch { }
-            try { _ni.Dispose(); } catch { }
-            try { _menuHost?.Close(); } catch { }
-            try { _menuHost = null; } catch { }
+            try { _ni.Visible = false; } catch { /* 退出路径：先隐藏再 Dispose，隐藏失败也继续走 Dispose，避免留下死图标 */ }
+            try { _ni.Dispose(); } catch { /* 退出路径：NotifyIcon 已无更细的清理手段，失败只能放弃，进程退出会回收 */ }
+            try { _menuHost?.Close(); } catch { /* 退出路径：宿主窗口随进程关闭，关不掉也不影响托盘图标已移除 */ }
+            try { _menuHost = null; } catch { /* 纯字段置空不会抛，保留 catch 只为让 Dispose 全程不把异常抛给退出流程 */ }
         }
     }
 }

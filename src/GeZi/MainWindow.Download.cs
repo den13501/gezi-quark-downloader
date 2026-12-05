@@ -147,7 +147,10 @@ namespace GeZi
                 // GeZi.log 是**全量**的，用户反馈问题时整份发过来即可。
                 FileLog.Write(level, text);
             }
-            catch { }
+            catch
+            {
+                // 落盘一路由 FileLog.Write 自己兜底（内部 catch，注释写明写日志不影响调用方），这里吞的是脱敏/分级/入队异常；该行日志会丢，下载主流程不受影响。
+            }
         }
 
 
@@ -196,14 +199,17 @@ namespace GeZi
                     _enqueueBusyBtn.IsHitTestVisible = false;
                 }
             }
-            catch { }
+            catch
+            {
+                // LogDetail 走 EnqueueLog 自带 try/catch 不会抛，所以 _enqueueCts.Cancel 一定执行；按钮文案只是即时反馈，EndEnqueueAsync 收尾时还会再还原。
+            }
         }
 
 
         /// <summary>退出「入队中」态：清掉取消源并把按钮还原（保证至少显示 MinBusyMs）。</summary>
         private async Task EndEnqueueAsync(Button btn, long startedTicks)
         {
-            try { _enqueueCts?.Dispose(); } catch { }
+            try { _enqueueCts?.Dispose(); } catch { /* CancellationTokenSource.Dispose 失败只意味着内部计时器/等待句柄晚一点回收；下一行无条件清空 _enqueueCts，入队状态照常退出。 */ }
             _enqueueCts = null;
             _enqueueBusyBtn = null;
             await EndBusyAsync(btn, startedTicks);
@@ -220,7 +226,10 @@ namespace GeZi
                 LinkBox.Clear();
                 LinkBox.Focus();   // 清空后把焦点还回去，方便直接粘贴下一条
             }
-            catch { }
+            catch
+            {
+                // 清空只动输入框本身，失败时框里还是原文、用户可自行删；按钮与解析状态都不依赖这一步。
+            }
         }
 
 
@@ -2372,7 +2381,10 @@ namespace GeZi
             foreach (string u in list)
             {
                 try { hosts.Add(new Uri(u).Authority); }
-                catch { }
+                catch
+                {
+                    // 这里只是给下面那行 LogDetail 统计落在几个 host；解析失败的链照样参与分片分配，hosts.Count 少算一个只影响日志可读性。
+                }
             }
             LogDetail("多直链分流：已取到 " + list.Count + " 条直链，分布在 " + hosts.Count
                 + " 个主机（" + string.Join("、", hosts) + "），分片按起点取模分配。");
@@ -2789,7 +2801,7 @@ namespace GeZi
                         if (File.Exists(dest))
                         {
                             freed += PathSizeSafe(dest);
-                            try { File.Delete(dest); } catch { }
+                            try { File.Delete(dest); } catch { /* 删不掉通常是文件还被占用；紧接的 File.Exists(dest) 复查会把它记成未清干净（ok=false），下次启动的自动清扫再兜底回收。 */ }
                             if (File.Exists(dest)) ok = false;
                         }
                     }
@@ -2806,7 +2818,10 @@ namespace GeZi
                         : string.Format("「{0}」的本地残留有文件正被占用，未能全部删除；"
                             + "下次启动的自动清扫会兜底回收。", name));
                 }
-                catch { }
+                catch
+                {
+                    // LogFromWorker 只走 EnqueueLog / FileLog，两者各自带 try/catch，后台线程不会因为最后一行日志抛错；清扫结果已经写进日志。
+                }
             })
             {
                 IsBackground = true,          // 后台线程：不阻止程序退出
@@ -2940,7 +2955,7 @@ namespace GeZi
                 }
                 catch (Exception ex)
                 {
-                    try { LogFromWorker("临时下载文件清扫失败（已忽略）: " + ex.Message); } catch { }
+                    try { LogFromWorker("临时下载文件清扫失败（已忽略）: " + ex.Message); } catch { /* 包的是 LogFromWorker，日志链路自身已兜底；清扫失败本来就被设计成「下次启动再试」，不影响本次启动。 */ }
                 }
             })
             {
