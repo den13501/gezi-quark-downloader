@@ -872,6 +872,7 @@ namespace GeZi
             {
                 Text = string.IsNullOrEmpty(r.Name) ? "(未命名)" : r.Name,
                 FontSize = 12.5,
+                FontWeight = FontWeights.SemiBold,
                 TextTrimming = TextTrimming.CharacterEllipsis,
             };
             nameText.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
@@ -925,6 +926,7 @@ namespace GeZi
             {
                 Text = status,
                 FontSize = 11,
+                FontWeight = FontWeights.SemiBold,
                 Margin = new Thickness(5, 0, 0, 0),
                 VerticalAlignment = VerticalAlignment.Center,
             };
@@ -936,7 +938,7 @@ namespace GeZi
             return new Border
             {
                 Child = grid,
-                Padding = new Thickness(16, 9, 16, 10),
+                Padding = new Thickness(16, 10, 16, 11),
                 Background = Brushes.Transparent,
             };
         }
