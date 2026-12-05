@@ -806,39 +806,34 @@ namespace GeZi
             if (s == null)
                 return;
 
-            string rawCookie = s.Cookie;   // 内存中始终明文，落盘前临时加密
-            // 多网盘凭证：同样「内存明文、落盘加密」，Save 后必须原样还原，
-            // 否则调用方手里的对象会被污染（下次再 Save 就会二次加密，解不回来）。
-            string rawUcCookie = s.UcCookie;
-            string rawAliToken = s.AliyunRefreshToken;
-            string rawAliAccess = s.AliyunAccessToken;
-            string rawXlToken = s.XunleiPanToken;
-            string rawXlCaptcha = s.XunleiCaptchaToken;
-            string rawXlRefresh = s.XunleiRefreshToken;
-            string rawXlWebRefresh = s.XunleiWebRefreshToken;
-            string rawAliDeviceKey = s.AliyunDevicePrivateKey;
+            // 🚨 2026-12-05（Step 6）：落盘用**副本**，绝不再临时改调用方手里的对象。
+            //    老做法是「改 s 的 9 个凭证字段 → 序列化 → finally 还原」：
+            //    ① Save 的那几十毫秒里，别的线程读 _settings.Cookie 拿到的是**密文** ——
+            //       凭证轮换会频繁触发 Save，正好撞上取链/心跳就会「登录已失效」；
+            //    ② 还原漏一个字段，内存里就永久留下密文，下次 Save 二次加密后解不回来。
+            //    现在内存对象一个字节都不动，两个问题一起消失。
+            AppSettings onDisk = CloneForSave(s);
+            onDisk.Cookie = SecretProtector.Protect(s.Cookie);
+            onDisk.UcCookie = SecretProtector.Protect(s.UcCookie);
+            onDisk.AliyunRefreshToken = SecretProtector.Protect(s.AliyunRefreshToken);
+            onDisk.AliyunAccessToken = SecretProtector.Protect(s.AliyunAccessToken);
+            onDisk.XunleiPanToken = SecretProtector.Protect(s.XunleiPanToken);
+            onDisk.XunleiCaptchaToken = SecretProtector.Protect(s.XunleiCaptchaToken);
+            onDisk.XunleiRefreshToken = SecretProtector.Protect(s.XunleiRefreshToken);
+            onDisk.XunleiWebRefreshToken = SecretProtector.Protect(s.XunleiWebRefreshToken);
+            onDisk.AliyunDevicePrivateKey = SecretProtector.Protect(s.AliyunDevicePrivateKey);
+            // 落过盘就置位：下次 Load 才能区分"用户主动关掉了"与"老配置里没这个节点"
+            // （见 ClipboardAutoParseSet 的注释）。只置副本，调用方对象保持原值。
+            onDisk.ClipboardAutoParseSet = true;
+
             string tmpPath = FilePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
-                s.Cookie = SecretProtector.Protect(rawCookie);
-                s.UcCookie = SecretProtector.Protect(rawUcCookie);
-                s.AliyunRefreshToken = SecretProtector.Protect(rawAliToken);
-                s.AliyunAccessToken = SecretProtector.Protect(rawAliAccess);
-                s.XunleiPanToken = SecretProtector.Protect(rawXlToken);
-                s.XunleiCaptchaToken = SecretProtector.Protect(rawXlCaptcha);
-                s.XunleiRefreshToken = SecretProtector.Protect(rawXlRefresh);
-                s.XunleiWebRefreshToken = SecretProtector.Protect(rawXlWebRefresh);
-                s.AliyunDevicePrivateKey = SecretProtector.Protect(rawAliDeviceKey);
-                // 落过盘就置位：下次 Load 才能区分"用户主动关掉了"与"老配置里没这个节点"
-                // （见 ClipboardAutoParseSet 的注释）。放在这里而不是各个调用点，
-                // 是为了覆盖所有写盘路径，避免漏一处就退回"默认关"。
-                s.ClipboardAutoParseSet = true;
-
                 // 先写临时文件再原子替换：避免写一半断电/异常留下半截 XML，
                 // 下次启动 Load 直接抛异常、用户设置全丢。
                 using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
-                    Ser.Serialize(fs, s);
+                    Ser.Serialize(fs, onDisk);
                     fs.Flush(true);
                 }
 
@@ -858,17 +853,22 @@ namespace GeZi
                     + " path=" + FilePath);
                 try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { /* 清理写失败留下的临时文件；原配置未被替换，失败原因已记进 Detail 日志 */ }
             }
-            finally
+        }
+
+        /// <summary>
+        /// 复制一份用于落盘的对象（XmlSerializer 往返，等同于逐字段深拷贝）。
+        /// <para>
+        /// 用序列化往返而不是手写 60 个字段：手写副本漏一个字段就是「设置保存后悄悄丢值」，
+        /// 而且每加一个设置就要记得同步两处 —— 那正是这次要消掉的坏结构。
+        /// </para>
+        /// </summary>
+        private static AppSettings CloneForSave(AppSettings s)
+        {
+            using (var ms = new MemoryStream())
             {
-                s.Cookie = rawCookie;   // 还原内存明文，调用方拿到的对象不被污染
-                s.UcCookie = rawUcCookie;
-                s.AliyunRefreshToken = rawAliToken;
-                s.AliyunAccessToken = rawAliAccess;
-                s.XunleiPanToken = rawXlToken;
-                s.XunleiCaptchaToken = rawXlCaptcha;
-                s.XunleiRefreshToken = rawXlRefresh;
-                s.XunleiWebRefreshToken = rawXlWebRefresh;
-                s.AliyunDevicePrivateKey = rawAliDeviceKey;
+                Ser.Serialize(ms, s);
+                ms.Position = 0;
+                return (AppSettings)Ser.Deserialize(ms);
             }
         }
     }
