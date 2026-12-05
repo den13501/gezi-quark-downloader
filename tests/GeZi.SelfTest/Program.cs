@@ -139,6 +139,7 @@ namespace GeZi.SelfTest
         Run("resume_route_policy", TestResumeRoutePolicy);
         Run("share_rel_path", TestShareRelPath);
         Run("link_fetch_pipeline", TestLinkFetchPipeline);
+        Run("link_fetch_gateway", TestLinkFetchGateway);
         Run("link_age_preswitch", TestLinkAgePreswitch);
         Run("pack_redact", TestPackRedactor);
         Run("h2_connections", TestH2Connections);
@@ -5771,6 +5772,36 @@ namespace GeZi.SelfTest
                     new System.Collections.Generic.List<string> { "a", "", "b" }).PartsDirsKnown.Length == 2,
                 "历史分片目录深拷贝且丢掉空项");
         }
+
+        /// <summary>
+        /// 取链网关的投影纯函数（S3）：fid/token 必须与输入一一对应且保持顺序。
+        /// 顺序错了的表现是「A 文件的链配到 B 文件」—— 之前靠调用点各写一遍循环保证，
+        /// 现在只有一处，就必须钉住。
+        /// </summary>
+        private static void TestLinkFetchGateway()
+        {
+            var batch = new List<LinkTarget>
+            {
+                new LinkTarget { Fid = "f1", Token = "t1", Name = "A" },
+                new LinkTarget { Fid = "f2", Token = null, Name = "B" },
+                new LinkTarget { Fid = "f3", Token = "", Name = "C" },
+            };
+            var fids = LinkFetchGateway.FidsOf(batch);
+            Check("gateway.fids_order",
+                fids.Count == 3 && fids[0] == "f1" && fids[1] == "f2" && fids[2] == "f3",
+                "fid 必须与输入同序（顺序错 = 把别人的链配给这个文件）");
+
+            var tokens = LinkFetchGateway.TokensOf(batch);
+            Check("gateway.tokens_null_as_empty",
+                tokens.Count == 3 && tokens[0] == "t1" && tokens[1] == "" && tokens[2] == "",
+                "null token 折成空串（服务端要求长度与 fids 对齐）");
+
+            Check("gateway.empty_batch",
+                LinkFetchGateway.FidsOf(null).Count == 0
+                && LinkFetchGateway.TokensOf(new List<LinkTarget>()).Count == 0,
+                "null/空批要返回空列表，不能抛");
+        }
+
 
         /// <summary>
         /// 取链管线（2026-12-05 从 MainWindow.FetchUrlsWithRetryAsync 抽出的编排）。

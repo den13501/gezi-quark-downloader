@@ -64,25 +64,27 @@ namespace GeZi
     {
 
         /// <summary>取当前账号网盘里这些文件的直链。</summary>
+        /// <summary>取当前账号网盘里这些文件的直链。</summary>
         private async Task<IReadOnlyList<DownloadLink>> OwnLinksAsync(IList<PanFileEntry> files)
         {
             if (files == null || files.Count == 0)
                 return new List<DownloadLink>();
 
+            var targets = new List<LinkTarget>(files.Count);
+            foreach (var f in files)
+                targets.Add(new LinkTarget { Fid = f.Fid, Token = f.Token ?? "", Name = f.Name ?? "" });
+
             if (OwnIsQuarkLike)
-            {
-                var fids = new List<string>(files.Count);
-                foreach (var f in files)
-                    fids.Add(f.Fid);
-                return await _client.GetDownloadAsync(fids).ConfigureAwait(true);
-            }
+                return await LinkFetchGateway.FetchQuarkOwnAsync(_client, targets).ConfigureAwait(true);
 
             if (_ownProvider == null)
                 throw new InvalidOperationException(ActivePanDisplayName + " 客户端未就绪，请重新登录。");
-            var links = await _ownProvider.GetOwnDownloadLinksAsync(files).ConfigureAwait(true);
+            var links = await LinkFetchGateway
+                .FetchProviderOwnAsync(_ownProvider, targets).ConfigureAwait(true);
             PersistProviderToken();      // 同上：取直链同样会走换 token
             return links;
         }
+
 
 
         /// <summary>
@@ -2075,36 +2077,37 @@ namespace GeZi
 
 
 
+        /// <summary>
+        /// 取一批的原始实现（路由 → 网关）。
+        ///
+        /// <para>
+        /// 2026-12-05（取链收敛 S3）：四个分支里「调哪个客户端、怎么投影 fid/token」已下沉到
+        /// <see cref="LinkFetchGateway"/>；这里只保留**判据**（<see cref="LinkRoutePolicy"/>）与
+        /// 「自有网盘」那条要走 <see cref="OwnLinksAsync"/> 的分派（它还要写 provider token）。
+        /// </para>
+        /// </summary>
         private async Task<List<DownloadLink>> FetchBatchAsync(IList<LinkTarget> batch, bool fromShare,
             bool transit = false)
         {
-            // 2026-12-04：「走哪条取链路」只有一份判据（LinkRoutePolicy），
-            // 原来这段 if 链里散着 `fromShare && ShareMode && UsesProvider` 这类组合，
-            // 与续传换链那份实现的判据已经分叉过一次（UC 被判成「其他网盘」→ CDN 403）。
+            // 「走哪条取链路」只有一份判据（LinkRoutePolicy）：原来这段 if 链里散着
+            // `fromShare && ShareMode && UsesProvider` 这类组合，与续传换链那份实现已经分叉过一次
+            // （UC 被判成「其他网盘」→ CDN 403）。
             switch (LinkRoutePolicy.Decide(transit, fromShare, ShareMode, _panKind, _activeKind))
             {
                 case LinkFetchRoute.Transit:
-                {
                     // 转存到中转文件夹后的取链：文件属于**当前分享那一家**的账号（夸克或 UC），
                     // 必须用 TransitClient。用 _client 会在「登录迅雷、下 UC 分享」时拿错客户端。
-                    QuarkClient cli = TransitClient;
-                    if (cli == null)
-                        throw new InvalidOperationException("转存目标网盘客户端未就绪，无法取直链。");
-                    var transitFids = new List<string>(batch.Count);
-                    foreach (var t in batch)
-                        transitFids.Add(t.Fid);
-                    return await cli.GetDownloadAsync(transitFids).ConfigureAwait(true);
-                }
+                    return await LinkFetchGateway
+                        .FetchTransitAsync(TransitClient, batch).ConfigureAwait(true);
 
                 case LinkFetchRoute.PanProviderShare:
                     // 阿里/迅雷分享：provider 的免转存取链。
-                    return await FetchOtherPanLinksAsync(batch).ConfigureAwait(true);
+                    return await LinkFetchGateway
+                        .FetchProviderShareAsync(_panProvider, _panShareRef, batch).ConfigureAwait(true);
 
                 case LinkFetchRoute.QuarkShare:
-                    return await ShareClient.GetShareDownloadAsync(
-                        batch.Select(t => t.Fid).ToList(),
-                        batch.Select(t => t.Token ?? "").ToList(),
-                        _pwdId, _stoken).ConfigureAwait(true);
+                    return await LinkFetchGateway
+                        .FetchQuarkShareAsync(ShareClient, _pwdId, _stoken, batch).ConfigureAwait(true);
 
                 default:
                 {
@@ -2126,25 +2129,6 @@ namespace GeZi
             }
         }
 
-
-        /// <summary>非夸克网盘的免转存取直链。</summary>
-        private async Task<List<DownloadLink>> FetchOtherPanLinksAsync(IList<LinkTarget> batch)
-        {
-            if (_panProvider == null || _panShareRef == null)
-                throw new InvalidOperationException("多网盘客户端未就绪。");
-
-            var files = PanEntryMapper.ToPanEntries(batch.Select(t =>
-                new QuarkFileEntry { Fid = t.Fid, Name = t.Name, Token = t.Token ?? "" }));
-
-            var links = await _panProvider
-                .GetShareDownloadLinksAsync(_panShareRef, files)
-                .ConfigureAwait(false);
-
-            var result = new List<DownloadLink>();
-            if (links != null)
-                result.AddRange(links);
-            return result;
-        }
 
 
         /// <summary>
@@ -2477,10 +2461,10 @@ namespace GeZi
                     return new List<DownloadLink>();
                 }
 
-                var fids = new List<string>(files.Count);
+                var targets = new List<LinkTarget>(files.Count);
                 foreach (var f in files)
-                    fids.Add(f.Fid);
-                return await client.GetDownloadAsync(fids).ConfigureAwait(false);
+                    targets.Add(new LinkTarget { Fid = f.Fid, Token = f.Token ?? "", Name = f.Name ?? "" });
+                return await LinkFetchGateway.FetchQuarkOwnAsync(client, targets).ConfigureAwait(false);
             }
 
             var provider = ProviderForKind(kind);
@@ -2489,7 +2473,10 @@ namespace GeZi
                 LogDetail("换链失败：当前没有可用的 " + PanUrlParser.DisplayNameOf(kind) + " 会话");
                 return new List<DownloadLink>();
             }
-            return await provider.GetOwnDownloadLinksAsync(files).ConfigureAwait(false);
+            var targets2 = new List<LinkTarget>(files.Count);
+            foreach (var f in files)
+                targets2.Add(new LinkTarget { Fid = f.Fid, Token = f.Token ?? "", Name = f.Name ?? "" });
+            return await LinkFetchGateway.FetchProviderOwnAsync(provider, targets2).ConfigureAwait(false);
         }
 
         /// <summary>
