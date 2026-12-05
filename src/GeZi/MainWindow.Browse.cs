@@ -607,6 +607,13 @@ namespace GeZi
                 bool canFree = LinkRoutePolicy.SupportsNoSaveDirectLink(shareRef.Kind);
                 Log("解析成功（" + panName + (canFree ? "，支持免转存" : "，下载时自动转存")
                     + "）。双击文件夹进入子目录；选中文件后点「下载选中」即可下载。");
+                // 2026-12-05 用户报「解析历史根本不记录新链接」：真因是这条
+                // provider（阿里 / 迅雷）路径**从来没调** RecordShareHistory，
+                // 只有夸克/UC 那条 ParseShareCoreAsync 调了。用户最近解析的全是阿里链接，
+                // 所以面板上停在旧记录。
+                RecordShareHistory(shareRef.ShareId,
+                    _share.Passcode,
+                    string.IsNullOrEmpty(shareRef.StartFid) ? "0" : shareRef.StartFid);
                 // 从收藏夹点进来的（收藏的是分享里的某个文件）→ 进目录后自动定位到那个文件
                 TryDrillToFavoriteTarget();
                 if (_files.Count == 0)
