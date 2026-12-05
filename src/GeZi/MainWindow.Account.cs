@@ -1704,13 +1704,7 @@ namespace GeZi
             }
         }
 
-
-        /// <summary>
-        /// 上次把续期后的 Cookie 落盘的时刻（UTC）。
-        /// 用于给 <see cref="_cachedCookieChangedHandler"/> 做 60 秒节流：
-        /// 401 风暴时每个请求都会触发一次续期，不能每次都全量写配置。
-        /// </summary>
-        private DateTime _lastCookiePersistUtc = DateTime.MinValue;
+        private DateTime _lastCookiePersistUtc { get => _panAccount.LastCookiePersistUtc; set => _panAccount.LastCookiePersistUtc = value; }
 
         /// <summary>缓存实例复用时挂的「登录过期」回调（与完整登录时行为一致）。</summary>
         private void _cachedLoginExpiredHandler()        {

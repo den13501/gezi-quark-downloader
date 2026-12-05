@@ -159,31 +159,14 @@ namespace GeZi
 
         private readonly object _cleanupLock = new object();
 
-        private QuarkClient _client;
+        private QuarkClient _client { get => _panAccount.Client; set => _panAccount.Client = value; }
 
+        private Dictionary<PanKind, QuarkClient> _quarkCache => _panAccount.QuarkCache;
 
-        /// <summary>
-        /// 四家网盘**已经登录过**的客户端实例，按网盘存放 —— 切走时不销毁，切回来直接复用。
-        /// <para>
-        /// 🚨 为什么要有它（2026-10-25 用户反馈「我在我的网盘中切换网盘，在我的账号中又会重新登录，
-        /// 这也太浪费性能了」）：原来 <see cref="SwitchToPanAsync"/> 每次都走完整登录流程
-        /// （新建客户端 → <c>ValidateAsync</c> 网络往返 → <c>ResolveAccountInfoAsync</c>，
-        /// 夸克那条还要起 Python 桥，实测 5~6 秒）。但这家网盘其实**早就验过、还活着**，
-        /// 账号没变、凭证没变，没有任何理由重新登录一遍。
-        /// </para>
-        /// <para>
-        /// 现在四家的实例都留着：切走只 <c>StopKeepAlive()</c> 停心跳（避免多份心跳同时跑），
-        /// 切回来 <c>StartKeepAlive()</c> 继续用。切换因此变成**零网络、零重建**。
-        /// 只有登出、凭证变更、校验失败时才 <c>Dispose()</c> 并移出字典。
-        /// </para>
-        /// </summary>
-        private readonly Dictionary<PanKind, QuarkClient> _quarkCache =
-            new Dictionary<PanKind, QuarkClient>();
+        private Dictionary<PanKind, IPanProvider> _providerCache => _panAccount.ProviderCache;
 
-
-        /// <summary>阿里 / 迅雷的已登录实例缓存（理由同 <see cref="_quarkCache"/>）。</summary>
-        private readonly Dictionary<PanKind, IPanProvider> _providerCache =
-            new Dictionary<PanKind, IPanProvider>();
+        /// <summary>当前登录账号状态（客户端、四家缓存、登录过期、容量显示态都归它）。字段初始化器，无依赖。</summary>
+        private readonly PanAccount _panAccount = new PanAccount();
 
         /// <summary>当前分享会话（解析出的网盘/凭证/子目录/中转目录都归它）。字段初始化器，无依赖。</summary>
         private readonly ShareSession _share = new ShareSession();
@@ -228,29 +211,9 @@ namespace GeZi
             }
         }
 
+        private System.Threading.Tasks.Task _startupLoginTask { get => _panAccount.StartupLoginTask; set => _panAccount.StartupLoginTask = value; }
 
-        /// <summary>
-        /// 启动时那次自动登录的任务（可能是 null：没有保存的 Cookie 时不会启动）。
-        /// 续传要用它来「等登录态就绪」——见 <see cref="EnsureClientForResumeAsync"/>。
-        /// </summary>
-        private System.Threading.Tasks.Task _startupLoginTask;
-
-
-        /// <summary>
-        /// **当前登录的账号属于哪个网盘**（账号卡片、「我的网盘」都跟着它走）。
-        /// <para>
-        /// 与 <c>_share.Kind</c> 是两件事：那个是"正在解析的分享属于谁"，
-        /// 这个是"我自己的账号是谁"。两者可以不同 —— 比如登录着 UC，
-        /// 却在解析一个夸克分享。
-        /// </para>
-        /// <para>
-        /// 夸克与 UC 共用 <see cref="QuarkClient"/>（同一套 ucpro 后端，靠 Kind 切
-        /// 域名/pr/请求头）；阿里云盘与迅雷云盘协议完全不同，走
-        /// <see cref="_ownProvider"/>（<see cref="IPanProvider"/>）。
-        /// 四条路都收敛到下面那几个 Own* 助手方法，调用方不必关心区别。
-        /// </para>
-        /// </summary>
-        private PanKind _activeKind = PanKind.Quark;
+        private PanKind _activeKind { get => _panAccount.ActiveKind; set => _panAccount.ActiveKind = value; }
 
 
         /// <summary>
@@ -281,12 +244,7 @@ namespace GeZi
         /// </summary>
         private bool _panThumbAnimate;
 
-
-        /// <summary>
-        /// 阿里 / 迅雷的**自有网盘**客户端（当前账号那一家）。
-        /// 夸克 / UC 时恒为 null —— 那两家用 <see cref="_client"/>。
-        /// </summary>
-        private IPanProvider _ownProvider;
+        private IPanProvider _ownProvider { get => _panAccount.OwnProvider; set => _panAccount.OwnProvider = value; }
 
 
         /// <summary>当前登录账号的展示名（"夸克网盘" / "UC网盘" / "阿里云盘" / "迅雷云盘"）。</summary>
@@ -1450,9 +1408,7 @@ namespace GeZi
         /// <summary>定时刷容量的定时器。</summary>
         private System.Windows.Threading.DispatcherTimer _capacityTimer;
 
-
-        /// <summary>登录是否已被判定为失效（失效后停止刷容量/心跳，等用户重新登录）。</summary>
-        private bool _loginExpired;
+        private bool _loginExpired { get => _panAccount.LoginExpired; set => _panAccount.LoginExpired = value; }
 
 
         /// <summary>「总」进度日志的间隔（秒）。</summary>

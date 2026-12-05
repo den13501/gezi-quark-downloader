@@ -2147,29 +2147,15 @@ namespace GeZi
             }
         }
 
+        private Dictionary<PanKind, bool> _panLive => _panAccount.PanLive;
+        private Dictionary<PanKind, string> _panNick => _panAccount.PanNick;
+        private Dictionary<PanKind, long> _panUsed => _panAccount.PanUsed;
 
-        /// <summary>四家网盘「各自都能用」的实测结果（只记成功，见 ValidatePanSessionsAsync）。</summary>
-        private readonly Dictionary<PanKind, bool> _panLive = new Dictionary<PanKind, bool>();
+        private Dictionary<PanKind, long> _panTotal => _panAccount.PanTotal;
 
-        /// <summary>实测通过时拿到的昵称（四家各一份）。</summary>
-        private readonly Dictionary<PanKind, string> _panNick = new Dictionary<PanKind, string>();
+        private bool _panLiveValidating { get => _panAccount.PanLiveValidating; set => _panAccount.PanLiveValidating = value; }
 
-        /// <summary>
-        /// 四家各自网盘的容量（已用 / 总量）。
-        /// <para>
-        /// 🚨 为什么不复用 <c>_loginUsed</c> / <c>_loginTotal</c>：那两个是**全局单值**，
-        /// 只属于当前激活的那一家账号。用户问过「为什么不是所有网盘都显示容量」——
-        /// 因为原来 <see cref="BuildPanStateRow"/> 里写的是 <c>if (active &amp;&amp; _loginTotal &gt; 0)</c>，
-        /// 非当前的那三家从来没查过容量，自然没得显示。这里给每家存一份。
-        /// </para>
-        /// </summary>
-        private readonly Dictionary<PanKind, long> _panUsed = new Dictionary<PanKind, long>();
-
-        private readonly Dictionary<PanKind, long> _panTotal = new Dictionary<PanKind, long>();
-
-        private bool _panLiveValidating;
-
-        private bool _panLiveDone;
+        private bool _panLiveDone { get => _panAccount.PanLiveDone; set => _panAccount.PanLiveDone = value; }
 
 
         /// <summary>
