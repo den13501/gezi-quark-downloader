@@ -78,7 +78,16 @@ namespace GeZi.Providers.Shared
 
             var m = ShareId.Match(url);
             if (m.Success)
-                info.PwdId = m.Groups[1].Value;
+            {
+                // 2026-12-05 修：连着粘两条链接（或链接后面直接跟另一段文本）时，
+                // 正则的字符类包含字母，会把后一条的 "https" 吞进 id 里
+                // —— 用户的收藏里就出现了「aqzecRA1FGBhttps」这种 id，
+                // 导致同一个链接收藏两次变成两条（判重按 ShareId 比）。
+                string id = m.Groups[1].Value;
+                int cut = id.IndexOf("http");   // URL 里一律小写，不需要大小写不敏感比较
+                if (cut > 0) id = id.Substring(0, cut);
+                info.PwdId = id;
+            }
 
             m = Passcode.Match(url);
             if (m.Success)
