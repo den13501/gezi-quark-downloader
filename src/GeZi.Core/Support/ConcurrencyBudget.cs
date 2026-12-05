@@ -75,6 +75,28 @@ namespace GeZi.Core.Support
             return (int)cap;
         }
 
+        /// <summary>
+        /// 显式档位下的全局预算 = 档位天花板 × 计划任务数。
+        ///
+        /// <para>
+        /// 🚨 2026-12-05 真机反馈后修正：用户在设置里选了 512，结果被全局池的自动上限
+        /// 256 夹成 256 —— 这是错的：显式档位是用户自己的选择，不能被推导值覆盖。
+        /// 全局池只负责防止「任务数 × 档位」之外的意外溢出，因此容量取档位 × 计划任务数：
+        /// 单任务永远能拿满档位。
+        /// </para>
+        /// </summary>
+        /// <param name="tierCeiling">档位天花板（≤ 0 表示未配置）。</param>
+        /// <param name="plannedTasks">同时下载任务数（≤ 0 按 1）。</param>
+        /// <returns>全局预算；档位未配置时返回 0（调用方走自动推导）。</returns>
+        public static int ForExplicit(int tierCeiling, int plannedTasks)
+        {
+            if (tierCeiling <= 0) return 0;
+            int tasks = plannedTasks > 0 ? plannedTasks : 1;
+            long v = (long)tierCeiling * tasks;
+            if (v > int.MaxValue) return int.MaxValue;
+            return (int)v;
+        }
+
         /// <summary>单任务申请值按全局预算夹一道（全局越小，单任务越不可能开满 64）。</summary>
         public static int PerTaskFor(int globalBudget)
         {

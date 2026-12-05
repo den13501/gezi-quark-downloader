@@ -178,6 +178,9 @@ namespace GeZi.DownloadEngine
         /// <summary>用户显式并发档位（0 = 自动，按机器资源推导）；由宿主在策略重建时注入。</summary>
         public static int ExplicitTier { get; set; }
 
+        /// <summary>同时下载任务数（由宿主注入，用来算全局池容量）。</summary>
+        public static int PlannedTasks { get; set; } = 3;
+
         private static readonly object GlobalLeaseLock = new object();
         private static SemaphoreSlim _globalLease;
         private static int _globalLeaseSize;
@@ -194,10 +197,16 @@ namespace GeZi.DownloadEngine
         /// </summary>
         private static SemaphoreSlim GlobalLease()
         {
-            int budget = GeZi.Core.Support.ConcurrencyBudget.GlobalFor(
-                GeZi.Core.Support.ConcurrencyBudget.AvailableMemoryBytes(),
-                GeZi.Core.Support.ConcurrencyBudget.CpuCount(),
-                ExplicitTier);
+            // 显式档位：容量 = 档位 × 计划任务数 —— 单任务永远能拿满档位，
+            // 不再被自动推导的 256 夹成 256（2026-12-05 真机反馈后修正）。
+            int budget = GeZi.Core.Support.ConcurrencyBudget.ForExplicit(ExplicitTier, PlannedTasks);
+            if (budget <= 0)
+            {
+                budget = GeZi.Core.Support.ConcurrencyBudget.GlobalFor(
+                    GeZi.Core.Support.ConcurrencyBudget.AvailableMemoryBytes(),
+                    GeZi.Core.Support.ConcurrencyBudget.CpuCount(),
+                    0);
+            }
             if (budget < 1) budget = 1;
 
             lock (GlobalLeaseLock)

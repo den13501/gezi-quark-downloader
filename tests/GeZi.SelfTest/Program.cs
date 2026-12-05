@@ -6627,6 +6627,12 @@ namespace GeZi.SelfTest
             {
                 H2ChunkTransport.MaxConnections = oldMax;
             }
+            // 2026-12-05 真机反馈：显式档位不能被自动上限夹。
+            Check("budget.explicit_512x3", ConcurrencyBudget.ForExplicit(512, 3) == 1536);
+            Check("budget.explicit_1024x3", ConcurrencyBudget.ForExplicit(1024, 3) == 3072);
+            Check("budget.explicit_3000x1", ConcurrencyBudget.ForExplicit(3000, 1) == 3000);
+            Check("budget.explicit_unset", ConcurrencyBudget.ForExplicit(0, 3) == 0);
+            Check("budget.global_pool_holds_512", ConcurrencyBudget.ForExplicit(512, 3) >= 512);
             Check("budget.live_values", ConcurrencyBudget.CpuCount() >= 1
                 && ConcurrencyBudget.GlobalFor(ConcurrencyBudget.AvailableMemoryBytes(), ConcurrencyBudget.CpuCount(), 0) >= ConcurrencyBudget.GlobalFloor);
         }
