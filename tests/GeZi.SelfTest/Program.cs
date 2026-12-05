@@ -185,6 +185,7 @@ namespace GeZi.SelfTest
     Run("fragment_small", TestFragmentMergeSmallFile);
     Run("connection_climber", TestConnectionClimber);
     Run("disk_conn_budget", TestDiskConnBudget);
+    Run("concurrency_budget", TestConcurrencyBudget);
     Run("range_downgrade_gate", TestRangeDowngradeGate);
     Run("speed_tier", TestSpeedTier);
     Run("bandwidth_smoothing", TestBandwidthSmoothing);
@@ -6577,6 +6578,22 @@ namespace GeZi.SelfTest
         /// 只换起点的话「每分钟偶发一次」一小时也会累加到 60，等于没有窗口。
         /// </para>
         /// </summary>
+        private static void TestConcurrencyBudget()
+        {
+            Check("budget.auto_cap", ConcurrencyBudget.GlobalFor(8L * ConcurrencyBudget.Gb, 8, 0) == 256);
+            Check("budget.cpu_bound", ConcurrencyBudget.GlobalFor(64L * ConcurrencyBudget.Gb, 2, 0) == 128);
+            Check("budget.mem_bound", ConcurrencyBudget.GlobalFor(1L * ConcurrencyBudget.Gb, 8, 0) == 64);
+            Check("budget.floor", ConcurrencyBudget.GlobalFor(256L * 1024 * 1024, 1, 0) == 64);
+            Check("budget.explicit_tier", ConcurrencyBudget.GlobalFor(8L * ConcurrencyBudget.Gb, 8, 4096) == 4096);
+            Check("budget.pertask_cap", ConcurrencyBudget.PerTaskFor(4096) == 64);
+            Check("budget.pertask_low", ConcurrencyBudget.PerTaskFor(16) == 16);
+            Check("budget.clamp_remaining", ConcurrencyBudget.Clamp(512, 256, 200) == 56);
+            Check("budget.clamp_zero", ConcurrencyBudget.Clamp(64, 256, 256) == 0);
+            Check("budget.clamp_pertask", ConcurrencyBudget.Clamp(512, 256, 0) == 64);
+            Check("budget.live_values", ConcurrencyBudget.CpuCount() >= 1
+                && ConcurrencyBudget.GlobalFor(ConcurrencyBudget.AvailableMemoryBytes(), ConcurrencyBudget.CpuCount(), 0) >= ConcurrencyBudget.GlobalFloor);
+        }
+
         private static void TestRangeDowngradeGate()
         {
             // 1) 默认容忍 3 次：第 1/2/3 次都在容忍内，第 4 次才超
