@@ -555,7 +555,7 @@ namespace GeZi
                 ResizeMode = ResizeMode.NoResize,
                 WindowStartupLocation = WindowStartupLocation.CenterOwner,
             };
-            DialogChrome.StyleWindow(dlg, 420, 200);
+            DialogChrome.StyleWindow(dlg, 420, 216);
             // 白底：现代 modal 的内容区是「一张纸」，不是灰底上再摆一张白卡。
             var surface = TryFindResource("SurfaceBrush") as Brush;
             if (surface != null) dlg.Background = surface;
