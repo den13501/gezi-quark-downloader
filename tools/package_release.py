@@ -457,6 +457,8 @@ def main() -> int:
         "GeZi.state.json",      # 下载历史 + 未完成任务
         "GeZi.cleanup.txt",     # 转存副本清理登记
         "GeZi.log",             # 运行日志（含账号昵称、直链）
+        "GeZi.favorites.json",  # 收藏（含分享链接与账号路径）
+        "GeZi.advisor.json",    # 风控参谋采集数据
     ]
     FORBIDDEN_PREFIX = [
         "accounts/",            # 账号档案目录
@@ -465,6 +467,11 @@ def main() -> int:
         "webview2-data\\",
         "profile-",             # 按网盘分的 WebView2 profile
         "Downloads/",           # 误落进构建目录的下载文件
+        # 2026-12-05：配置写坏时会留下 .broken-时间戳 副本（里面同样有凭证），
+        # 以及写盘中的 .tmp。用前缀把整个族都盖住，不靠人记得新后缀。
+        "GeZi.config.xml.",
+        "GeZi.state.json.",
+        "GeZi.favorites.json.",
     ]
     leaked = []
     for name in stage_files.keys():
