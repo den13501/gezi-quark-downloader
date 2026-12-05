@@ -120,13 +120,13 @@ namespace GeZi.Providers.Quark
             if (shareRef == null)
                 throw new QuarkApiException("分享引用为空。");
 
-            string stoken = await _client.GetStokenAsync(shareRef.ShareId, shareRef.Passcode ?? "")
+            string stoken = await _client.GetStokenAsync(shareRef.ShareId, shareRef.Passcode ?? "", cancel)
                 .ConfigureAwait(false);
             if (string.IsNullOrEmpty(stoken))
                 throw new QuarkApiException("分享链接无效或提取码错误（未取到分享凭证）。");
 
             string pdir = string.IsNullOrEmpty(parentFid) ? "0" : parentFid;
-            var entries = await _client.ShareDetailAsync(shareRef.ShareId, stoken, pdir)
+            var entries = await _client.ShareDetailAsync(shareRef.ShareId, stoken, pdir, cancel)
                 .ConfigureAwait(false);
 
             var result = new List<PanFileEntry>();
@@ -155,7 +155,7 @@ namespace GeZi.Providers.Quark
             if (files == null || files.Count == 0)
                 return new List<DownloadLink>();
 
-            string stoken = await _client.GetStokenAsync(shareRef.ShareId, shareRef.Passcode ?? "")
+            string stoken = await _client.GetStokenAsync(shareRef.ShareId, shareRef.Passcode ?? "", cancel)
                 .ConfigureAwait(false);
             if (string.IsNullOrEmpty(stoken))
                 throw new QuarkApiException("分享链接无效或提取码错误（未取到分享凭证）。");
@@ -168,7 +168,7 @@ namespace GeZi.Providers.Quark
                 tokens.Add(f.Token ?? "");
             }
 
-            var links = await _client.GetShareDownloadAsync(fids, tokens, shareRef.ShareId, stoken)
+            var links = await _client.GetShareDownloadAsync(fids, tokens, shareRef.ShareId, stoken, cancel)
                 .ConfigureAwait(false);
 
             var result = new List<DownloadLink>();
@@ -187,7 +187,7 @@ namespace GeZi.Providers.Quark
             foreach (var f in files)
                 fids.Add(f.Fid);
 
-            var links = await _client.GetDownloadAsync(fids).ConfigureAwait(false);
+            var links = await _client.GetDownloadAsync(fids, false, cancel).ConfigureAwait(false);
             var result = new List<DownloadLink>();
             if (links != null)
                 result.AddRange(links);

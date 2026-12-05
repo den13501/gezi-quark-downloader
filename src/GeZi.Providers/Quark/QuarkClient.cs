@@ -675,16 +675,18 @@ namespace GeZi.Providers.Quark
 
         // ---------------- 分享 ----------------
 
-        public async Task<string> GetStokenAsync(string pwdId, string passcode = "")
+        public async Task<string> GetStokenAsync(string pwdId, string passcode = "",
+            CancellationToken cancel = default(CancellationToken))
         {
             var res = await RequestAsync(HttpMethod.Post, _apiBase + "/1/clouddrive/share/sharepage/token",
                 new Dictionary<string, string> { { "pr", _pr }, { "fr", "pc" } },
-                new { pwd_id = pwdId, passcode = passcode });
+                new { pwd_id = pwdId, passcode = passcode }, cancel: cancel);
             Check(res, "获取分享凭证");
             return AsString(Get(AsDict(Get(AsDict(res), "data")), "stoken")) ?? "";
         }
 
-        public async Task<List<QuarkFileEntry>> ShareDetailAsync(string pwdId, string stoken, string pdirFid)
+        public async Task<List<QuarkFileEntry>> ShareDetailAsync(string pwdId, string stoken, string pdirFid,
+            CancellationToken cancel = default(CancellationToken))
         {
             var merged = new List<QuarkFileEntry>();
             int page = 1;
@@ -699,7 +701,8 @@ namespace GeZi.Providers.Quark
                     { "_sort", "file_type:asc,updated_at:desc" },
                     { "ver", "2" }, { "fetch_share_full_path", "0" },
                 };
-                var res = await RequestAsync(HttpMethod.Get, _apiBase + "/1/clouddrive/share/sharepage/detail", query);
+                var res = await RequestAsync(HttpMethod.Get,
+                    _apiBase + "/1/clouddrive/share/sharepage/detail", query, cancel: cancel);
                 Check(res, "读取分享列表");
                 var list = AsArray(Get(AsDict(Get(AsDict(res), "data")), "list"));
                 int added = 0;
@@ -736,7 +739,7 @@ namespace GeZi.Providers.Quark
         /// 「一开始点击加载会很卡顿」）。这个只取一页，由上层按需一页页地取。
         /// </summary>
         public async Task<DirPage> ShareDetailPageAsync(string pwdId, string stoken,
-            string pdirFid, int page)
+            string pdirFid, int page, CancellationToken cancel = default(CancellationToken))
         {
             var query = new Dictionary<string, string>
             {
@@ -748,7 +751,7 @@ namespace GeZi.Providers.Quark
                 { "ver", "2" }, { "fetch_share_full_path", "0" },
             };
             var res = await RequestAsync(HttpMethod.Get,
-                _apiBase + "/1/clouddrive/share/sharepage/detail", query);
+                _apiBase + "/1/clouddrive/share/sharepage/detail", query, cancel: cancel);
             Check(res, "读取分享列表");
             var one = new DirPage();
             var list = AsArray(Get(AsDict(Get(AsDict(res), "data")), "list"));
@@ -1114,7 +1117,7 @@ namespace GeZi.Providers.Quark
         }
 
         public async Task<List<DownloadLink>> GetShareDownloadAsync(IList<string> fids, IList<string> tokens,
-            string pwdId, string stoken)
+            string pwdId, string stoken, CancellationToken cancel = default(CancellationToken))
         {
             var attempts = new[]
             {
@@ -1134,7 +1137,8 @@ namespace GeZi.Providers.Quark
                 {
                     var res = await RequestAsync(HttpMethod.Post,
                         _apiBase + "/1/clouddrive/file/download", q,
-                        new { fids = fids, fids_token = tokens, pwd_id = pwdId, stoken = stoken }).ConfigureAwait(false);
+                        new { fids = fids, fids_token = tokens, pwd_id = pwdId, stoken = stoken },
+                        cancel: cancel).ConfigureAwait(false);
                     Check(res, "获取分享直链");
                     var list = ParseDownloadData(Get(AsDict(res), "data"));
                     if (IsUsable(list))
