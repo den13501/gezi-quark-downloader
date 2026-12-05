@@ -1128,9 +1128,14 @@ namespace GeZi.DownloadEngine
             // 2026-11-21：把本次任务的并发档位告诉 h2 通道，它据此决定开几条连接。
             // h2 的吞吐 = 连接数 × 连接窗口 ÷ RTT，而连接数就是「并发 ÷ 96」填满出来的。
             // 不传这个值，池子固定 8 条，1024 档会被硬性封在 768 路（8 × 96）排队。
+            //
+            // 🚨 T34：传 eff（调度器真正租到的并发），不要传 MaxParallelCount。
+            //   MaxParallelCount 是**设置上限**，可能远大于实得 —— 按它建池会白开连接、
+            //   白付 TCP+TLS 握手，还会让服务端误判我们的并发意图。eff 已经过
+            //   网盘租约 + 全局预算两层夹取，所以「池参数从预算推导」这条也顺带成立。
             if (job.UseH2)
             {
-                H2ChunkTransport.SetTargetStreams(job.MaxParallelCount > 0 ? job.MaxParallelCount : eff);
+                H2ChunkTransport.SetTargetStreams(eff);
             }
 
             var request = new RequestConfiguration();

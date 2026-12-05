@@ -24,6 +24,7 @@ using GeZi.Core.Api;
 using GeZi.DownloadEngine;
 using GeZi.DownloadEngine.Framework;
 using GeZi.DownloadEngine.Storage;
+using GeZi.DownloadEngine.Transport;
 using GeZi.DownloadEngine.Media;
 using GeZi.DownloadEngine.Resume;
 using GeZi.DownloadEngine.Planning;
@@ -6590,6 +6591,11 @@ namespace GeZi.SelfTest
             Check("budget.clamp_remaining", ConcurrencyBudget.Clamp(512, 256, 200) == 56);
             Check("budget.clamp_zero", ConcurrencyBudget.Clamp(64, 256, 256) == 0);
             Check("budget.clamp_pertask", ConcurrencyBudget.Clamp(512, 256, 0) == 64);
+            // T34：h2 池的连接数必须跟着预算走 —— 预算 256 时单任务最多 64 路，
+            // 池按 64 算（2 条），而不是按设置上限 4096 算（48 条）。
+            Check("budget.pool_follows_budget",
+                H2ChunkTransport.ConnectionsFor(ConcurrencyBudget.Clamp(4096, 256, 0))
+                    == H2ChunkTransport.ConnectionsFor(64));
             Check("budget.live_values", ConcurrencyBudget.CpuCount() >= 1
                 && ConcurrencyBudget.GlobalFor(ConcurrencyBudget.AvailableMemoryBytes(), ConcurrencyBudget.CpuCount(), 0) >= ConcurrencyBudget.GlobalFloor);
         }
