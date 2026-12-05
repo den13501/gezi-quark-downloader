@@ -1792,8 +1792,10 @@ namespace GeZi
         private Border BuildPanStateRow(PanKind kind, AccountProfile acc, bool isLast)
         {
             bool active = IsLoggedInAny && _panAccount.ActiveKind == kind;
-            // 实测可用也算「已登录」—— 这就是用户要的"四家同时登录、每家一个账号"。
-            bool live = active || PanIsLive(kind);
+            // 实测可用、缓存里有活实例、或当前激活 —— 都算「登录着」。
+            // 2026-12-05（用户反馈）：这一列原来只有当前激活那家是「已登录」，
+            // 另外三家明明登录着却降级成「凭证已保存」—— 与上方四卡自相矛盾。
+            bool live = PanSignedIn(kind);
             bool expired = active && _panAccount.LoginExpired;
             // 🚨 昵称必须**按网盘各自取**，不能用全局的 _loginNick。
             //    用户实测的串位 bug：第一行是「夸克网盘」，副标题却是「迅雷用户」——
@@ -1856,6 +1858,12 @@ namespace GeZi
             {
                 pillText = "登录已过期";
                 pillColorKey = "DangerBrush";
+            }
+            else if (active)
+            {
+                // 四家都是「已登录」时，只标绿字分不出谁在生效 —— 当前那家单独标「使用中」（主色）。
+                pillText = "使用中";
+                pillColorKey = "PrimaryBrush";
             }
             else if (live)
             {
@@ -1925,8 +1933,8 @@ namespace GeZi
                     sub += (sub.Length > 0 ? "  ·  " : "")
                          + "已用 " + Util.FormatSize(capUsed)
                          + " / 共 " + Util.FormatSize(capTotal);
-                if (sub.Length == 0 && active)
-                    sub = "当前使用中";
+                // 2026-12-05：当前那家已经在胶囊里写「使用中」，
+                // 副标题再写一句就重复了 —— 没有身份就留空。
                 // 非当前、又没有昵称（阿里拿不到昵称）→ 留空，不画副标题：
                 // 胶囊已经写了「已登录」，再写一遍是噪音。
             }
