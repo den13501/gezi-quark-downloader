@@ -2186,11 +2186,32 @@
                                                     <TextBlock Text="链接池换链加速下载" Style="{StaticResource SettingsCardTitle}"
                                                                Margin="10,0,0,0"/>
                                                 </StackPanel>
-                                                <CheckBox Grid.Column="1" x:Name="LinkPoolCheck" Content="启用"
-                                                          Style="{StaticResource AppCheckBox}"
-                                                          VerticalAlignment="Center" Height="30"
-                                                          Click="OnLinkPoolChanged"
-                                                          ToolTip="开启后对大文件预取多条直链并分摊连接；关闭则单链取链（直链失效时的自动换链不受影响）。"/>
+                                                <Border Grid.Column="1" CornerRadius="8"
+                                                        Background="{DynamicResource SurfaceSunkenBrush}"
+                                                        Padding="3" Height="30"
+                                                        HorizontalAlignment="Right"
+                                                        ToolTip="开启后对大文件预取多条直链并分摊连接；关闭则单链取链（直链失效时的自动换链不受影响）。">
+                                                    <Grid local:SegmentedSlider.IsEnabled="True"
+                                                          local:SegmentedSlider.Thumb="{x:Reference LinkPoolThumb}">
+                                                        <Border x:Name="LinkPoolThumb" CornerRadius="6"
+                                                                HorizontalAlignment="Left"
+                                                                VerticalAlignment="Stretch"
+                                                                IsHitTestVisible="False"
+                                                                Background="{DynamicResource SurfaceBrush}"/>
+                                                        <StackPanel Orientation="Horizontal">
+                                                            <RadioButton x:Name="LinkPoolOffRadio" Content="关"
+                                                                         GroupName="LinkPool"
+                                                                         Checked="OnLinkPoolChanged"
+                                                                         Style="{StaticResource SegmentedRadio}"
+                                                                         Padding="14,3" Margin="0"/>
+                                                            <RadioButton x:Name="LinkPoolOnRadio" Content="开"
+                                                                         GroupName="LinkPool"
+                                                                         Checked="OnLinkPoolChanged"
+                                                                         Style="{StaticResource SegmentedRadio}"
+                                                                         Padding="14,3" Margin="2,0,0,0"/>
+                                                        </StackPanel>
+                                                    </Grid>
+                                                </Border>
                                             </Grid>
                                             <TextBlock FontSize="12" TextWrapping="Wrap"
                                                        Foreground="{DynamicResource TextTertiaryBrush}"

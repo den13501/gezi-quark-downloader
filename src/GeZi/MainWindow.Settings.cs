@@ -103,7 +103,7 @@ namespace GeZi
             if (_applyingSettings) return;
             try
             {
-                bool on = LinkPoolCheck.IsChecked == true;
+                bool on = LinkPoolOnRadio.IsChecked == true;
                 _settings.AltLinks = on ? 3 : 1;
                 _settings.LinkPoolConfigured = true;
                 _altLinksUnavailable = false;
@@ -436,7 +436,11 @@ namespace GeZi
                 // 跟随系统代理（默认关 = 直连）
                 UseSystemProxyCheck.IsChecked = _settings.UseSystemProxy;
                 // 链接池换链加速（默认关）：AltLinks >= 2 视为开启。
-                LinkPoolCheck.IsChecked = _settings.AltLinks >= 2;
+                // 两段单选必须显式各设一次，否则两段都不选中、滑块会停在错误位置。
+                if (_settings.AltLinks >= 2)
+                    LinkPoolOnRadio.IsChecked = true;
+                else
+                    LinkPoolOffRadio.IsChecked = true;
                 // 外观主题：把配置里的选择回填到三个单选（_applyingSettings 已挡掉 Checked）
                 SyncThemeRadios();
                 // 速度档位（标准/输出/超载）：同样在 _applyingSettings 里回填，不回写配置。
