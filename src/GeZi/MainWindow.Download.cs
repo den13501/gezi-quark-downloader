@@ -1249,7 +1249,9 @@ namespace GeZi
                 //      就有相应的文案」）。
                 //    展开文件夹 + 统计文件数这段还没有任何进度可报，但可能要好几百毫秒，
                 //    期间界面什么都不动，用户会以为点了没反应。
-                SetIslandStage("正在统计文件…");
+                // 2026-12-05 用户要求：一开始就把计数显示出来，
+                // 不要只写一句「正在统计文件…」让人以为卡住。
+                SetIslandStage("正在统计文件…（已找到 0 个）");
                 // 🚨 归属判定必须在**任何 await 之前**取好快照。
                 // 原因有两个：① DownloadPanKind 内部读 ShareModeRadio.IsChecked，
                 // 而 WPF 控件只能在 UI 线程访问，await 之后可能已经在线程池线程上；
@@ -1264,7 +1266,9 @@ namespace GeZi
                 var files = await CollectFilesAsync(selected, "", 0, ct, () =>
                 {
                     foundCount++;
-                    if (foundCount % 20 == 1)
+                    // 每 5 个刷一次（原来 20）：上千个文件时，20 个一跳
+                    // 在开头几百毫秒里完全看不到数字在动，依然像卡住。
+                    if (foundCount % 5 == 1)
                         SetIslandStage("正在统计文件…（已找到 " + foundCount + " 个）");
                 });
                 if (files.Count == 0)

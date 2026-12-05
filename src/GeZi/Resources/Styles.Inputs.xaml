@@ -368,13 +368,14 @@
                     </StackPanel>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsChecked" Value="True">
-                            <!-- 2026-12-05：选中态从黑底（TextPrimary）改成品牌主色。
-                                 一排黑色实心勾选框在浅底上是全屏最重的色块，
-                                 而且和软件里所有蓝色强调元素不在一个体系。 -->
+                            <!-- 2026-12-05（用户第二次确认）：选中态**回到黑色**（TextPrimary）。
+                                 黑色在浅色主题下是 #1A1D23、深色主题下自动变 #E8EAF0（浅），
+                                 勾色 SolidBtnFgBrush 也跟着反转 —— 两套主题下都是"深底浅勾"，
+                                 不需要为暗色单独写一份。 -->
                             <Setter TargetName="Box" Property="Background"
-                                    Value="{DynamicResource PrimaryBrush}"/>
+                                    Value="{DynamicResource TextPrimaryBrush}"/>
                             <Setter TargetName="Box" Property="BorderBrush"
-                                    Value="{DynamicResource PrimaryBrush}"/>
+                                    Value="{DynamicResource TextPrimaryBrush}"/>
                             <Setter TargetName="Tick" Property="Visibility" Value="Visible"/>
                         </Trigger>
                         <Trigger Property="IsMouseOver" Value="True">

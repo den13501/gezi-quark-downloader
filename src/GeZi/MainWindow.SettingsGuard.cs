@@ -160,6 +160,26 @@ namespace GeZi
         {
             if (_applyingSettings) return;
             if (BlockSettingsWhenBusy(sender)) return;
+
+            // 2026-12-05 用户要求：机械盘上允许展开下拉看选项，
+            // 但真选了别的值就立刻改回 1，并用灵动岛告知原因。
+            // （比禁用下拉更诚实：禁用会让人以为界面坏了。）
+            if (ReferenceEquals(sender, ConcurrentBox) && IsConcurrentLockedToHdd())
+            {
+                _applyingSettings = true;
+                try
+                {
+                    if (ConcurrentBox.SelectedIndex != 0) ConcurrentBox.SelectedIndex = 0;
+                }
+                finally
+                {
+                    _applyingSettings = false;
+                }
+                ShowIslandNotice("机械硬盘只能同时下载一个文件（同时跑多个反而更慢）");
+                Log("同时下载任务数已改回 1：目标盘是机械硬盘");
+                return;
+            }
+
             ApplySettings();
         }
 

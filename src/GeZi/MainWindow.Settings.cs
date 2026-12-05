@@ -1031,15 +1031,35 @@ namespace GeZi
 
                 if (ConcurrentBox != null)
                 {
-                    ConcurrentBox.IsEnabled = !hdd;
+                    // 2026-12-05 用户要求：**不要禁用**。一个点不开的下拉会让人以为界面坏了；
+                    // 允许展开看选项，选完再改回 1 并用灵动岛说明原因（见 OnGuardedSettingChanged）。
+                    ConcurrentBox.IsEnabled = true;
                     ConcurrentBox.ToolTip = hdd
-                        ? "目标盘是机械硬盘：同时只跑 1 个任务（磁头在多个文件之间来回寻道，并发越高越慢）。"
+                        ? "目标盘是机械硬盘：同时只能跑 1 个任务（磁头在多个文件之间来回寻道，并发越高越慢）。"
                         : "同时跑几个任务。固态盘最多 3 个，再多总速也不会涨。";
                 }
             }
             finally
             {
                 _applyingSettings = prev;
+            }
+        }
+
+
+        /// <summary>
+        /// 机械盘上「同时下载任务数」被锁在 1：下拉可以展开，但选完会被改回去。
+        /// </summary>
+        private bool IsConcurrentLockedToHdd()
+        {
+            try
+            {
+                return _settings != null && !string.IsNullOrEmpty(_settings.OutDir)
+                    && GeZi.DownloadEngine.Storage.DiskMedia.TreatsAsHdd(_settings.OutDir);
+            }
+            catch
+            {
+                // 探测失败按未锁定处理：不要因为一次探测异常就把用户的选择吞掉
+                return false;
             }
         }
 
