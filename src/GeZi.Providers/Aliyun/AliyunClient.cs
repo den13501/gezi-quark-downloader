@@ -1287,6 +1287,22 @@ namespace GeZi.Providers.Aliyun
                     { "to_parent_file_id", folderId },
                     { "auto_rename", true },
                 };
+                // 2026-12-05（用户真机查证：「根本没转存成功」）：
+                //   copy 前先快照一次目录里已有的文件 id，之后**只认新增的 id**——
+                //   原来那个「目录里唯一的文件就是它」的兜底会把上次残留的文件当成本次成果，
+                //   于是「没转存却拿不相干的 file_id 去取链」，报出来还是「转存成功但取直链失败」。
+                var beforeIds = new HashSet<string>(StringComparer.Ordinal);
+                try
+                {
+                    var before = await ListOwnDirAsync(folderId, cancel).ConfigureAwait(false);
+                    foreach (var e in before)
+                        if (!e.IsDir) beforeIds.Add(e.Fid);
+                }
+                catch
+                {
+                    // 快照失败不影响主流程：下面的判据退化成名字匹配
+                }
+
                 var cpRes = await PostBatchAsync(AliyunConstants.FileCopyPath, cpBody, shareToken, cancel)
                     .ConfigureAwait(false);
                 string savedId = PanJson.AsString(PanJson.Get(cpRes, "file_id"));
@@ -1312,15 +1328,15 @@ namespace GeZi.Providers.Aliyun
                     foreach (var e in entries)
                     {
                         if (e.IsDir) continue;
-                        if (!string.IsNullOrEmpty(savedId))
+                        // 新增的才算本次转存的成果（快照拿不到时 beforeIds 为空，等于旧行为）
+                        if (beforeIds.Count > 0 && beforeIds.Contains(e.Fid)) continue;
+                        if (!string.IsNullOrEmpty(savedId)
+                            && string.Equals(e.Fid, savedId, StringComparison.Ordinal))
                         {
-                            if (string.Equals(e.Fid, savedId, StringComparison.Ordinal))
-                            {
-                                finalId = e.Fid;
-                                break;
-                            }
+                            finalId = e.Fid;
+                            break;
                         }
-                        else if (string.Equals(e.Name, file.Name, StringComparison.Ordinal))
+                        if (string.Equals(e.Name, file.Name, StringComparison.Ordinal))
                         {
                             finalId = e.Fid;
                             break;
@@ -1330,15 +1346,29 @@ namespace GeZi.Providers.Aliyun
                     pollDelayMs = NextPollDelayMs(pollDelayMs);
                 }
 
-                // 兜底：copy 没回 file_id 且名字对不上时，目录里唯一的文件就是它。
+                // 兜底：只认「新增的那一个」。一个新增文件都没有，就是转存没成功 ——
+                // 原来这里把「目录里唯一/第一个文件」当成果，会把上次残留的文件拿去取链，
+                // 报出来还是「转存成功但取直链失败」，把用户往错的方向带（2026-12-05 用户查证）。
                 if (string.IsNullOrEmpty(finalId))
                 {
                     var entries = await ListOwnDirAsync(folderId, cancel).ConfigureAwait(false);
+                    string freshId = null;
+                    int freshCount = 0;
                     foreach (var e in entries)
                     {
                         if (e.IsDir) continue;
-                        finalId = e.Fid;
-                        break;
+                        if (beforeIds.Count > 0 && beforeIds.Contains(e.Fid)) continue;
+                        freshId = e.Fid;
+                        freshCount++;
+                    }
+
+                    if (freshCount == 1)
+                        finalId = freshId;
+                    else if (freshCount == 0)
+                    {
+                        _lastSaveError = "阿里转存没成功：中转目录里没有出现新文件"
+                            + "（share_id " + shareRef.ShareId + "，源 file_id " + file.Fid + "）";
+                        return (null, folderId);
                     }
                 }
 
