@@ -185,21 +185,10 @@ namespace GeZi
         private readonly Dictionary<PanKind, IPanProvider> _providerCache =
             new Dictionary<PanKind, IPanProvider>();
 
+        /// <summary>当前分享会话（解析出的网盘/凭证/子目录/中转目录都归它）。字段初始化器，无依赖。</summary>
+        private readonly ShareSession _share = new ShareSession();
 
-        /// <summary>
-        /// **解析/浏览分享**专用的夸克系客户端，与「当前登录账号」的 <see cref="_client"/> 分开。
-        /// <para>
-        /// 为什么要分开：<see cref="_client"/> 是"我的账号"（账号卡片、我的网盘、容量都看它）。
-        /// 早先解析夸克分享时直接 `_client.Dispose(); _client = new QuarkClient(设置里的夸克Cookie)`，
-        /// 等于把当前账号的客户端换掉 —— 登录着 UC / 阿里 / 迅雷 时一解析夸克分享，
-        /// 账号就被挤成夸克了。所以分享用独立客户端，绝不碰 <see cref="_client"/>。
-        /// </para>
-        /// <para>
-        /// 当前账号本来就是夸克时它是 null，<see cref="ShareClient"/> 直接回落给 <see cref="_client"/>，
-        /// 行为和以前一模一样（不多建一个客户端、不多一份 Cookie）。
-        /// </para>
-        /// </summary>
-        private QuarkClient _shareClient;
+        private QuarkClient _shareClient { get => _share.Client; set => _share.Client = value; }
 
 
         /// <summary>分享路径统一从这里取客户端（当前账号是夸克时就是 <see cref="_client"/>）。</summary>
@@ -248,35 +237,19 @@ namespace GeZi
         /// </summary>
         private System.Threading.Tasks.Task _startupLoginTask;
 
-        private string _pwdId;
+        private string _pwdId { get => _share.PwdId; set => _share.PwdId = value; }
 
-        private string _stoken;
+        private string _stoken { get => _share.Stoken; set => _share.Stoken = value; }
 
-        /// <summary>
-        /// 当前解析的**原始分享链接**（完整 URL，含提取码若有）。
-        /// <para>
-        /// 🚨 2026-11-03：续传的「百分百兜底」。
-        /// PwdId 只有 12 位短码，丢了就再也找不回这个分享；
-        /// 而完整链接可以随时重新解析，重新拿到 stoken + share_fid_token。
-        /// 所以每次解析成功都要记下来，并随任务一起落盘。
-        /// </para>
-        /// </summary>
-        private string _shareUrl;
+        private string _shareUrl { get => _share.ShareUrl; set => _share.ShareUrl = value; }
 
 
-        /// <summary>
-        /// 当前解析的分享属于哪个网盘。默认夸克 —— 也就是说，
-        /// 只要不碰多网盘，所有既有逻辑走的都是原来的路径，行为完全不变。
-        /// </summary>
-        private PanKind _panKind = PanKind.Quark;
+        private PanKind _panKind { get => _share.Kind; set => _share.Kind = value; }
+
+        private IPanProvider _panProvider { get => _share.Provider; set => _share.Provider = value; }
 
 
-        /// <summary>非夸克网盘的客户端。夸克走 <see cref="_client"/>，这里为 null。</summary>
-        private IPanProvider _panProvider;
-
-
-        /// <summary>非夸克网盘的分享引用（夸克用 <see cref="_pwdId"/> + <see cref="_stoken"/>）。</summary>
-        private PanShareRef _panShareRef;
+        private PanShareRef _panShareRef { get => _share.ShareRef; set => _share.ShareRef = value; }
 
 
         /// <summary>
@@ -600,14 +573,8 @@ namespace GeZi
             get { return LinkRoutePolicy.IsProviderKind(_panKind); }
         }
 
-
-        /// <summary>当前分享的进入目录 fid（普通分享 "0"，带 fid 的链接指向子目录）。
-        /// 自动重解析分享时从这里开始逐级展开。</summary>
-        private string _startFid = "0";
-
-        /// <summary>当前分享的提取码。下载器回调跑在线程池线程，
-        /// 不能读 PassBox.Text，重解析分享（换 stoken）只能从字段拿。</summary>
-        private string _passcode = "";
+        private string _startFid { get => _share.StartFid; set => _share.StartFid = value; }
+        private string _passcode { get => _share.Passcode; set => _share.Passcode = value; }
 
         private string _curFid = "0";
 

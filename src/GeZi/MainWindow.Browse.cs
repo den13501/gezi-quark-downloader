@@ -1541,12 +1541,8 @@ namespace GeZi
             return fids;
         }
 
-
-        /// <summary>中转文件夹 fid 缓存（一次运行内路径不变）。</summary>
-        private string _transitFolderFid;
-
-        /// <summary>缓存归属的账号凭据；换账号后必须作废，否则会把文件转存到上一个账号的目录。</summary>
-        private string _transitFolderOwner;
+        private string _transitFolderFid { get => _share.TransitFolderFid; set => _share.TransitFolderFid = value; }
+        private string _transitFolderOwner { get => _share.TransitFolderOwner; set => _share.TransitFolderOwner = value; }
 
         private async Task<string> EnsureFolderAsync(string name)
         {
