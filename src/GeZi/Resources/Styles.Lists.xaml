@@ -421,11 +421,14 @@
                             <Setter TargetName="Bd" Property="Background"
                                     Value="{DynamicResource SurfaceAltBrush}"/>
                         </Trigger>
+                        <!-- 2026-12-05：选中态从「浅蓝底 + 蓝桁边」改成**单一浅蓝底**。
+                             旧样子是名副其实的「系统选中框」——用面积表达选中，
+                             不用再画一圈轮廓。 -->
                         <Trigger Property="IsSelected" Value="True">
                             <Setter TargetName="Bd" Property="Background"
-                                    Value="{DynamicResource PrimarySoftBrush}"/>
+                                    Value="{DynamicResource PrimaryLightBrush}"/>
                             <Setter TargetName="Bd" Property="BorderBrush"
-                                    Value="{DynamicResource PrimaryBrush}"/>
+                                    Value="{DynamicResource PrimaryLightBrush}"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>

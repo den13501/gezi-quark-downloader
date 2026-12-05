@@ -175,7 +175,7 @@ namespace GeZi
                 {
                     _applyingSettings = false;
                 }
-                ShowIslandNotice("机械硬盘只能同时下载一个文件（同时跑多个反而更慢）");
+                ShowIslandNotice("机械硬盘只能同时下载一个文件");
                 Log("同时下载任务数已改回 1：目标盘是机械硬盘");
                 return;
             }

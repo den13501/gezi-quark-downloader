@@ -703,12 +703,10 @@ namespace GeZi
             // 标题已画在自绘标题栏里（2026-10-26），内容区不再重复。
             // 2026-11-01 重做：原来是一整块灰底 Tip（两行粗字），占掉大量纵向空间。
             //   现在收成一行小字 —— 信息不减，但视觉重量降下来（现代大厂做法）。
-            var head = DialogChrome.Hint(string.Format(
-                "上次有 {0} 个任务未完成，其中 {1} 个可以继续下载。勾选后点「继续下载」会重新获取直链，接着已下载的部分继续（不会重下）。",
-                all.Count, resumable.Count), 0, 14);
-            head.TextWrapping = TextWrapping.Wrap;
-            Grid.SetRow(head, 0);
-            root.Children.Add(head);
+            // 2026-12-05 用户要求：这段说明字全部删掉。
+            // 「继续下载」按钮本身就是一句话说明；把它写成两行文字，
+            // 只会把用户每次都要读一遍的东西变成噪音。
+            // Row 0 保留为空 Auto 行（0 高），下面的行号不用改。
 
             // 统计条：把「共几个 / 可续传几个 / 已勾选几个」集中成一行小字。
             // 原来这些数字散落在说明文字里，用户勾选时看不出"我到底选了几个"。
@@ -827,10 +825,10 @@ namespace GeZi
                 }
             };
 
-            var boxCard = DialogChrome.Card(box);
-            boxCard.Padding = new Thickness(0);
-            Grid.SetRow(boxCard, 2);
-            root.Children.Add(boxCard);
+            // 2026-12-05 用户要求：不要「灰壳套白卡」，按下载历史那套来——
+            // 整窗一色，列表直接铺在弹窗底色上，行自带圆角底与悬停/选中反馈。
+            Grid.SetRow(box, 2);
+            root.Children.Add(box);
 
             // 🚨 2026-11-01：「全选可续传」已经在统计条右侧（selAllTop），
             //   **绝不能**再塞进按钮行 —— 同一个 WPF 元素不能有两个父容器，
