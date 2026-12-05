@@ -193,6 +193,9 @@ namespace GeZi
                             if (s.Records == null) s.Records = new List<HistoryRecord>();
                             if (s.Pending == null) s.Pending = new List<PendingTask>();
                             if (s.Shares == null) s.Shares = new List<ShareHistoryEntry>();
+                            // 2026-12-05：清洗旧版分享 ID 解析 bug 留下的脏数据
+                            // （如 `aqzecRA1FGBhttps`），并把能推断的 PanKind 修正过来。
+                            SanitizeShares(s.Shares);
                             // 状态文件里存的 Url/Token/Stoken/Passcode 是 DPAPI 密文；
                             // 内存中恢复成明文，UI 与续传逻辑无需感知加密细节。
                             DecryptSecrets(s);
@@ -218,6 +221,56 @@ namespace GeZi
                 Shares = new List<ShareHistoryEntry>(),
             };
         }
+
+        /// <summary>
+        /// 清洗解析历史里的脏数据。
+        /// <para>
+        /// 2026-12-05：旧版 <c>ShareUrlParser</c> 在连着粘两条链接时，会把后一条的
+        /// <c>https</c> 吞进分享 ID（用户收藏里就有 `aqzecRA1FGBhttps`）。
+        /// 这种 ID 拼出来的链接必定解析不了，而且对应的 PanKind 也可能是错的（阿里分享被当成夸克）。
+        /// 这里把尾巴切掉，并按 ID 形状推断真正的网盘。
+        /// </para>
+        /// </summary>
+        private static void SanitizeShares(List<ShareHistoryEntry> shares)
+        {
+            if (shares == null) return;
+            foreach (var it in shares)
+            {
+                if (it == null || string.IsNullOrEmpty(it.PwdId)) continue;
+
+                int cut = it.PwdId.IndexOf("http", StringComparison.OrdinalIgnoreCase);
+                if (cut > 0) it.PwdId = it.PwdId.Substring(0, cut);
+
+                // 只有当录入值不合法（默认 0 = 夸克）且 ID 形状指向其它一家时才推断，
+                // 正常写入的 PanKind 不动。
+                if (it.PanKind <= 0)
+                {
+                    int guessed = GuessPanKind(it.PwdId);
+                    if (guessed != 0) it.PanKind = guessed;
+                }
+            }
+        }
+
+        /// <summary>
+        /// 按分享 ID 的形状推断它属于哪家（仅用于修复老脏数据）：
+        /// · 阿里：11 位 base62，含大写字母（aqzecRA1FGB）
+        /// · 迅雷：纯数字
+        /// · 夸克/UC：12 位小写十六进制 —— 与默认 0 一致，不用改
+        /// </summary>
+        private static int GuessPanKind(string shareId)
+        {
+            if (string.IsNullOrEmpty(shareId)) return 0;
+            bool hasUpper = false, allDigit = true;
+            foreach (char c in shareId)
+            {
+                if (char.IsUpper(c)) hasUpper = true;
+                if (!char.IsDigit(c)) allDigit = false;
+            }
+            if (allDigit) return (int)PanKind.Xunlei;
+            if (hasUpper && shareId.Length == 11) return (int)PanKind.Aliyun;
+            return 0;
+        }
+
 
         /// <summary>
         /// 把读不动的 <c>GeZi.state.json</c> 改名留档（<c>.broken-yyyyMMddHHmmss</c>）。

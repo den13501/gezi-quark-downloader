@@ -146,6 +146,8 @@ namespace GeZi
                         if (s != null)
                         {
                             if (s.Items == null) s.Items = new List<FavoriteEntry>();
+                            // 2026-12-05：清洗旧版 ID 解析 bug 的脏数据（如 aqzecRA1FGBhttps）
+                            SanitizeItems(s.Items);
                             return s;
                         }
                     }
@@ -157,6 +159,46 @@ namespace GeZi
             }
             return new State { Items = new List<FavoriteEntry>() };
         }
+
+        /// <summary>
+        /// 清洗收藏里的脏数据：切掉分享 ID 尾巴的 http…，并按 URL 域名修正 PanKind。
+        /// <para>
+        /// 2026-12-05：旧 <c>ShareUrlParser</c> 会把后一条链接的 <c>https</c> 吞进 ID，
+        /// 于是同一链接收藏两次变两条、且拼出来的链接解析不了。
+        /// 这里把 ID 修正回来；域名也顺手修正（阿里分享被当成夸克拼成 pan.quark.cn 时，
+        /// 用户点开就会报「链接已失效」）。
+        /// </para>
+        /// </summary>
+        private static void SanitizeItems(List<FavoriteEntry> items)
+        {
+            if (items == null) return;
+            foreach (var it in items)
+            {
+                if (it == null || string.IsNullOrEmpty(it.ShareId)) continue;
+
+                int cut = it.ShareId.IndexOf("http", StringComparison.OrdinalIgnoreCase);
+                if (cut > 0) it.ShareId = it.ShareId.Substring(0, cut);
+
+                if (!string.IsNullOrEmpty(it.Url))
+                {
+                    int byUrl = KindOfHost(it.Url);
+                    if (byUrl >= 0 && byUrl != it.PanKind) it.PanKind = byUrl;
+                }
+            }
+        }
+
+        /// <summary>按 URL 域名反推网盘序号；认不出返回 -1。</summary>
+        private static int KindOfHost(string url)
+        {
+            if (string.IsNullOrEmpty(url)) return -1;
+            string u = url.ToLowerInvariant();
+            if (u.Contains("alipan.com") || u.Contains("aliyundrive.com")) return 2;
+            if (u.Contains("xunlei.com")) return 3;
+            if (u.Contains("drive.uc.cn")) return 1;
+            if (u.Contains("pan.quark.cn")) return 0;
+            return -1;
+        }
+
 
         private static void QuarantineBroken(Exception cause)
         {
