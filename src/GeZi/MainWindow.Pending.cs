@@ -36,6 +36,7 @@ using System.Windows.Media.Imaging;   // RenderTargetBitmap（主题切换的双
 using System.Windows.Threading;
 using GeZi.Core.Api;
 using GeZi.DownloadEngine;
+using GeZi.DownloadEngine.Planning;
 using GeZi.Core.Models;
 using GeZi.Core.Support;
 using GeZi.Services;
@@ -1531,6 +1532,9 @@ namespace GeZi
 
         private async Task ResumePendingBatchAsync(List<PendingTask> tasks)
         {
+            // 2026-12-05：整批用同一版策略（入口取一次）。续传要在后台跑几十秒，
+            // 中途用户改设置时不能出现「这条按新值、下一条按旧值」。
+            DownloadPolicy policy = UiPolicy;
             // 「弹出续传窗口时我点继续下载，但左下角的账号卡
             //  还没显示登录，这时会怎么样？」
             // 查证：续传框是在 Idle 优先级弹的，而自动登录（ValidateAsync + 走 Python 桥
@@ -1941,7 +1945,7 @@ namespace GeZi
                             SourceKey = BuildSourceKey(
                                 knownSizes.ContainsKey(p) && knownSizes[p] > 0 ? knownSizes[p] : p.Size,
                                 p.PanKindValue, p.Fid),
-                            PartsRoot = string.IsNullOrWhiteSpace(_settings.PartsRoot) ? null : _settings.PartsRoot,
+                            PartsRoot = string.IsNullOrWhiteSpace(policy.PartsRoot) ? null : policy.PartsRoot,
                             Pending = new PendingInfo
                             {
                                 PwdId = p.PwdId, Stoken = p.Stoken, Passcode = p.Passcode,

@@ -36,6 +36,7 @@ using System.Windows.Media.Imaging;   // RenderTargetBitmap（主题切换的双
 using System.Windows.Threading;
 using GeZi.Core.Api;
 using GeZi.DownloadEngine;
+using GeZi.DownloadEngine.Planning;
 using GeZi.Core.Models;
 using GeZi.Core.Support;
 using GeZi.Services;
@@ -1071,6 +1072,9 @@ namespace GeZi
         /// </summary>
         private async Task StartDownloadFromItems(List<DownloadItem> items)
         {
+            // 2026-12-05：这一批用的策略在**入口取一次**，之后不再读可变的 _settings ——
+            // 否则用户在这批跑到一半时改设置，同一条链上会混用两版值。
+            DownloadPolicy policy = UiPolicy;
             // 🚨 归属判定必须用 DownloadPanKind（分享看 _panKind、我的网盘看 _activeKind）。
             // 以前这里直接用 _panKind，而 _panKind **只在「解析分享」时被赋值**，
             // 「我的网盘」路径从不赋值 ⇒ 恒等于初值 Quark。三个后果：
@@ -1125,13 +1129,13 @@ namespace GeZi
                     PanKind = (int)srcKind,
                     // 🚨 2026-11-14：快速校验开关（设置页「严格校验」默认关）。
                     //   true = 全量哈希/抽样；false = 只做分片覆盖+长度，收尾毫秒级。
-                    StrictVerify = _settings.StrictVerify,
+                    StrictVerify = policy.StrictVerify,
                     ExtraHeaders = DownloadExtraHeadersFor(srcKind),
                     Threads = i < alloc.Length ? alloc[i] : ThreadsFor(srcKind),
                     Md5 = item.Md5, Sha1 = item.Sha1, Sha256 = item.Sha256,
                     // 写入方式统一取设置页的全局值（原来靠下载区的「边下边播」勾选框，
                     // 与设置页重复且容易误导，已移除该勾选框）。
-                    PartsRoot = string.IsNullOrWhiteSpace(_settings.PartsRoot) ? null : _settings.PartsRoot,
+                    PartsRoot = string.IsNullOrWhiteSpace(policy.PartsRoot) ? null : policy.PartsRoot,
                     // 2026-11-04：源文件指纹，写进 .geziresume，防止「同一路径换成另一个源文件」时串进度。
                     SourceKey = BuildSourceKey(item.Size, (int)srcKind, item.Fid),
                     LinkRefresher = ct => RefreshLinkAsync(item, ct),
@@ -1804,6 +1808,8 @@ namespace GeZi
         private async Task<List<DownloadJob>> BuildJobs(List<DownloadItem> items, PanKind srcKind,
             CancellationToken ct, HashSet<string> takenDests)
         {
+            // 同上：批处理入口取一次策略，避免批内混用两版配置。
+            DownloadPolicy policy = UiPolicy;
             var jobs = new List<DownloadJob>();
             if (items == null || items.Count == 0)
                 return jobs;
@@ -1849,13 +1855,13 @@ namespace GeZi
                     // 2026-11-05：下载数据面按网盘补齐客户端头，与取链身份一致。
                     PanKind = (int)srcKind,
                     // 🚨 2026-11-14：快速校验开关（设置页「严格校验」默认关）。
-                    StrictVerify = _settings.StrictVerify,
+                    StrictVerify = policy.StrictVerify,
                     ExtraHeaders = DownloadExtraHeadersFor(srcKind),
                     Threads = i < alloc.Length ? alloc[i] : ThreadsFor(srcKind),
                     Md5 = item.Md5, Sha1 = item.Sha1, Sha256 = item.Sha256,
                     // 分片根目录：留空 = 与目标同级（默认）。非空则分片集中存放，
                     // 下载目录不被 .qparts 污染，也支持分片跨盘（如放 SSD）。
-                    PartsRoot = string.IsNullOrWhiteSpace(_settings.PartsRoot) ? null : _settings.PartsRoot,
+                    PartsRoot = string.IsNullOrWhiteSpace(policy.PartsRoot) ? null : policy.PartsRoot,
                     // 2026-11-04：源文件指纹（同上一处，见 BuildSourceKey 的注释）。
                     SourceKey = BuildSourceKey(item.Size, (int)srcKind, item.Fid),
                     // 直链带时效签名，长任务下到一半会过期。
@@ -3062,9 +3068,10 @@ namespace GeZi
             // 2026-11-01（方案 B）：设置页的「分片/缓存根目录」输入框已删除，
             // 但 **历史清单必须继续读** —— 老用户旧目录里的 .qparts 残留就靠它才扫得到、清得掉。
             // PartsRoot 字段本身保留（老配置里可能存着值），仍然纳入清理范围。
-            Add(_settings.PartsRoot);
-            if (_settings.PartsDirsKnown != null)
-                foreach (var d in _settings.PartsDirsKnown) Add(d);
+            // 2026-12-05：走策略快照（Volatile 读，后台线程安全；值与 _settings 一致）。
+            var policy = UiPolicy;
+            Add(policy.PartsRoot);
+            foreach (var d in policy.PartsDirsKnown) Add(d);
             return outList;
         }
 
