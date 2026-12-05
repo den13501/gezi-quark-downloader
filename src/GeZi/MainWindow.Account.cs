@@ -1293,8 +1293,11 @@ namespace GeZi
                 Margin = new Thickness(0, 0, 0, 8),
                 CornerRadius = new CornerRadius(11),
                 // 当前账号加一圈高亮边框，扫一眼就知道在用哪个
-                BorderThickness = new Thickness(isCurrent ? 1.5 : 1),
-                Background = (Brush)(TryFindResource(isCurrent ? "SurfaceAltBrush" : "SurfaceBrush")
+                BorderThickness = new Thickness(1),
+                // 2026-12-05（用户：「蓝框很丑」）：不再用 1.5px 蓝边框套白底 ——
+                // 那是「系统选中框」的老样子。现在当前账号整行铺主色浅底，边框只留 1px 同色系，
+                // 靠**面积**而不是靠**轮廓**表达「这一行是正在用的」。
+                Background = (Brush)(TryFindResource(isCurrent ? "PrimaryLightBrush" : "SurfaceBrush")
                                      ?? new SolidColorBrush(Color.FromRgb(0xF6, 0xF6, 0xF6))),
                 // 🚨 2026-11-14 修「当前账号那一行看不出高亮」：
                 //   这里原来写的是 "AccentBrush" —— 而**这个资源键在 Resources/*.xaml 里

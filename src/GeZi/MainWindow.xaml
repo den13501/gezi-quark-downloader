@@ -1443,26 +1443,8 @@
                                                         </Style>
                                                     </Button.Style>
                                                 </Button>
-                                                <!-- 机械盘提示（2026-12-05 用户要求）：
-                                                     目标盘是机械盘且没下完时，播放按钮会藏起来（见 TaskItem.CanPlay）。
-                                                     光藏不够 —— 这里补一句解释，否则用户只会觉得「播放功能没了」。
-                                                     和播放按钮同列（第 4 列），两者互斥，不会同时出现。 -->
-                                                <TextBlock Grid.Column="4" Text="不可边下边看"
-                                                           Margin="4,0,0,0" FontSize="11"
-                                                           VerticalAlignment="Center"
-                                                           Foreground="{DynamicResource TextTertiaryBrush}"
-                                                           ToolTip="目标盘是机械硬盘：边下边看要让播放器在下载的同时随机读文件，机械盘的随机读有寻道延迟，会卡顿。下完再播。">
-                                                    <TextBlock.Style>
-                                                        <Style TargetType="TextBlock">
-                                                            <Setter Property="Visibility" Value="Collapsed"/>
-                                                            <Style.Triggers>
-                                                                <DataTrigger Binding="{Binding NoPreviewHint}" Value="True">
-                                                                    <Setter Property="Visibility" Value="Visible"/>
-                                                                </DataTrigger>
-                                                            </Style.Triggers>
-                                                        </Style>
-                                                    </TextBlock.Style>
-                                                </TextBlock>
+                                                <!-- 2026-12-05 用户要求：机械盘上没下完就**没有**播放按钮，不再补一句文字说明（太丑）。
+                                                     盘型本身在设置页与诊断包里都能看到。 -->
                                                 <Button Grid.Column="5" Content="定位" Click="OnLocateTaskFile"
                                                         Tag="{Binding}" Style="{StaticResource GhostButton}"
                                                         Margin="2,0,0,0" VerticalAlignment="Center"
@@ -2196,7 +2178,9 @@
                                                 </ComboBox>
                                             </Grid>
 
-                                            <Grid Style="{StaticResource SettingsRow3}" Margin="0">
+                                            <!-- 2026-12-05 用户要求：「跟随系统代理」离上面一行太近，下移 8px。
+                                                 只动这一行的上边距，卡片位置、宽度、其他行间距都不动。 -->
+                                            <Grid Style="{StaticResource SettingsRow3}" Margin="0,8,0,0">
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="160"/>
                                                     <ColumnDefinition Width="*"/>

@@ -181,7 +181,10 @@ namespace GeZi
             w.ShowInTaskbar = false;
             w.WindowStyle = WindowStyle.None;
             w.FontFamily = Res<FontFamily>("AppFontFamily", new FontFamily("Microsoft YaHei UI, Segoe UI"));
-            w.Background = Res<Brush>("AppBgBrush", Brushes.White);
+            // 弹窗底色用 DialogBg（介于 AppBg 与 Surface 之间）：
+            // 用 AppBg 会和主窗口内容区完全同色（没有边界），
+            // 用 Surface 又比整个软件都亮（像另一个窗口）。
+            w.Background = Res<Brush>("DialogBgBrush", Brushes.White);
             w.SnapsToDevicePixels = true;
             w.UseLayoutRounding = true;
 
@@ -275,7 +278,7 @@ namespace GeZi
                     Tag = maxPath,
                 };
                 shell.SetResourceReference(Border.BorderBrushProperty, "BorderBrushSoft");
-                shell.SetResourceReference(Border.BackgroundProperty, "AppBgBrush");
+                shell.SetResourceReference(Border.BackgroundProperty, "DialogBgBrush");
                 w.Content = shell;
 
                 // 最大化后窗口会顶到屏幕边缘、把这条 1px 描边吃掉 → 留 7px
@@ -501,8 +504,12 @@ namespace GeZi
         public static Button PrimaryButton(string text, RoutedEventHandler onClick = null)
         {
             var b = new Button { Content = text };
-            var s = Res<Style>("GhostButton", null);
-            if (s != null) b.Style = s;
+            // 2026-12-05：这里一直用的是 GhostButton 样式（透明底）——
+            // 结果所有弹窗的「确定 / 立即下载 / 导出」都和取消共享一个样子，
+            // 主次全无（用户截图里三个弹窗的按钮都是灰字）。
+            // 现在用真正的 PrimaryButton（实心），padding 略收一点避免撑破小弹窗。
+            var s = Res<Style>("PrimaryButton", null);
+            if (s != null) { b.Style = s; b.Padding = new Thickness(14, 6, 14, 6); }
             if (onClick != null) b.Click += onClick;
             return b;
         }

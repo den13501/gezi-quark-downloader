@@ -368,10 +368,13 @@
                     </StackPanel>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsChecked" Value="True">
+                            <!-- 2026-12-05：选中态从黑底（TextPrimary）改成品牌主色。
+                                 一排黑色实心勾选框在浅底上是全屏最重的色块，
+                                 而且和软件里所有蓝色强调元素不在一个体系。 -->
                             <Setter TargetName="Box" Property="Background"
-                                    Value="{DynamicResource TextPrimaryBrush}"/>
+                                    Value="{DynamicResource PrimaryBrush}"/>
                             <Setter TargetName="Box" Property="BorderBrush"
-                                    Value="{DynamicResource TextPrimaryBrush}"/>
+                                    Value="{DynamicResource PrimaryBrush}"/>
                             <Setter TargetName="Tick" Property="Visibility" Value="Visible"/>
                         </Trigger>
                         <Trigger Property="IsMouseOver" Value="True">

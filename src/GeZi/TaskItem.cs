@@ -102,7 +102,7 @@ namespace GeZi
         public JobState State
         {
             get => _state;
-            set { _state = value; OnChanged(nameof(State)); OnChanged(nameof(StatusText)); OnChanged(nameof(DetailText)); OnChanged(nameof(SpeedText)); OnChanged(nameof(CanPlay)); OnChanged(nameof(NoPreviewHint)); }
+            set { _state = value; OnChanged(nameof(State)); OnChanged(nameof(StatusText)); OnChanged(nameof(DetailText)); OnChanged(nameof(SpeedText)); OnChanged(nameof(CanPlay)); }
         }
 
         // ─────────────────────────────────────────────────────────────
@@ -280,15 +280,6 @@ namespace GeZi
             }
         }
 
-        /// <summary>
-        /// 任务行是否显示「机械盘不可边下边看」的提示：目标盘是机械盘，且还没下完。
-        /// 和 <see cref="CanPlay"/> 的隐藏条件是同一判据 —— 按钮收起来了，就必须有一句话
-        /// 解释它为什么不在，否则用户只会觉得「播放功能没了」。
-        /// </summary>
-        public bool NoPreviewHint
-        {
-            get { return Job != null && State != JobState.Completed && IsHddTarget; }
-        }
 
         private string _error = "";
         public string Error

@@ -412,12 +412,10 @@ namespace GeZi
                 //    由下方「四网盘分别设置」弹窗按各家上限给出具体值。
                 HddThreadsBox.SelectedIndex = HddPresetToIndex(_settings.HddMaxConcurrency);
                 // 2026-11-02：并发数改成下拉，索引 = 值 - 1。
-                // 2026-12-05 ：下拉从 1~6 收到 1~3（固态盘上限 3；机械盘运行期强制 1）。
-                // 老配置里可能是 8/10/64，这里夹取到 [1,3]，避免下拉没有对应项。
-                int concLoad = _settings.ConcurrentTasks;
-                if (concLoad < 1) concLoad = 1;
-                if (concLoad > 3) concLoad = 3;
-                ConcurrentBox.SelectedIndex = concLoad - 1;
+                // 2026-12-05：下拉从 1~6 收到 1~3（固态盘上限 3；机械盘运行期强制 1）。
+                // 下拉必须显示**真正生效**的值：机械盘上无论配置写的是几，实际只跑 1 个，
+                // 还显示 3 就是在展示一个并不存在的选项。
+                RefreshConcurrentBoxForDisk();
                 OutDirBox.Text = _settings.OutDir;
                 // 启动回填不算「改目录」：先记下来，之后发现变化才弹磁盘检测
                 _lastDiskHintDir = _settings.OutDir;
@@ -556,9 +554,9 @@ namespace GeZi
                 ResizeMode = ResizeMode.NoResize,
                 WindowStartupLocation = WindowStartupLocation.CenterOwner,
             };
-            // 216 → 232：footer 左侧新增了一句脚注（18 字，在 420 宽里会折成两行），
-            // 不加高度的话会把下面那排按钮顶出窗口。
-            DialogChrome.StyleWindow(dlg, 420, 232);
+            // 216 → 240：下拉框下面多了一行辅助说明（helper text），
+            // 不加高度的话会把按钮行顶出窗口底部。
+            DialogChrome.StyleWindow(dlg, 420, 240);
             // 白底：现代 modal 的内容区是「一张纸」，不是灰底上再摆一张白卡。
             var surface = TryFindResource("SurfaceBrush") as Brush;
             if (surface != null) dlg.Background = surface;
@@ -603,6 +601,19 @@ namespace GeZi
                 });
             form.Children.Add(box);
 
+            // 2026-12-05 用户要求：把那句话放成下拉框的辅助说明（helper text）。
+            // 不是塞在按钮行左边的空白里 —— 那是“没地方放了”的样子。
+            // 表单里“输入框 → 一行小字说明”是现代界面的固定语法：字跟着它解释的控件。
+            var boxTip = new TextBlock
+            {
+                Text = "并非线程越多越快，大多时用默认即可",
+                FontSize = 11.5,
+                Margin = new Thickness(0, 8, 0, 0),
+                TextWrapping = TextWrapping.Wrap,
+            };
+            boxTip.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush");
+            form.Children.Add(boxTip);
+
             Grid.SetRow(form, 1);
             root.Children.Add(form);
 
@@ -632,25 +643,7 @@ namespace GeZi
             };
 
             var btns = DialogChrome.ButtonRow(resetBtn, okBtn);
-            // 2026-12-05 用户指定位置：按钮行左侧那块空白补一句脚注。
-            // 连接数是最容易被「数字越大越好」误解的一项，得有一句话把预期拉回来。
-            var footerGrid = new Grid();
-            footerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            footerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var footNote = new TextBlock
-            {
-                Text = "并非线程越多越快，大多时用默认即可",
-                FontSize = 11,
-                TextWrapping = TextWrapping.Wrap,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 0, 12, 0),
-            };
-            footNote.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush");
-            Grid.SetColumn(footNote, 0);
-            Grid.SetColumn(btns, 1);
-            footerGrid.Children.Add(footNote);
-            footerGrid.Children.Add(btns);
-            footer.Children.Add(footerGrid);
+            footer.Children.Add(btns);
             Grid.SetRow(footer, 2);
             root.Children.Add(footer);
 
@@ -1007,6 +1000,51 @@ namespace GeZi
 
 
         /// <summary>
+        /// 按当前下载目录的盘型刷新「同时下载任务数」下拉：显示**生效值**（机械盘 = 1），
+        /// 机械盘上直接禁用，并把原因写进 ToolTip。
+        ///
+        /// 2026-12-05 用户要求：下拉里不能出现「配置写 3、实际只跑 1」这种对不上的状态。
+        /// 注意配置值本身不回写（见 ApplySettings 里的注释）—— 用户换回固态盘时，
+        /// 原来的 3 还在。
+        /// </summary>
+        private void RefreshConcurrentBoxForDisk()
+        {
+            bool prev = _applyingSettings;
+            _applyingSettings = true;
+            try
+            {
+                int eff = EffectiveConcurrentTasks();
+                if (eff < 1) eff = 1;
+                if (eff > 3) eff = 3;
+                if (ConcurrentBox != null) ConcurrentBox.SelectedIndex = eff - 1;
+
+                bool hdd = false;
+                try
+                {
+                    hdd = _settings != null && !string.IsNullOrEmpty(_settings.OutDir)
+                        && GeZi.DownloadEngine.Storage.DiskMedia.TreatsAsHdd(_settings.OutDir);
+                }
+                catch
+                {
+                    // 探测失败：保持下拉可用，实际调度已由 EffectiveConcurrentTasks 兜底
+                }
+
+                if (ConcurrentBox != null)
+                {
+                    ConcurrentBox.IsEnabled = !hdd;
+                    ConcurrentBox.ToolTip = hdd
+                        ? "目标盘是机械硬盘：同时只跑 1 个任务（磁头在多个文件之间来回寻道，并发越高越慢）。"
+                        : "同时跑几个任务。固态盘最多 3 个，再多总速也不会涨。";
+                }
+            }
+            finally
+            {
+                _applyingSettings = prev;
+            }
+        }
+
+
+        /// <summary>
         /// 把「机械盘连接上限」的字节档位映射成下拉框索引（取最接近的档）。
         /// 老配置文件里没有这个字段时会被 Settings.Load 补成 128，这里再兜一次。
         /// </summary>
@@ -1051,7 +1089,21 @@ namespace GeZi
 
                 if (conc < 1) conc = 1;
                 if (conc > 3) conc = 3;   // 2026-12-05 用户要求：上限从 6 收到 3
-                _settings.ConcurrentTasks = conc;
+                // 机械盘上这个下拉是禁用的、显示的是强制值 1 —— 不要把 1 反写进配置，
+                // 否则用户以后把下载目录换回固态盘，会发现并发莫名其妙变成了 1。
+                // （用户要的是「下拉里显示生效值」，不是「把用户的选择改掉」。）
+                bool concHdd = false;
+                try
+                {
+                    string probeDir = NormalizeDir(OutDirBox.Text);
+                    concHdd = !string.IsNullOrEmpty(probeDir)
+                        && GeZi.DownloadEngine.Storage.DiskMedia.TreatsAsHdd(probeDir);
+                }
+                catch
+                {
+                    // 探测失败：按普通路径写入，实际调度已由 EffectiveConcurrentTasks 兜底
+                }
+                if (!concHdd) _settings.ConcurrentTasks = conc;
 
                 // ⚠️ 必须规范化：用户手输的可能是 `C:/a/b`（正斜杠），
                 // 而 Path.Combine 拼文件名时用 `\` → 会得到混合斜杠路径，
@@ -1117,6 +1169,8 @@ namespace GeZi
                 // 捕获点 2/4：绝大多数设置项走这里。
                 RebuildPolicy();
                 RecreateScheduler();
+                // 目录可能刚变（机械盘 ↔ 固态盘），并发下拉要跟着换成新的生效值/禁用态
+                RefreshConcurrentBoxForDisk();
                 // 凭证可能刚被粘贴或清空 → 四张网盘卡的状态跟着变
                 RefreshPanCards();
 
