@@ -252,7 +252,7 @@
 
 | 项 | 现状 | 收益 | 风险 | 工作量 |
 |---|---|---|---|---|
-| 拆 `MainWindow`（**Step 1~2 已完成**，路线见 `docs/handoff/SPLIT-MAINWINDOW-PLAN.md`） | 实测 167 个字段里 79 个会被声明文件之外的文件写，所以走「先把状态所有权收口成类，方法留作 UI 适配层」。Step 1 `256ecc2` 续传来源判据合一到 `PendingSourceRules`（+4 断言）；Step 2 `d46b809` 策略快照收口到 `DownloadPolicyProvider`（零调用点改动，试点成功）。剩 Step 3~6：转存清理 / 分享会话 / 登录账号 / 设置访问 | 高 | 高 | L |
+| 拆 `MainWindow`（**Step 1~6 全部完成**，路线见 `docs/handoff/SPLIT-MAINWINDOW-PLAN.md`） | 实测 167 个字段里 79 个会被声明文件之外的文件写，所以走「先把状态所有权收口成类，方法留作 UI 适配层」。Step 1 `256ecc2` 续传来源判据合一到 `PendingSourceRules`（+4 断言）；Step 2 `d46b809` 策略快照收口到 `DownloadPolicyProvider`（零调用点改动）；Step 3 `7cc5654` 转存清理 → `StoredCleanupService`（305 → 80 行）；Step 4 `3c4e922`+`d592209` 分享会话 → `ShareSession`（11 字段 / 177 处）；Step 5 `76eb589`+`9138417`+`e2debb0` 登录账号 → `PanAccount`（14 字段 / 318+52 处）；Step 6 `ece5251` 设置所有权 → `SettingsAccess`（1 字段 / 393 处零改动）。Step 7 `BrowseState` 与 Step 8 `LogPipeline` **判定不做**：前者 `_files` 与 `FileList.ItemsSource` 同一实例、强耦 UI 绑定，后者没有日志黄金样本，动它们等于把「列表串目录/日志丢失」的风险引进来 | 高 | 高 | L |
 | 拆 `DownloadService`（3888 行）/`FusionDownloader`（1979 行） | 调度+续传+校验+清理混在一起 | 高 | 高 | L |
 | ~~收敛两套取链~~ **✅ 已完成 2026-12-05（S1~S5）** | S1 `37f23be` 分享凭证重解析下沉 `QuarkClient`（+`ShareRelPath`，6 断言）；S2 `dec24e1` `LinkFetchPipeline`（缓存/5 轮重试/单请求兜底/逐条归因，+9 断言，`LinkTarget` 挪进 Core）；S3 `39b12a5` `LinkFetchGateway`（路由→客户端调用唯一一处，+3 断言）；S4a `0349535` 换链/续传换链走网关 + `LinkPick.FirstUsable`（+4 断言）；S4b `baf2c15` 续传入队走网关；S5 `65b009a` `QuarkClient` 四个取链接口补可选 ct、Adapter 只转发。**刻意未修**：F2/F5/F6 —— 每条都是独立的行为变更 | — | — | — |
 | ~~空 catch 逐类标注~~ **✅ 已完成 2026-12-05** | 基线 421 → 327 → **0**：305 处（三组并行审计）+ 25 处（`src/GeZi.Application` 等）全部标注，`tools/empty_catch_baseline.json` 同步为 0，新增一处即拦包 | — | — | — |
@@ -331,6 +331,36 @@
 1. 阿里/迅雷**没有令牌桶节流**：它们的接口量与分片数据量都不靠高频 API 撑，加节流只会在取链时凭空变慢；现在是「撞到限流再退避」。若真机出现持续 429，再补节流。
 2. UC 的 OpenSSL 通道与夸克的 h2 通道**行为不同源**：UC 那条桥是同步阻塞实现，超时靠 `timeoutSeconds`，取消无法中断在途请求（已在 `SendWithRetryAsync<T>` 里用令牌兜住重试次数，但打断不了单次发送）。
 
+
+## 十八、MainWindow 拆分收口（2026-12-05 第三批）
+
+Step 3~6 在同一天做完，全部走同一条安全套路：**先建状态类 + 同名转发属性（0 调用点变化，单独编译验收）
+→ 再机械替换标识符 → 删转发 → 再编译验收**。每一步都单独提交，出问题能精确 revert。
+
+| Step | 新文件 | 搬走的字段 | 行数/引用变化 | 提交 |
+|---|---|---|---|---|
+| 3 转存清理 | `StoredCleanupService.cs`（含 `IStoredCleanupHost`） | 5 字段 + 9 方法 | `MainWindow.Cleanup.cs` 305 → 80 行 | `7cc5654` |
+| 4 分享会话 | `ShareSession.cs` | 11 字段 | 177 处替换，11 文件 | `3c4e922` + `d592209` |
+| 5 登录账号 | `PanAccount.cs` | 14 字段 | 318 + 52 处替换，16 文件 | `76eb589` + `9138417` + `e2debb0` |
+| 6 设置所有权 | `SettingsAccess.cs` | 1 字段 | 393 处零改动（纯转发） | `ece5251` |
+
+**刻意不搬的东西**（不是遗漏，是判定）：
+
+- `ShareClient` / `TransitClient` 两个合成属性留在 MainWindow —— 它们跨到账号侧读 `_client`/`_activeKind`，
+  搬进 `ShareSession` 就会让分享类与账号类互指；
+- 登录编排 `ApplyLoginAsync` / `ApplyProviderLoginAsync`（约 570 行 UI + 四家协议分支）与
+  `PanAccount` 的 28 个生命周期方法留在宿主编排层 —— 字段所有权已收口，方法以后要搬只是改这一层引用；
+- `_settings` 的 99 处写入、27 处 `Save` 时机不动（6b 需要单独一轮 + 设置项清单）。
+
+**每次改动的硬门禁**（全部通过才提交）：`dotnet build -t:Rebuild` 0 error CS；
+`GeZi.SelfTest.exe` 末行 `SELFTEST_OK`（1044 条）；`audit_empty_catch.py --check` 0/0；
+`GeZi-download.exe --uihost` 输出 `UIHOST_OK`。状态类另加反向引用门禁：
+`grep "_client|_activeKind|MainWindow" ShareSession.cs PanAccount.cs` 为空。
+
+**踩过的坑（写下来免得下次再踩）**：机械替换会把**转发属性的声明名**也换掉
+（`private string _pwdId { get => ... }` → `private string _share.PwdId { ... }`），
+必须先删转发再替换、或替换后按模式清理；另外多行声明的字典（`private readonly Dictionary<...> _x =`
+换行 `new Dictionary<...>();`）用单行匹配会漏，脚本要按两行窗口匹配。
 
 ## 十七、UI 宿主与空 catch 清零（2026-12-05 第二批）
 
