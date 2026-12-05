@@ -39,6 +39,7 @@ using GeZi.DownloadEngine;
 using GeZi.Core.Models;
 using GeZi.Core.Support;
 using GeZi.DownloadEngine.Storage;
+using GeZi.DownloadEngine.Planning;
 using GeZi.Services;
 using System.Text.RegularExpressions;
 using Button = System.Windows.Controls.Button;
@@ -239,9 +240,8 @@ namespace GeZi
         /// </summary>
         private int MaxParallelFor(PanKind kind)
         {
-            int tierCap = GeZi.Core.Support.SpeedTier.Ceiling(_settings.SpeedTier);
-            int hard = GeZi.DownloadEngine.Planning.ChunkSplitter.MaxRealConcurrency;
-            return tierCap < hard ? tierCap : hard;
+            // 2026-12-05：判据搬进 DownloadPolicy（可断言），这里只转发。
+            return UiPolicy.MaxParallelFor();
         }
 
 
@@ -264,12 +264,7 @@ namespace GeZi
         /// </summary>
         private int ThreadsFor(PanKind kind)
         {
-            int want = ThreadsOverrideFor(kind);
-            if (want <= 0) return DefaultThreadsFor(kind);
-
-            int cap = MaxParallelFor(kind);
-            if (cap > 0 && want > cap) return cap;
-            return want;
+            return UiPolicy.ThreadsFor(kind);
         }
 
         /// <summary>
@@ -282,11 +277,7 @@ namespace GeZi
         /// </summary>
         private long TotalSpeedCapBytes
         {
-            get
-            {
-                int kb = _settings != null ? _settings.MaxTotalSpeedKb : 0;
-                return kb > 0 ? (long)kb * 1024L : 0L;
-            }
+            get { return UiPolicy.TotalSpeedCapBytes; }
         }
 
         /// <summary>
@@ -300,29 +291,13 @@ namespace GeZi
         /// </summary>
         private int DefaultThreadsFor(PanKind kind)
         {
-            int want;
-            switch (kind)
-            {
-                case PanKind.Uc: want = 256; break;
-                case PanKind.Aliyun: want = 64; break;
-                case PanKind.Xunlei: want = 16; break;
-                default: want = 512; break; // 夸克
-            }
-            int cap = MaxParallelFor(kind);
-            if (cap > 0 && want > cap) return cap;
-            return want;
+            return UiPolicy.DefaultThreadsFor(kind);
         }
 
         /// <summary>读取某网盘单独配置的 per-pan 覆盖值；0 = 无覆盖（回落默认基准）。仍被 <see cref="ThreadsFor"/> 使用。</summary>
         private int ThreadsOverrideFor(PanKind kind)
         {
-            switch (kind)
-            {
-                case PanKind.Uc: return _settings.ThreadsUc;
-                case PanKind.Aliyun: return _settings.ThreadsAliyun;
-                case PanKind.Xunlei: return _settings.ThreadsXunlei;
-                default: return _settings.ThreadsQuark;
-            }
+            return UiPolicy.ThreadsOverrideFor(kind);
         }
 
         /// <summary>
@@ -351,17 +326,7 @@ namespace GeZi
         /// </summary>
         private static long SlowFloorFor(PanKind kind)
         {
-            switch (kind)
-            {
-                case PanKind.Uc:
-                    return 8L * 1024;
-                case PanKind.Aliyun:
-                    return 8L * 1024;
-                case PanKind.Xunlei:
-                    return 16L * 1024;
-                default:
-                    return 16L * 1024;   // 夸克：按连接限速，保持原判据
-            }
+            return DownloadPolicy.SlowFloorFor(kind);
         }
 
 

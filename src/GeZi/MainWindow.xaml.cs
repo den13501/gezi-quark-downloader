@@ -1034,6 +1034,8 @@ namespace GeZi
             _scheduler.Diagnostics = OnDiagnostics;
             ApplyFusionSettingsToScheduler();
             LoadSettingsToUi();
+            // 捕获点 1/4：设置回填完、目录可写兜底跑完之后建第一版策略。
+            RebuildPolicy();
 
             // 检查更新：把配置交给 UpdateService。
             // 同时用**上次落盘的版本号**恢复红点状态 —— 红点必须跨会话保持，

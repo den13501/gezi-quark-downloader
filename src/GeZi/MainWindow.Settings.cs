@@ -701,6 +701,9 @@ namespace GeZi
             //    被 SpeedTier 的 ceiling 通过 MaxParallelFor 再夹一道就够了。
 
             SettingsStore.Save(_settings);
+            // 捕获点 4/4：这条路径**不走** ApplySettings，而且上面刚夹过四个 per-pan 值 ——
+            // 不重建快照的话 ThreadsFor 还会拿夹之前的旧值。
+            RebuildPolicy();
             RecreateScheduler();
 
             Log(string.Format("速度档位：{0}（{1}）", SpeedTier.Name(tier), SpeedTier.Hint(tier)));
@@ -789,6 +792,8 @@ namespace GeZi
             try
             {
                 SettingsStore.Save(_settings);
+                // 捕获点 3/4：这条路径**不走** ApplySettings，漏了就是「限速改了不生效」。
+                RebuildPolicy();
                 LogDetail("全局限速已保存：" + (MaxTotalSpeedPresets[idx] > 0
                     ? MaxTotalSpeedPresets[idx] + " KB/s" : "不限")
                     + "（对下一批任务生效）");
@@ -1013,6 +1018,8 @@ namespace GeZi
                 catch { }
 
                 SettingsStore.Save(_settings);
+                // 捕获点 2/4：绝大多数设置项走这里。
+                RebuildPolicy();
                 RecreateScheduler();
                 // 凭证可能刚被粘贴或清空 → 四张网盘卡的状态跟着变
                 RefreshPanCards();
