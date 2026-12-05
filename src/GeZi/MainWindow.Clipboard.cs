@@ -90,15 +90,23 @@ namespace GeZi
                 if (h == IntPtr.Zero) return;      // 句柄还没建好，等下一次事件
                 if (h == _hooksOnHwnd) return;     // 这个句柄已经挂过了
 
+                bool hooked = false;
                 try
                 {
                     var src = System.Windows.Interop.HwndSource.FromHwnd(h);
-                    src?.AddHook(WndProc);
+                    if (src != null)
+                    {
+                        src.AddHook(WndProc);
+                        hooked = true;
+                    }
                 }
-                catch
+                catch (Exception ex)
                 {
-                    // HwndSource.FromHwnd 拿不到源时 src?.AddHook 本来就是空操作，唯一会抛的是源已随窗口销毁；下面仍会记 _hooksOnHwnd 并调 ApplyClipboardListener，句柄重建（SourceInitialized）会重新走这条路径。
+                    // 源已随窗口销毁：**不记账**，句柄重建（SourceInitialized）会重新走这条路径。
+                    LogDetail("窗口消息钩子安装失败，句柄重建后重试: " + ex.Message);
                 }
+
+                if (!hooked) return;
 
                 _hooksOnHwnd = h;
                 ApplyClipboardListener();
