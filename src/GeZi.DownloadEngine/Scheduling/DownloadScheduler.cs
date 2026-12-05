@@ -175,6 +175,42 @@ namespace GeZi.DownloadEngine
             return PanConnLease[GeZi.Core.Support.PanConnBudget.NormalizePanKind(panKind)];
         }
 
+        /// <summary>用户显式并发档位（0 = 自动，按机器资源推导）；由宿主在策略重建时注入。</summary>
+        public static int ExplicitTier { get; set; }
+
+        private static readonly object GlobalLeaseLock = new object();
+        private static SemaphoreSlim _globalLease;
+        private static int _globalLeaseSize;
+
+        /// <summary>当前全局池容量（0 表示还没建）。</summary>
+        private static int GlobalLeaseSize()
+        {
+            lock (GlobalLeaseLock) return _globalLeaseSize;
+        }
+
+        /// <summary>
+        /// 取全局在飞池。容量变了就换一个新池：旧池里还挂着的任务照旧归还到旧池，
+        /// 新任务用新池 —— 切换窗口内可能短暂超出新上限，但绝不会永久泄漏。
+        /// </summary>
+        private static SemaphoreSlim GlobalLease()
+        {
+            int budget = GeZi.Core.Support.ConcurrencyBudget.GlobalFor(
+                GeZi.Core.Support.ConcurrencyBudget.AvailableMemoryBytes(),
+                GeZi.Core.Support.ConcurrencyBudget.CpuCount(),
+                ExplicitTier);
+            if (budget < 1) budget = 1;
+
+            lock (GlobalLeaseLock)
+            {
+                if (_globalLease == null || _globalLeaseSize != budget)
+                {
+                    _globalLease = new SemaphoreSlim(budget, budget);
+                    _globalLeaseSize = budget;
+                }
+                return _globalLease;
+            }
+        }
+
         /// <summary>登记一个任务进入本网盘（返回进入后的在跑数，供算份额）。</summary>
         private static int EnterPan(int panKind)
         {
@@ -431,6 +467,9 @@ namespace GeZi.DownloadEngine
             string destKey = DestKey(job.Dest);
             bool owned = false;
             int leased = 0;
+            // 全局在飞额度（T09）：与网盘租约分开记，finally 里逐份归还。
+            SemaphoreSlim glease = null;
+            int leasedGlobal = 0;
             // 进/出本网盘的「在跑任务数」必须成对：进入时在并发槽之后立刻登记，
             // 离开时无论如何都要减回去，否则该网盘的在跑数只增不减，
             // 后续任务的份额会被越摊越小（假死在跑数）。
@@ -577,6 +616,32 @@ namespace GeZi.DownloadEngine
                     leased++;
                 }
 
+                // ---- 全局在飞额度（T09）----
+                // 网盘租约只管「这一家」，四家各开 4096 时整机仍会被挂满。
+                // 这里再套一层全局池：至少拿 1 条（保证任务能开始），其余能拿多少拿多少；
+                // 拿不满就把多出来的网盘租约**立刻还回去**，免得占着额度不用。
+                glease = GlobalLease();
+                for (int i = 0; i < leased; i++)
+                {
+                    if (i == 0)
+                    {
+                        await glease.WaitAsync(globalCancel).ConfigureAwait(false);
+                        leasedGlobal++;
+                        continue;
+                    }
+                    if (!await glease.WaitAsync(0, globalCancel).ConfigureAwait(false))
+                        break;
+                    leasedGlobal++;
+                }
+                if (leasedGlobal < leased)
+                {
+                    if (Log != null)
+                        Log("[并发] 全局预算只给得出 " + leasedGlobal + " 条，本任务 " + leased
+                        + " -> " + leasedGlobal + "（全局上限 " + GlobalLeaseSize() + "）");
+                    lease.Release(leased - leasedGlobal);
+                    leased = leasedGlobal;
+                }
+
                 if (Log != null)
                     Log("[并发] 连接租约：申请 " + wantedLease + "，实得 " + leased
                         + "（本网盘预算 " + panBudget + "，本网盘在跑 " + running
@@ -662,6 +727,9 @@ namespace GeZi.DownloadEngine
             finally
             {
                 // 先还连接额度，再放并发槽：下一个任务一进来就能拿到刚释放的额度。
+                // 全局额度也必须还 —— 漏一份就是永久泄漏，后面的任务会慢慢排死。
+                if (leasedGlobal > 0 && glease != null)
+                    glease.Release(leasedGlobal);
                 if (leased > 0)
                     LeaseOf(job.PanKind).Release(leased);
                 // 退出本网盘的「在跑任务数」。必须在算份额的信号量归还之后再减，

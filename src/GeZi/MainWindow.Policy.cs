@@ -65,6 +65,14 @@ namespace GeZi
                 var p = _policyProvider.Rebuild(CapturePolicy);
 
                 // 版本号进详细日志：用户报「改了没生效」时，日志里能直接看出用的是哪一版。
+                // T09：全局在飞上限。标准档 = 自动（按机器资源推导，256 封顶）；
+                // 输出/超载档是用户**显式**要求更高并发，全局上限跟着档位走，不覆盖用户的选择。
+                int tier = GeZi.Core.Support.SpeedTier.Normalize(p.SpeedTier);
+                GeZi.DownloadEngine.DownloadScheduler.ExplicitTier =
+                    tier == GeZi.Core.Support.SpeedTier.Standard
+                        ? 0
+                        : GeZi.Core.Support.SpeedTier.Ceiling(tier);
+
                 LogDetail("策略 v" + p.Revision + "：并发 夸克 " + p.ThreadsFor(PanKind.Quark)
                     + " / UC " + p.ThreadsFor(PanKind.Uc)
                     + " / 阿里 " + p.ThreadsFor(PanKind.Aliyun)
