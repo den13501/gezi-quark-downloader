@@ -295,12 +295,16 @@ def verify_zip_package(zip_path: str, stage_files: dict, prefix: str, out_dir: s
     print("包内清单与时间戳自检通过（%d 项）" % len(expected))
 
 
-def run_repo_health_checks(repo_root: str) -> None:
-    """跑仓库自检脚本并打印结论（不改变退出码）。
+def run_repo_health_checks(repo_root: str, strict: bool = True) -> list:
+    """跑仓库自检脚本；默认**拦包**（失败即非 0 退出）。
 
-    这两个脚本本来就能独立运行，放在打包流程里只是**确保每次发布都被看一眼**：
+    这两个脚本本来就能独立运行，放在打包流程里是为了**确保每次发布都被看一眼**：
     空 catch 增加了、台账引用的文件改名了 —— 这两类腐坏如果没人看，
     下次排查就会照着错的线索走。
+
+    2026-12-05：从「只告警」改成「默认硬失败」。理由：只告警等于没检查 ——
+    我从 12-04 到 12-05 出了十几个包，每次都是一边警告一边产出发布物，
+    警告在滚动输出里根本看不见。确需应急出包时用 --allow-health-warnings。
     """
     import subprocess as _sp
 
@@ -308,6 +312,7 @@ def run_repo_health_checks(repo_root: str) -> None:
         ("空 catch 门禁", "audit_empty_catch.py", ["--check"]),
         ("交接文档一致性", "check_handoff.py", []),
     ]
+    failed = []
     for name, script, extra in checks:
         path = os.path.join(repo_root, "tools", script)
         if not os.path.isfile(path):
@@ -324,9 +329,17 @@ def run_repo_health_checks(repo_root: str) -> None:
             if proc.returncode == 0:
                 log("{0}：通过（{1}）".format(name, tail))
             else:
-                log("{0}：⚠ 未通过 —— {1}".format(name, tail))
-        except Exception as exc:  # noqa: BLE001 - 体检失败不该影响发布
-            log("{0}：⚠ 跑不起来（{1}）".format(name, exc))
+                log("{0}：未通过 —— {1}".format(name, tail))
+                failed.append(name)
+        except Exception as exc:  # noqa: BLE001 - 体检脚本自身崩溃也要能让发布继续（除非 strict）
+            log("{0}：跑不起来（{1}）".format(name, exc))
+            failed.append(name)
+
+    if failed and strict:
+        log("FAIL 仓库体检未通过：" + "、".join(failed)
+            + "（确需出包请加 --allow-health-warnings，并在发布说明里写清原因）")
+        raise SystemExit(1)
+    return failed
 
 
 def main() -> int:
@@ -337,6 +350,8 @@ def main() -> int:
                         help="显式指定构建输出目录")
     parser.add_argument("--out", default="artifacts", help="输出目录（默认 artifacts）")
     parser.add_argument("--no-zip", action="store_true", help="只生成清单，不打包 zip")
+    parser.add_argument("--allow-health-warnings", action="store_true",
+                        help="仓库体检未通过也照常出包（应急用，发布说明里要写清原因）")
     args = parser.parse_args()
 
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -522,10 +537,9 @@ def main() -> int:
         raise
     log("写出 " + zip_path)
 
-    # 2026-12-04：顺手跑两项「体检」。**只告警不拦包** ——
-    # 它们检查的是仓库健康度（空 catch 有没有增加、交接文档引用是否失效），
-    # 与这个包能不能发布无关；拦下来只会让用户在发布途中被一个文档问题卡住。
-    run_repo_health_checks(repo_root)
+    # 2026-12-05：两项体检改成**拦包**（见 run_repo_health_checks 说明）。
+    # 它们检查的是仓库健康度：空 catch 有没有增加、交接文档引用是否失效。
+    run_repo_health_checks(repo_root, strict=not args.allow_health_warnings)
 
     # 4) zip 自身的哈希，供发布页展示
     digest = sha256_of(zip_path)
