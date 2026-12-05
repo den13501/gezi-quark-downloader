@@ -261,7 +261,7 @@
 | 集成测试宿主（T57 UI 部分） | 只有 `pan-probe` 无 UI 探针 | 高（唯一防回归手段） | 中 | L |
 | 交接文档进 CI 校验 | 打包已是**硬失败**（2026-12-05）；仓库里仍无 `.github/workflows`，等有 CI 宿主再挂 | 低 | 低 | S |
 | **`HistoryStore` 的 JSON 往返** | DPAPI 成本已由记忆化消除（见已做表）；剩下的「每次整份 JSON 序列化/反序列化」仍是 O(N)，2000 任务一次约几毫秒，暂不动 —— 再压只能改落盘时机，需真机验证 | 中 | 中 | M |
-| 拆 `ResumePendingBatchAsync`（**Step 1/5 已完成**） | 实测 **613 行**（不是 489）：凭证解析 / 分享 ID 回溯 / 四路取链分支 / 线程重分配 / UI 编组全在一个方法里。Step 1 `2cf3463`：三个内联判据（线程重排条件、跳过原因文案、原因去重取 3）上移 `GeZi.Core.Support.ResumeBatchRules` + 11 条断言；Step 2~5 待做 | 高 | 中 | L |
+| 拆 `ResumePendingBatchAsync`（**Step 1~3 of 5 已完成**） | 实测 **613 行**（不是 489）。Step 1 `2cf3463` 三个内联判据上移 `GeZi.Core.Support.ResumeBatchRules` + 11 条断言；Step 2 `ec97855` 四个收尾叶子（`ReportResumeSkips`/`ReportNothingResumed`/`ReallocateResumeThreads`/`CommitResumedJobs`）→ 494 行；Step 3 `cb1fafb` 抽出 `BuildResumeJob`（快照兜底 + 30 多字段 + 两个闭包）→ **408 行**。剩 Step 4（四路取链 + `ResumeClientRef` 客户端租约）与 Step 5（`ResolveResumeItemAsync` 组装），方案在 `docs/handoff/` 只读分析稿里（未入库） | 高 | 中 | L |
 | **「给一条任务取直链」四份实现合并** | 判据已收敛（`LinkRoutePolicy`，2026-12-04 已做），**四段实现里重复的重试/兜底/缓存逻辑**仍各一份：`OwnLinksAsync` / `FetchUrlsWithRetryAsync` / 续传循环 / `RefreshLinkAsyncForPending` | 高 | 中 | L |
 
 ## 十四、用户反馈三症状：根因与处置（2026-12-04）
