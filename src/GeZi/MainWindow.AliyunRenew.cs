@@ -225,9 +225,9 @@ namespace GeZi
 
                     // 令牌是 WebLoginWindow 真校验通过才回调的，这里直接记成"已登录"，
                     // 不必再打一次网络（四卡实测那轮可能正好还在跑，重验会被它挡掉）。
-                    _panLive[PanKind.Aliyun] = true;
-                    if (!_panNick.ContainsKey(PanKind.Aliyun))
-                        _panNick[PanKind.Aliyun] = "";
+                    _panAccount.PanLive[PanKind.Aliyun] = true;
+                    if (!_panAccount.PanNick.ContainsKey(PanKind.Aliyun))
+                        _panAccount.PanNick[PanKind.Aliyun] = "";
                     // 🚨 2026-11-07：续期成功 → 清掉跨重启冷却标记。
                     try { _settings.AliyunRenewFailedTicks = 0; SettingsStore.Save(_settings); } catch { }
                     RefreshPanCards();

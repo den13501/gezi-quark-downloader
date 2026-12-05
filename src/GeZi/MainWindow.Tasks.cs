@@ -1251,10 +1251,10 @@ namespace GeZi
         /// 这个昵称/容量**属于哪家网盘**。null = 沿用 <c>_panAccount.ActiveKind</c>。
         /// <para>
         /// 🚨🚨 2026-11-02 修复「夸克账号里显示阿里昵称、重启才恢复」：
-        /// 原来这个方法内部用 <c>_panNick[_panAccount.ActiveKind] = nick</c> ——
+        /// 原来这个方法内部用 <c>_panAccount.PanNick[_panAccount.ActiveKind] = nick</c> ——
         /// 键是**当前网盘**（随时会被切换改掉），值是**传进来的昵称**（可能来自上一家）。
         /// 两者不同步时，阿里的昵称就被写进了夸克的槽位。
-        /// 而 <c>_panNick</c> 是纯内存字典，重启即清空并从账号档案重填 ——
+        /// 而 <c>_panAccount.PanNick</c> 是纯内存字典，重启即清空并从账号档案重填 ——
         /// 这正好解释用户观察到的「只有重启才能恢复」。
         /// </para>
         /// <para>
@@ -1277,12 +1277,12 @@ namespace GeZi
             //    四家是**串行**验的，每家 1.5~3 秒（夸克/UC 走 OpenSSL 桥更慢），
             //    开机瞬间正好和首屏渲染、更新检查、自动续传抢网络与 CPU，
             //    用户感知就是「刚打开就卡」。延后不改变结果，只是错开高峰。
-            //    延迟期间重复调用会被方法内的 _panLiveValidating 守卫吃掉，安全。
-            if (!_panLiveDone && !_panLiveValidating)
+            //    延迟期间重复调用会被方法内的 _panAccount.PanLiveValidating 守卫吃掉，安全。
+            if (!_panAccount.PanLiveDone && !_panAccount.PanLiveValidating)
             {
                 Dispatcher.BeginInvoke(new Action(async () =>
                 {
-                    try { await Task.Delay(2500); } catch { /* Task.Delay 没有取消令牌，正常不会抛；即便被取消，下一行 ValidatePanSessionsAsync 仍会执行，_panLiveValidating 守卫保证不会重复校验。 */ }
+                    try { await Task.Delay(2500); } catch { /* Task.Delay 没有取消令牌，正常不会抛；即便被取消，下一行 ValidatePanSessionsAsync 仍会执行，_panAccount.PanLiveValidating 守卫保证不会重复校验。 */ }
                     ValidatePanSessionsAsync();
                 }));
             }
@@ -1303,7 +1303,7 @@ namespace GeZi
             {
                 // 显式指定网盘；没传才回落到 _panAccount.ActiveKind（兼容老调用点）。
                 PanKind slot = kind.HasValue ? kind.Value : _panAccount.ActiveKind;
-                _panNick[slot] = nick;
+                _panAccount.PanNick[slot] = nick;
             }
             _loginUsed = used;
             _loginTotal = total;
@@ -2034,7 +2034,6 @@ namespace GeZi
         }
 
 
-
         /// <summary>
         /// 给引擎的「最新 Cookie」回调（见 <see cref="DownloadJob.CookieProvider"/>）。
         ///
@@ -2147,16 +2146,6 @@ namespace GeZi
             }
         }
 
-        private Dictionary<PanKind, bool> _panLive => _panAccount.PanLive;
-        private Dictionary<PanKind, string> _panNick => _panAccount.PanNick;
-        private Dictionary<PanKind, long> _panUsed => _panAccount.PanUsed;
-
-        private Dictionary<PanKind, long> _panTotal => _panAccount.PanTotal;
-
-        private bool _panLiveValidating { get => _panAccount.PanLiveValidating; set => _panAccount.PanLiveValidating = value; }
-
-        private bool _panLiveDone { get => _panAccount.PanLiveDone; set => _panAccount.PanLiveDone = value; }
-
 
         /// <summary>
         /// 这家网盘是否已实测可用（当前账号天然算可用）。
@@ -2172,7 +2161,7 @@ namespace GeZi
             if (IsLoggedInAny && _panAccount.ActiveKind == kind)
                 return true;
             bool ok;
-            return _panLive.TryGetValue(kind, out ok) && ok;
+            return _panAccount.PanLive.TryGetValue(kind, out ok) && ok;
         }
 
 
@@ -2196,11 +2185,11 @@ namespace GeZi
         private string PanLiveNick(PanKind kind)
         {
             string n;
-            if (_panNick.TryGetValue(kind, out n) && !string.IsNullOrEmpty(n))
+            if (_panAccount.PanNick.TryGetValue(kind, out n) && !string.IsNullOrEmpty(n))
             {
                 // 🚨 2026-11-02：**以磁盘为准**纠正内存脏数据。
-                //   昵称串台的根因是 _panNick 被写进了错误的槽位（见 SyncLoginPageState），
-                //   而 _panNick 是纯内存字典 —— 重启就清空，所以用户观察到「重启后恢复」。
+                //   昵称串台的根因是 _panAccount.PanNick 被写进了错误的槽位（见 SyncLoginPageState），
+                //   而 _panAccount.PanNick 是纯内存字典 —— 重启就清空，所以用户观察到「重启后恢复」。
                 //   但如果不重启，脏数据会一直显示。这里每次取值时与账号档案比对：
                 //   档案（磁盘）是持久事实，内存只是缓存，不一致就以磁盘为准并就地修正。
                 try
@@ -2211,13 +2200,13 @@ namespace GeZi
                     {
                         LogDetail(PanUrlParser.DisplayNameOf(kind) + " 昵称与账号档案不一致（缓存 "
                             + n + " / 档案 " + truth + "），已按档案纠正。");
-                        _panNick[kind] = truth;
+                        _panAccount.PanNick[kind] = truth;
                         return truth;
                     }
                 }
                 catch
                 {
-                    // GetPrimary 内部已 catch 并返回 null；这里读不到档案就继续用 _panNick 里的内存昵称，纯显示字段，下次取值还会再与档案比对。
+                    // GetPrimary 内部已 catch 并返回 null；这里读不到档案就继续用 _panAccount.PanNick 里的内存昵称，纯显示字段，下次取值还会再与档案比对。
                 }
                 return n;
             }
@@ -2229,7 +2218,7 @@ namespace GeZi
         private long PanUsedOf(PanKind kind)
         {
             long v;
-            return _panUsed.TryGetValue(kind, out v) ? v : -1L;
+            return _panAccount.PanUsed.TryGetValue(kind, out v) ? v : -1L;
         }
 
 
@@ -2237,12 +2226,12 @@ namespace GeZi
         private long PanTotalOf(PanKind kind)
         {
             long v;
-            return _panTotal.TryGetValue(kind, out v) ? v : -1L;
+            return _panAccount.PanTotal.TryGetValue(kind, out v) ? v : -1L;
         }
 
 
         /// <summary>
-        /// 顺手把这一家网盘的容量查回来，填进 <see cref="_panUsed"/> / <see cref="_panTotal"/>。
+        /// 顺手把这一家网盘的容量查回来，填进 <c>_panAccount.PanUsed</c> / <c>_panAccount.PanTotal</c>。
         /// <para>
         /// 只读**已经验证通过的缓存实例**（<c>_panAccount.QuarkCache</c> / <c>_panAccount.ProviderCache</c>），
         /// 不新建客户端 —— 四家验证阶段本来就已经把可用实例预热进去了。
@@ -2295,8 +2284,8 @@ namespace GeZi
 
                 if (total > 0)
                 {
-                    _panUsed[kind] = used;
-                    _panTotal[kind] = total;
+                    _panAccount.PanUsed[kind] = used;
+                    _panAccount.PanTotal[kind] = total;
                 }
                 else
                 {
@@ -2402,9 +2391,9 @@ namespace GeZi
             //    那时 _settings 还是 null —— 这里必须挡一下（实测过 NRE 崩溃）。
             if (_settings == null)
                 return;
-            if (_panLiveValidating)
+            if (_panAccount.PanLiveValidating)
                 return;
-            _panLiveValidating = true;
+            _panAccount.PanLiveValidating = true;
             // 启动预热：让「当前状态」卡右上角转起来，明确告诉用户"还在验证，别急"。
             SetPanStateBusy(true);
             try
@@ -2476,15 +2465,15 @@ namespace GeZi
                             if (ok)
                                 PrewarmProvider(kind, p);
                             else
-                                try { p.Dispose(); } catch { /* 校验失败的 provider 不入预热缓存，这里释放；即使 Dispose 抛错，_panLive[kind] 仍会被下面置 false 并记 Detail。 */ }
+                                try { p.Dispose(); } catch { /* 校验失败的 provider 不入预热缓存，这里释放；即使 Dispose 抛错，_panAccount.PanLive[kind] 仍会被下面置 false 并记 Detail。 */ }
                         }
                         if (ok)
                         {
-                            _panLive[kind] = true;
+                            _panAccount.PanLive[kind] = true;
                             // 实测通过 ⇒ 登录态是好的，撤掉「已过期」红字（见 ShowLoginExpired）。
                             if (kind == _panAccount.ActiveKind)
                                 _panAccount.LoginExpired = false;
-                            _panNick[kind] = nick ?? "";
+                            _panAccount.PanNick[kind] = nick ?? "";
                             // 拿接口返回的真实昵称回写档案 —— 修掉早期「昵称只有一个全局
                             // 槽位」留下的脏数据（实测 UC 档案里存着夸克账号的昵称）。
                             //
@@ -2511,7 +2500,7 @@ namespace GeZi
                             }
                             catch
                             {
-                                // UpdateNickByCookie 内部已有 catch（昵称修正失败不影响登录），界面昵称早在上一行写入 _panNick；这里只是冗余防御，档案下次校验还会再写。
+                                // UpdateNickByCookie 内部已有 catch（昵称修正失败不影响登录），界面昵称早在上一行写入 _panAccount.PanNick；这里只是冗余防御，档案下次校验还会再写。
                             }
                             // 顺手把这家的容量也查回来 —— 用户要的是四行都显示容量，
                             // 而不是只有当前激活那一家有。
@@ -2520,10 +2509,10 @@ namespace GeZi
                         else
                         {
                             // 🚨 2026-10-28：验证失败必须**撤掉在线标记**。
-                            //    原来这里只写日志，_panLive[kind] 保持上次的 true，
+                            //    原来这里只写日志，_panAccount.PanLive[kind] 保持上次的 true，
                             //    于是凭证真的过期了，页签上还一直显示「已登录」——
                             //    用户点进去才发现什么都列不出来。
-                            _panLive[kind] = false;
+                            _panAccount.PanLive[kind] = false;
                             LogDetail(PanUrlParser.DisplayNameOf(kind)
                                 + " 登录态实测未通过（凭证可能已过期，解析时会用保存的凭证现建客户端）。");
 
@@ -2542,7 +2531,7 @@ namespace GeZi
                     catch (Exception ex)
                     {
                         // 出错同样不能算「在线」：抛异常说明这次根本没验证成功。
-                        _panLive[kind] = false;
+                        _panAccount.PanLive[kind] = false;
                         LogDetail(PanUrlParser.DisplayNameOf(kind)
                             + " 登录态实测出错：" + ex.Message);
                     }
@@ -2550,8 +2539,8 @@ namespace GeZi
             }
             finally
             {
-                _panLiveValidating = false;
-                _panLiveDone = true;
+                _panAccount.PanLiveValidating = false;
+                _panAccount.PanLiveDone = true;
                 // 验证结束，收起「正在验证登录态…」。
                 SetPanStateBusy(false);
             }
@@ -2572,20 +2561,20 @@ namespace GeZi
         {
             if (onlyKind.HasValue)
             {
-                _panLive.Remove(onlyKind.Value);
-                _panNick.Remove(onlyKind.Value);
+                _panAccount.PanLive.Remove(onlyKind.Value);
+                _panAccount.PanNick.Remove(onlyKind.Value);
                 // 容量也跟着作废：换了账号，旧账号的容量不能留在界面上。
-                _panUsed.Remove(onlyKind.Value);
-                _panTotal.Remove(onlyKind.Value);
-                // 只作废一家时**不能**把 _panLiveDone 置 false：那等于告诉调用方
+                _panAccount.PanUsed.Remove(onlyKind.Value);
+                _panAccount.PanTotal.Remove(onlyKind.Value);
+                // 只作废一家时**不能**把 _panAccount.PanLiveDone 置 false：那等于告诉调用方
                 // 「四家都还没验过」，会立刻触发一次全量重验。
                 return;
             }
-            _panLive.Clear();
-            _panNick.Clear();
-            _panUsed.Clear();
-            _panTotal.Clear();
-            _panLiveDone = false;
+            _panAccount.PanLive.Clear();
+            _panAccount.PanNick.Clear();
+            _panAccount.PanUsed.Clear();
+            _panAccount.PanTotal.Clear();
+            _panAccount.PanLiveDone = false;
         }
 
 

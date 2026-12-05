@@ -1894,7 +1894,7 @@ namespace GeZi
                     _settings.Who = nick;
                     // 记住昵称：切走之后再切回来走的是"复用缓存实例"的快速路径，
                     // 那时不会再调 ValidateAsync，昵称只能从这里取。
-                    _panNick[kind] = nick ?? "";
+                    _panAccount.PanNick[kind] = nick ?? "";
                     // 头像：探测到的就存下来（拿不到存空串 → 界面回退"昵称首字"）
                     _settings.AvatarUrl = realAvatar ?? client.AvatarUrl ?? "";
 
@@ -2348,7 +2348,7 @@ namespace GeZi
                 _settings.LastBrowsePanKind = (int)kind;
                 _settings.Who = string.IsNullOrEmpty(nick) ? PanUrlParser.DisplayNameOf(kind) : nick;
                 // 记住昵称：切走后再切回来走快速路径，不会再 ValidateAsync。
-                _panNick[kind] = _settings.Who;
+                _panAccount.PanNick[kind] = _settings.Who;
                 // 头像：阿里从 /v2/user/get 的 avatar、迅雷从 /drive/v1/about 的头像字段取。
                 // 该账号没设头像时 provider 返回空串 → 界面回退"昵称首字"头像。
                 _settings.AvatarUrl = provider.AvatarUrl ?? "";

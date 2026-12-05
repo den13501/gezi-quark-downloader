@@ -204,8 +204,8 @@ namespace GeZi
                             PrewarmProvider(PanKind.Xunlei, probe);
                         }
 
-                        _panLive[PanKind.Xunlei] = true;
-                        _panNick[PanKind.Xunlei] = newNick;
+                        _panAccount.PanLive[PanKind.Xunlei] = true;
+                        _panAccount.PanNick[PanKind.Xunlei] = newNick;
                         // 续期成功 → 清掉跨重启冷却标记。
                         try { _settings.XunleiRenewFailedTicks = 0; SettingsStore.Save(_settings); } catch { }
                         Log("迅雷云盘令牌自动续期成功。");
@@ -231,7 +231,7 @@ namespace GeZi
                 _xunleiAutoRenewBlockedUntil = DateTime.UtcNow + XunleiAutoRenewCooldown;
                 // 失败时刻落盘，重启后仍在冷却期内直接跳过，不再白耗 refresh_token。
                 try { _settings.XunleiRenewFailedTicks = DateTime.UtcNow.Ticks; SettingsStore.Save(_settings); } catch { }
-                _panLive[PanKind.Xunlei] = false;
+                _panAccount.PanLive[PanKind.Xunlei] = false;
                 Log("迅雷云盘自动续期未成功，"
                     + (int)XunleiAutoRenewCooldown.TotalMinutes
                     + " 分钟内不再自动尝试；需要时在设置里重新登录迅雷。");
