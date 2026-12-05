@@ -232,6 +232,8 @@
 | 提取码判据细化 | 分类器新增 `LooksPasscodeError`：提到提取码**且**明确说错误才算失效；「需要提取码才能访问」是还没给码 → `Unknown` | 原来「提到提取码」就判 Invalid：用户没填码，界面直接说分享没了 |
 | 取链路线判据纯函数化 | 新增 `GeZi.Core.Support.LinkRoutePolicy`：`IsProviderKind` / `ChannelOf` / `Decide` / `DecideRefresh`，四份取链实现改调它，`OwnIsQuarkLike`/`UsesProvider` 也由它派生；15 条 `route.*` 断言 | 同一判据在四份实现里各写一遍，且写成过 `PanKind != 0` 与 `== Aliyun || == Xunlei` 两种互相矛盾的形态，对 UC 结论相反 —— 2026-11-02 的 UC 续传 403 就是这么来的（只有一份改对了） |
 | 日志分级判据进 Core | 新增 `GeZi.Core.Support.LogClassify`（`LogLevel` / `IsDiagnosticOnly` / `Of` / `PrefixOf`）；`MainWindow.IsDiagnosticOnly` 只留转发，`EnqueueLog` 用 `Of`/`PrefixOf` 算 trace 与落盘前缀；自检 +28 条 `log.*` 断言 | 这套规则原来在 WPF 类里三处各写一遍，自检引用不到 —— 前缀写错一个字符日志就静默换档，用户只看到「详细里没有我要的行」 |
+| 下载策略快照 `DownloadPolicy` | `GeZi.DownloadEngine.Planning.DownloadPolicy`：14 个配置类字段（并发/档位/per-pan/机械盘/限速/严格校验/自动清理/目录/分片根/历史分片目录/AltLinks），`MaxParallelFor`/`ThreadsFor`/`DefaultThreadsFor`/`ThreadsOverrideFor`/`TotalSpeedCapBytes`/`SlowFloorFor` 六个判据搬进去；自检 +17 条 `policy.*` 断言 | 这四组规则原来直接读可变的 `_settings` 且全在 WPF 类里 —— 自检引用不到，「夸克 512 / UC 256 / 阿里 64 / 迅雷 16」这些实测拐点从来没有断言保护；凭证/身份/冷却计数明确不许进快照 |
+| 快照接线（4 个捕获点） | 启动（`LoadSettingsToUi` 之后）、`ApplySettings`、`OnMaxTotalSpeedChanged`、`OnSpeedTierChanged` 四处 `RebuildPolicy()`；六个判据改读 `UiPolicy`；每版记一条「策略 vN」详细日志 | 后两条设置路径**不走** `ApplySettings`，漏一个就是「改了设置不生效」；后台读可变对象还可能读到半更新组合 |
 | 打包体检改成拦包 | `run_repo_health_checks(strict=True)`：空 catch 增加或交接文档引用失效 → 非 0 退出、不出包；应急用 `--allow-health-warnings` | 只告警等于没检查：12-04~12-05 十几个包每次都是一边警告一边产出，警告在滚动输出里看不见 |
 | 转存失败不再整批跳过 | 非容量类失败按批记下，循环后按 `LinkRoutePolicy.SupportsNoSaveDirectLink` 判断：夸克/UC 走 `NoSaveGetItemsAsync` 兜底并播报；阿里/迅雷如实说明必须转存；兜底失败只记详细日志、取消原样上抛 | 原来只 `Log` 一句 `continue` —— 这一批 50 个文件直接没了，而夸克/UC 本来就有免转存直链，用户完全不必重来 |
 | 续传取链的 45 秒预算生效 | `RequestAsync`/`RequestCoreAsync`/`GetDownloadAsync`/`GetDownloadCollectAllAsync` 全链加 `CancellationToken`，与内部 30 秒超时 `CreateLinkedTokenSource` 合流；续传那一支传 `linkCts.Token` | 审计核对：预算原本传不进取链（无 ct 参数），而夸克会话 HttpClient 是 `Timeout.InfiniteTimeSpan` —— 实际只剩 30s×3 入口×3 重试，单条任务最坏等几分钟，界面一直「正在续传」 |
@@ -250,7 +252,7 @@
 | 收敛两套取链 | `QuarkProviderAdapter` 与 `QuarkClient` 各一套；UC 删除也两套 | 中 | 中 | M |
 | 412 处空 catch 逐类标注 | 已有 `tools/audit_empty_catch.py` | 中 | 低 | M |
 | 三个日志入口收敛成 `ILogSink` | 判据已进 Core（`LogClassify`，2026-12-05 已做）；仍缺「内存队列 / 文件 / 诊断包」三个 sink 的拆分与 5 条旁路的收编 | 中 | 低 | M |
-| `_settings` 直读改快照注入 | 几十处直接读全局设置 | 中 | 中 | M |
+| `_settings` 直读改快照注入 | **配置子集已快照**（`DownloadPolicy`, 2026-12-05）：5 个判据改读快照。剩两步：① 批处理路径入口取一次策略（`BuildJobs`/续传/`AllPartsRoots`）；② 凭证/身份拆成 `LiveCredentials`（12 凭证 + 8 身份，每次写入重建），并把 `SettingsStore.Save` 改成序列化副本（现在会临时改共享对象） | 中 | 中 | M |
 | 集成测试宿主（T57 UI 部分） | 只有 `pan-probe` 无 UI 探针 | 高（唯一防回归手段） | 中 | L |
 | 交接文档进 CI 校验 | 打包已是**硬失败**（2026-12-05）；仓库里仍无 `.github/workflows`，等有 CI 宿主再挂 | 低 | 低 | S |
 | **`HistoryStore` 的 JSON 往返** | DPAPI 成本已由记忆化消除（见已做表）；剩下的「每次整份 JSON 序列化/反序列化」仍是 O(N)，2000 任务一次约几毫秒，暂不动 —— 再压只能改落盘时机，需真机验证 | 中 | 中 | M |

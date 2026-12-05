@@ -125,6 +125,8 @@
 
 **问题**：`Settings` 是可变对象，跨线程读可能读到半更新状态；而且「当前生效值」和「配置里的值」不是一回事（例如 `Who`、`Cookie`、`Threads` 运行期会变）。
 
+**进度（2026-12-05）**：Step 1~3 已做 —— `DownloadPolicy` 类型 + 17 条断言、4 个捕获点接线、6 个判据改读快照。剩下 Step 4（批处理入口取一次策略）与 Step 6（凭证/身份拆 `LiveCredentials`、`Save` 改序列化副本），以及 98 处就地写点的清理。
+
 **改法**：区分两类字段 ——
 - **配置类**（`OutDir`、`Theme`、`MaxTotalSpeedKb`、`AutoClean`、`AltLinks`…）：构造 `SettingsSnapshot`（不可变），在设置保存后重建并注入；
 - **运行态**（`Who`、`Cookie`、`UcCookie`、`AliyunAccessToken`、`Threads`、`CurrentAccountKey`…）：**保持直读**，快照化会让界面显示旧账号。
