@@ -411,11 +411,12 @@ namespace GeZi
                 //    这里不再回填任何全局线程控件；_settings.Threads 保留作为老配置回落基准，
                 //    由下方「四网盘分别设置」弹窗按各家上限给出具体值。
                 HddThreadsBox.SelectedIndex = HddPresetToIndex(_settings.HddMaxConcurrency);
-                // 2026-11-02：并发数改成下拉（1~6），索引 = 值 - 1。
-                // 老配置里可能是 8/10/64，这里夹取到 [1,6]，避免下拉没有对应项。
+                // 2026-11-02：并发数改成下拉，索引 = 值 - 1。
+                // 2026-12-05 ：下拉从 1~6 收到 1~3（固态盘上限 3；机械盘运行期强制 1）。
+                // 老配置里可能是 8/10/64，这里夹取到 [1,3]，避免下拉没有对应项。
                 int concLoad = _settings.ConcurrentTasks;
                 if (concLoad < 1) concLoad = 1;
-                if (concLoad > 6) concLoad = 6;
+                if (concLoad > 3) concLoad = 3;
                 ConcurrentBox.SelectedIndex = concLoad - 1;
                 OutDirBox.Text = _settings.OutDir;
                 // 启动回填不算「改目录」：先记下来，之后发现变化才弹磁盘检测
@@ -1029,7 +1030,7 @@ namespace GeZi
                 //   导致 per-pan 调高永远被压回基准（夸克设 512 无效的真因之一）。
 
                 if (conc < 1) conc = 1;
-                if (conc > 6) conc = 6;   // 2026-11-02 用户要求：上限 6
+                if (conc > 3) conc = 3;   // 2026-12-05 用户要求：上限从 6 收到 3
                 _settings.ConcurrentTasks = conc;
 
                 // ⚠️ 必须规范化：用户手输的可能是 `C:/a/b`（正斜杠），

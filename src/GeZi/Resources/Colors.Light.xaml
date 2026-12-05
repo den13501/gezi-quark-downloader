@@ -30,6 +30,10 @@
     <Color x:Key="SurfaceColor">#FFFFFFFF</Color>
     <Color x:Key="SurfaceAltColor">#FFF9FAFC</Color>
     <Color x:Key="SurfaceSunkenColor">#FFF1F3F8</Color>
+    <!-- 弹窗底（浅色）：比 AppBg(#EBEEF5) 亮一档、比 Surface(白) 暗一档。
+         弹窗直接用 AppBg 会和内容底完全同色（看不出边界），
+         用纯白又比整个软件都亮（像另一个窗口）。这个值是两者中间的“纸张”。 -->
+    <Color x:Key="DialogBgColor">#FFF6F8FC</Color>
 
     <!-- ────────── 实心主按钮（2026-10-14 去蓝新增）
          浅色主题：深灰底 + 白字。刻意用中性深灰而非品牌蓝（参考 Motrix：全站零彩色）。

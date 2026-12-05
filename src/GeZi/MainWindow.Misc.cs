@@ -506,6 +506,42 @@ namespace GeZi
         ///   - 下载中：只更新 SettingsStore，并提示"并发数将在下次下载生效"。
         ///            绝不 Dispose 正在用的对象。
         /// </summary>
+        /// <summary>
+        /// 实际生效的「同时下载任务数」。
+        ///
+        /// <para>2026-12-05 用户拍板的两条硬约束：</para>
+        /// <list type="bullet">
+        /// <item><b>机械盘 → 1</b>。同时跑多个任务时，磁头要在几个文件的落盘位置之间来回寻道，
+        /// 总吞吐被寻道吃掉，并发越高反而越慢。判不出盘型（USB 桥、网络盘）也按机械盘处理
+        /// （<c>DiskMedia.TreatsAsHdd</c> 的保守约定）。</item>
+        /// <item><b>固态盘 → 最多 3</b>（原来放到 6）。3 条以上时连接会在服务端排队、互相争抢，
+        /// 总速不会再涨，反而把单任务的速度摊薄了。</item>
+        /// </list>
+        /// <para>返回值同时用于调度器构造、线程分配与诊断日志 —— 日志里看到的必须是
+        /// 真正生效的数字，而不是设置里那个被夹过的名义值。</para>
+        /// </summary>
+        private int EffectiveConcurrentTasks()
+        {
+            int user = _settings != null ? _settings.ConcurrentTasks : 3;
+            if (user < 1) user = 1;
+            if (user > 3) user = 3;
+
+            string dir = _settings != null ? _settings.OutDir : null;
+            try
+            {
+                if (!string.IsNullOrEmpty(dir)
+                    && GeZi.DownloadEngine.Storage.DiskMedia.TreatsAsHdd(dir))
+                    return 1;
+            }
+            catch
+            {
+                // 盘型探测抛异常（罕见）：宁可按机械盘压到 1，也不并发灌一块来路不明的盘
+                return 1;
+            }
+            return user;
+        }
+
+
         private void RecreateScheduler()
         {
             // 连接上限现在由下载引擎 / QuarkSession 各自显式设定，
@@ -520,7 +556,7 @@ namespace GeZi
 
             // 空闲：安全地重建
             try { _scheduler?.Dispose(); } catch { }
-            _scheduler = new DownloadScheduler(_settings.ConcurrentTasks);
+            _scheduler = new DownloadScheduler(EffectiveConcurrentTasks());
             _scheduler.Log = LogFromWorker;
             _scheduler.Diagnostics = OnDiagnostics;
             ApplyFusionSettingsToScheduler();

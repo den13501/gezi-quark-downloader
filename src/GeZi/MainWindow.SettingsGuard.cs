@@ -120,7 +120,7 @@ namespace GeZi
                 {
                     int conc = _settings.ConcurrentTasks;
                     if (conc < 1) conc = 1;
-                    if (conc > 6) conc = 6;
+                    if (conc > 3) conc = 3;
                     ConcurrentBox.SelectedIndex = conc - 1;
                 }
                 else if (ReferenceEquals(origin, HddThreadsBox))

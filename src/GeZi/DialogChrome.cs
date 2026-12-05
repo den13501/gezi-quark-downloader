@@ -217,7 +217,7 @@ namespace GeZi
         /// ⚠️ 必须在 `StyleWindow` 之后调用：外壳边框是 `InstallCaption` 在 Loaded 里
         ///    才挂上去的，本方法注册的 Loaded 排在它后面，才能改到那个 Border。
         /// </summary>
-        public static void SetWindowSurface(Window w, string brushKey = "SurfaceBrush")
+        public static void SetWindowSurface(Window w, string brushKey = "SurfaceBrush", string borderKey = null)
         {
             if (w == null) return;
             w.SetResourceReference(Window.BackgroundProperty, brushKey);
@@ -227,7 +227,13 @@ namespace GeZi
                 {
                     var shell = w.Content as Border;
                     if (shell != null)
+                    {
                         shell.SetResourceReference(Border.BackgroundProperty, brushKey);
+                        // 弹窗负载在同色内容区上时，1px 淡描边看不出边界 ——
+                        // 传 borderKey 换成更强的描边，窗口才“浮”得起来。
+                        if (!string.IsNullOrEmpty(borderKey))
+                            shell.SetResourceReference(Border.BorderBrushProperty, borderKey);
+                    }
                 }
                 catch
                 {

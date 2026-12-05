@@ -939,7 +939,7 @@ namespace GeZi
                     + "（原目录已保留，恢复可写后下次启动会切回）");
             }
 
-            _scheduler = new DownloadScheduler(_settings.ConcurrentTasks);
+            _scheduler = new DownloadScheduler(EffectiveConcurrentTasks());
             _scheduler.Log = LogFromWorker;
             _scheduler.Diagnostics = OnDiagnostics;
             ApplyFusionSettingsToScheduler();
@@ -955,10 +955,10 @@ namespace GeZi
                 int tier = GeZi.Core.Support.SpeedTier.Normalize(_settings.SpeedTier);
                 int tierCeil = GeZi.Core.Support.SpeedTier.Ceiling(tier);
                 int pool = GeZi.Core.Support.ConcurrencyBudget.ForExplicit(
-                    tierCeil, _settings.ConcurrentTasks > 0 ? _settings.ConcurrentTasks : 3);
+                    tierCeil, EffectiveConcurrentTasks());
                 LogDetail("启动 GeZi " + typeof(MainWindow).Assembly.GetName().Version
                     + "，档位 " + GeZi.Core.Support.SpeedTier.Name(tier)
-                    + "（单任务 " + tierCeil + "），同时下载 " + _settings.ConcurrentTasks
+                    + "（单任务 " + tierCeil + "），同时下载 " + EffectiveConcurrentTasks()
                     + "，全局并发池 " + (pool > 0 ? pool.ToString() : "自动")
                     + "，日志 " + LogStore.FilePath);
             }

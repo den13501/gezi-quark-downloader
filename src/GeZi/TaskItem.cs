@@ -102,7 +102,7 @@ namespace GeZi
         public JobState State
         {
             get => _state;
-            set { _state = value; OnChanged(nameof(State)); OnChanged(nameof(StatusText)); OnChanged(nameof(DetailText)); OnChanged(nameof(SpeedText)); OnChanged(nameof(CanPlay)); }
+            set { _state = value; OnChanged(nameof(State)); OnChanged(nameof(StatusText)); OnChanged(nameof(DetailText)); OnChanged(nameof(SpeedText)); OnChanged(nameof(CanPlay)); OnChanged(nameof(NoPreviewHint)); }
         }
 
         // ─────────────────────────────────────────────────────────────
@@ -256,8 +256,38 @@ namespace GeZi
                 if (Job.ResolvedStorageMode == 0 && State != JobState.Completed)
                     return false;
 
+                // 2026-12-05 用户拍板：目标盘是**机械硬盘**时，没下完一律不给播放入口。
+                // 边下边看要让播放器在写文件的同时随机读，机械盘的随机读带毫秒级寻道延迟，
+                // 边写边读必然卡成幻灯片 —— 与其给一个点了就转圈的按钮，不如直说「下完再播」。
+                if (State != JobState.Completed && IsHddTarget)
+                    return false;
+
                 return true;
             }
+        }
+
+        /// <summary>
+        /// 目标盘是不是机械硬盘。**严格判定**：探不出（USB 桥、网络盘）不算机械盘 ——
+        /// 这里宁可少提示一句，也不要对着一块固态盘说「机械盘不能边下边看」。
+        /// </summary>
+        private bool IsHddTarget
+        {
+            get
+            {
+                if (Job == null || string.IsNullOrEmpty(Job.Dest)) return false;
+                return GeZi.DownloadEngine.Storage.DiskMedia.DetectForPath(Job.Dest)
+                    == GeZi.DownloadEngine.Storage.DiskMediaKind.Hdd;
+            }
+        }
+
+        /// <summary>
+        /// 任务行是否显示「机械盘不可边下边看」的提示：目标盘是机械盘，且还没下完。
+        /// 和 <see cref="CanPlay"/> 的隐藏条件是同一判据 —— 按钮收起来了，就必须有一句话
+        /// 解释它为什么不在，否则用户只会觉得「播放功能没了」。
+        /// </summary>
+        public bool NoPreviewHint
+        {
+            get { return Job != null && State != JobState.Completed && IsHddTarget; }
         }
 
         private string _error = "";

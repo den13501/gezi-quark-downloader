@@ -981,7 +981,7 @@ namespace GeZi
                 budget > 0 ? budget : DownloadConnBudget,
                 MinThreadsPerFile,
                 // 同时最多跑几个 —— 预算约束的是"同时并发"的量级，不是整批的账面总和
-                Math.Max(1, _settings.ConcurrentTasks));
+                EffectiveConcurrentTasks());
         }
 
 
@@ -1365,8 +1365,7 @@ namespace GeZi
         /// </summary>
         private void ResetQueueWatermark()
         {
-            int conc = _settings != null ? _settings.ConcurrentTasks : 3;
-            if (conc < 1) conc = 1;
+            int conc = EffectiveConcurrentTasks();
             // 下限 3：至少要够「一两条在跑 + 两条缓冲」，否则取链延迟会变成空转。
             _queueLowWater = Math.Max(3, conc + QueueAheadLimit);
         }

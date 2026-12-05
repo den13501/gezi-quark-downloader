@@ -1443,6 +1443,26 @@
                                                         </Style>
                                                     </Button.Style>
                                                 </Button>
+                                                <!-- 机械盘提示（2026-12-05 用户要求）：
+                                                     目标盘是机械盘且没下完时，播放按钮会藏起来（见 TaskItem.CanPlay）。
+                                                     光藏不够 —— 这里补一句解释，否则用户只会觉得「播放功能没了」。
+                                                     和播放按钮同列（第 4 列），两者互斥，不会同时出现。 -->
+                                                <TextBlock Grid.Column="4" Text="机械盘不可边下边看"
+                                                           Margin="4,0,0,0" FontSize="11"
+                                                           VerticalAlignment="Center"
+                                                           Foreground="{DynamicResource TextTertiaryBrush}"
+                                                           ToolTip="目标盘是机械硬盘：边下边看要让播放器在下载的同时随机读文件，机械盘的随机读有寻道延迟，会卡顿。下完再播。">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock">
+                                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding NoPreviewHint}" Value="True">
+                                                                    <Setter Property="Visibility" Value="Visible"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
                                                 <Button Grid.Column="5" Content="定位" Click="OnLocateTaskFile"
                                                         Tag="{Binding}" Style="{StaticResource GhostButton}"
                                                         Margin="2,0,0,0" VerticalAlignment="Center"
@@ -2083,13 +2103,10 @@
                                                               Style="{StaticResource AppComboBox}"
                                                               ItemContainerStyle="{StaticResource AppComboBoxItem}"
                                                               SelectionChanged="OnGuardedSettingChanged"
-                                                              ToolTip="同时跑几个任务。连接数按文件大小比例分配，小的少分但有下限。">
-                                                        <ComboBoxItem Content="1  — 只跑一个，最稳"/>
+                                                              ToolTip="同时跑几个任务。机械盘固定 1 个（磁头来回寻道反而更慢），固态盘最多 3 个。">
+                                                        <ComboBoxItem Content="1  — 机械盘推荐，只跑一个最稳"/>
                                                         <ComboBoxItem Content="2  — 两个并行"/>
-                                                        <ComboBoxItem Content="3  — 默认，均衡"/>
-                                                        <ComboBoxItem Content="4  — 较快"/>
-                                                        <ComboBoxItem Content="5  — 很快"/>
-                                                        <ComboBoxItem Content="6  — 上限，带宽吃满"/>
+                                                        <ComboBoxItem Content="3  — 固态盘推荐，均衡"/>
                                                     </ComboBox>
                                                 </StackPanel>
                                             </Grid>

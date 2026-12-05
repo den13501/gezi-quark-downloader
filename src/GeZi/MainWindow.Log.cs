@@ -812,7 +812,7 @@ namespace GeZi
                         string.Format("{0} / {1} / {2} / {3}",
                             ThreadsFor(PanKind.Quark), ThreadsFor(PanKind.Uc),
                             ThreadsFor(PanKind.Aliyun), ThreadsFor(PanKind.Xunlei))),
-                    new KeyValuePair<string, string>("同时下载任务数", _settings.ConcurrentTasks.ToString()),
+                    new KeyValuePair<string, string>("同时下载任务数", EffectiveConcurrentTasks().ToString()),
                     // 2026-12-04（T54）：把这几个「当前生效值」写进诊断包。
                     // 之前调限速/慢连接判据只能靠猜：诊断包里只有并发数，没有限速和下限，
                     // 用户说「限速没生效」「慢连接乱重连」时无法从现场数据判断。

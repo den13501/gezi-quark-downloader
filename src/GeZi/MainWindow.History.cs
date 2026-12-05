@@ -847,8 +847,8 @@ namespace GeZi
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });  // 图标
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) }); // 文字
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });  // 状态
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });  // 行内定位按钮
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });  // 状态
 
             // ---- 左：文件类型图标（与主界面文件列表同一套）----
             var glyph = new System.Windows.Shapes.Path
@@ -935,7 +935,9 @@ namespace GeZi
             };
             badgeText.SetResourceReference(TextBlock.ForegroundProperty, textKey);
             badge.Children.Add(badgeText);
-            System.Windows.Controls.Grid.SetColumn(badge, 2);
+            // 状态放最右（用户 2026-12-05：「定位和完成应该互换位置这样才整齐」）：
+            // 状态文字长短不一，只有它靠边才能让整列右缘齐平；定位按钮在它左边。
+            System.Windows.Controls.Grid.SetColumn(badge, 3);
             grid.Children.Add(badge);
 
             // ---- 最右：行内「定位」按钮（仅已完成且文件还在）----
@@ -951,7 +953,7 @@ namespace GeZi
                     Style = TryFindResource("GhostButton") as Style,
                     FontSize = 11,
                     Padding = new Thickness(8, 2, 8, 3),
-                    Margin = new Thickness(10, 0, 0, 0),
+                    Margin = new Thickness(0, 0, 0, 0),
                     VerticalAlignment = VerticalAlignment.Center,
                     Focusable = false,
                 };
@@ -961,7 +963,7 @@ namespace GeZi
                     if (!ShellReveal.Reveal(r.Path))
                         Log("定位失败：" + r.Path);
                 };
-                System.Windows.Controls.Grid.SetColumn(locate, 3);
+                System.Windows.Controls.Grid.SetColumn(locate, 2);
                 grid.Children.Add(locate);
             }
 
@@ -1002,7 +1004,7 @@ namespace GeZi
             // 2026-12-05 用户反馈：整窗用 Surface 时，浅色主题下弹窗是一整块纯白，
             // 比主界面的浅灰底亮一档，看着像另一个软件。用 AppBg 才和主窗连成一片，
             // 行本身在悬停/选中时才亮起来（见 BuildHistoryRowStyle）。
-            DialogChrome.SetWindowSurface(win, "AppBgBrush");
+            DialogChrome.SetWindowSurface(win, "DialogBgBrush", "BorderBrushStrong");
 
             var grid = DialogChrome.DialogRoot();
             grid.RowDefinitions.Add(new System.Windows.Controls.RowDefinition { Height = GridLength.Auto });

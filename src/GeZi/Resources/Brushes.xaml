@@ -12,6 +12,7 @@
     <SolidColorBrush x:Key="SurfaceBrush" Color="{DynamicResource SurfaceColor}"/>
     <SolidColorBrush x:Key="SurfaceAltBrush" Color="{DynamicResource SurfaceAltColor}"/>
     <SolidColorBrush x:Key="SurfaceSunkenBrush" Color="{DynamicResource SurfaceSunkenColor}"/>
+    <SolidColorBrush x:Key="DialogBgBrush" Color="{DynamicResource DialogBgColor}"/>
 
     <!-- ────────── 实心主按钮（主题安全：浅色深底白字 / 深色浅底深字） -->
     <SolidColorBrush x:Key="SolidBtnBgBrush" Color="{DynamicResource SolidBtnBgColor}"/>
