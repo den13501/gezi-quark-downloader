@@ -102,6 +102,19 @@ namespace GeZi
         {
             try
             {
+                string text = DateTime.Now.ToString("HH:mm:ss") + "  " + msg;
+                // 诊断级：引擎的分片级噪音 —— 连「详细」视图都不显示，只落盘进诊断包。
+                bool summaryLine = msg != null && msg.StartsWith("（同类", StringComparison.Ordinal);
+                LogLevel level = summaryLine ? LogLevel.Trace : LogClassify.Of(msg, detail);
+                bool trace = level == LogLevel.Trace;
+
+                // 🚨🚨 2026-12-05：**先落盘，再判队列容量**。
+                //   原来 `_logQueue.Count >= MaxQueuedLogLines` 会提前 return，
+                //   连 FileLog.Write 都跳过 —— 于是 GeZi.log 号称「全量」实际会缺行，
+                //   而诊断包读的是内存 _logAll，看起来反而更全。
+                //   界面可以丢行（防止内存堆积），磁盘一行都不能少。
+                FileLog.Write(level, text);
+
                 if (_logQueue.Count >= MaxQueuedLogLines)
                 {
                     // 只提示一次：再入队一条「已丢弃」反而会继续撑大队列。
@@ -118,40 +131,17 @@ namespace GeZi
                     return;
                 }
 
-                string text = DateTime.Now.ToString("HH:mm:ss") + "  " + msg;
-                // 诊断级：引擎的分片级噪音 —— 连「详细」视图都不显示，只落盘进诊断包。
-                //
-                // 🚨 2026-11-22：去重摘要行也不上屏（用户实测反馈「合并多少项没有必要」）。
-                //   拿 13:32 那份诊断包数的：1166 行里 319 行是「（同类 N 条已合并）」，占 27%。
-                //   它是去重机制的副产品 —— 原始行已经打了，那个 N 对看界面的人零价值；
-                //   而它每 8 秒补一条，本身又成了新的刷屏源。只留 GeZi.log，界面不显示。
-                bool summaryLine = msg != null && msg.StartsWith("（同类", StringComparison.Ordinal);
-                // 2026-12-05：分级判据与落盘前缀都走 GeZi.Core.Support.LogClassify（一份、可断言）。
-                // 摘要行是去重机制的副产品，直接钉成诊断级。
-                LogLevel level = summaryLine ? LogLevel.Trace : LogClassify.Of(msg, detail);
-                bool trace = level == LogLevel.Trace;
                 _logQueue.Enqueue(new LogLine
                 {
                     Text = text,
                     Detail = detail,
                     Trace = trace,
                 });
-                // 2026-10-26 用户诉求「日志与下载记录持久化，退出重进不丢」：
-                // 下载记录/解析历史本来就在 GeZi.state.json 里，只有运行日志是纯内存的。
-                // 这里同步追加到 GeZi.log（内部加锁，失败静默 —— 写日志绝不能影响下载）。
-                //
-                // 🚨 2026-11-07 落盘前**必须脱敏**：GeZi.log 是用户会主动发给别人求助的文件，
-                //    而直链查询串里带 CDN 签名（阿里 Signature=、夸克/UC sign=、迅雷 auth_key=），
-                //    拿到的人在有效期内能直接下别人的文件。
-                //    ⚠️ 只有落盘这一路脱敏，**界面 LogBox 保留原文** ——
-                //       界面上看到的确切内容用户自己负责，而文件会离开这台机器。
-                // 落盘前缀：诊断级 [诊]、专业级 [详]、日常级不加。
-                // GeZi.log 是**全量**的，用户反馈问题时整份发过来即可。
-                FileLog.Write(level, text);
             }
             catch
             {
-                // 落盘一路由 FileLog.Write 自己兜底（内部 catch，注释写明写日志不影响调用方），这里吞的是脱敏/分级/入队异常；该行日志会丢，下载主流程不受影响。
+                // 落盘一路由 FileLog.Write 自己兜底；这里吞的是分级/入队异常，
+                // 该行界面日志会丢，下载主流程不受影响。
             }
         }
 

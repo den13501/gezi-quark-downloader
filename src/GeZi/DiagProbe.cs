@@ -69,6 +69,12 @@ namespace GeZi
         /// <summary>日志出口（由 MainWindow 挂到 <c>LogDetail</c>）。</summary>
         public static Action<string> Sink { get; set; }
 
+        private static long _baseWorkingSetMb;
+        private static long _peakWorkingSetMb;
+        private static int _peakHandles;
+        private static int _peakThreads;
+        private static int _leakWarned;
+
         private static Dispatcher _dispatcher;
         private static int _started;
         private static Timer _resourceTimer;
@@ -157,13 +163,47 @@ namespace GeZi
                 using (Process p = Process.GetCurrentProcess())
                 {
                     p.Refresh();
+                    long wsMb = p.WorkingSet64 >> 20;
+                    int handles = p.HandleCount;
+                    int threadsNow = p.Threads.Count;
+
+                    // 🚨 2026-12-05 用户要求「内存泄漏一定要盯住」：
+                    //   只记当前值看不出趋势，所以维护「启动基线 / 峰值」，越线时告警一次。
+                    if (_baseWorkingSetMb == 0) _baseWorkingSetMb = wsMb;
+                    if (wsMb > _peakWorkingSetMb) _peakWorkingSetMb = wsMb;
+                    if (handles > _peakHandles) _peakHandles = handles;
+                    if (threadsNow > _peakThreads) _peakThreads = threadsNow;
+
+                    // 判据：比启动基线多 1GB，或句柄超 6000，或线程超 600。
+                    // 下载中连接多、句柄高是正常的，所以只在首次越线时提示一次。
+                    if (Interlocked.Exchange(ref _leakWarned, 1) == 0
+                        && (wsMb > _baseWorkingSetMb + 1024 || handles > 6000 || threadsNow > 600))
+                    {
+                        var leakSink = Sink;
+                        if (leakSink != null)
+                        {
+                            try
+                            {
+                                leakSink("[警告] 资源越线：工作集 " + wsMb + "MB（启动 " + _baseWorkingSetMb
+                                    + "MB，峰值 " + _peakWorkingSetMb + "MB），句柄 " + handles
+                                    + "，线程 " + threadsNow + " —— 若持续上涨请导出诊断包");
+                            }
+                            catch
+                            {
+                                // 告警通道异常不能影响资源采样
+                            }
+                        }
+                    }
+
                     var sb = new StringBuilder(160);
-                    sb.Append("[资源] 工作集 ").Append(p.WorkingSet64 >> 20).Append("MB")
+                    sb.Append("[资源] 工作集 ").Append(wsMb).Append("MB")
                       .Append(" 私有 ").Append(p.PrivateMemorySize64 >> 20).Append("MB")
                       .Append(" 托管堆 ").Append(GC.GetTotalMemory(false) >> 20).Append("MB")
                       .Append(" 累计分配 ").Append(AppDomain.CurrentDomain.MonitoringTotalAllocatedMemorySize >> 20)
-                      .Append("MB 句柄 ").Append(p.HandleCount)
-                      .Append(" 线程 ").Append(p.Threads.Count)
+                      .Append("MB 句柄 ").Append(handles)
+                      .Append(" 线程 ").Append(threadsNow)
+                      .Append(" 峰值 ").Append(_peakWorkingSetMb).Append("MB/").Append(_peakHandles)
+                      .Append('/').Append(_peakThreads)
                       .Append(" GC ").Append(GC.CollectionCount(0)).Append('/')
                       .Append(GC.CollectionCount(1)).Append('/')
                       .Append(GC.CollectionCount(2));

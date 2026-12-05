@@ -947,6 +947,26 @@ namespace GeZi
             // 捕获点 1/4：设置回填完、目录可写兜底跑完之后建第一版策略。
             RebuildPolicy();
 
+            // 🚨 启动标记（2026-12-05 用户要求）：每次启动第一行就能确认
+            // 「跑的是哪版、档位多少、全局并发池多大、日志写在哪」——
+            // 之前排查时只能靠猜，诊断包里的日志还缺启动段。
+            try
+            {
+                int tier = GeZi.Core.Support.SpeedTier.Normalize(_settings.SpeedTier);
+                int tierCeil = GeZi.Core.Support.SpeedTier.Ceiling(tier);
+                int pool = GeZi.Core.Support.ConcurrencyBudget.ForExplicit(
+                    tierCeil, _settings.ConcurrentTasks > 0 ? _settings.ConcurrentTasks : 3);
+                LogDetail("启动 GeZi " + typeof(MainWindow).Assembly.GetName().Version
+                    + "，档位 " + GeZi.Core.Support.SpeedTier.Name(tier)
+                    + "（单任务 " + tierCeil + "），同时下载 " + _settings.ConcurrentTasks
+                    + "，全局并发池 " + (pool > 0 ? pool.ToString() : "自动")
+                    + "，日志 " + LogStore.FilePath);
+            }
+            catch
+            {
+                // 启动标记失败不影响启动（LogStore.FilePath 求值异常时只是少一行）
+            }
+
             // 检查更新：把配置交给 UpdateService。
             // 同时用**上次落盘的版本号**恢复红点状态 —— 红点必须跨会话保持，
             // 否则用户重启一次、红点就没了（而本次可能因节流根本没去查）。
