@@ -6609,6 +6609,24 @@ namespace GeZi.SelfTest
             Check("budget.pool_follows_budget",
                 H2ChunkTransport.ConnectionsFor(ConcurrencyBudget.Clamp(4096, 256, 0))
                     == H2ChunkTransport.ConnectionsFor(64));
+            // T53：h2 连接数可配置，默认 48，夹在 [2,64]。
+            int oldMax = H2ChunkTransport.MaxConnections;
+            try
+            {
+                H2ChunkTransport.MaxConnections = 8;
+                Check("h2.conn_cap_configurable", H2ChunkTransport.ConnectionsFor(4096) == 8);
+                H2ChunkTransport.MaxConnections = 1;
+                Check("h2.conn_cap_floor", H2ChunkTransport.MaxConnections == 2);
+                H2ChunkTransport.MaxConnections = 999;
+                Check("h2.conn_cap_ceiling", H2ChunkTransport.MaxConnections == 64);
+                H2ChunkTransport.MaxConnections = 48;
+                Check("h2.conn_cap_default", H2ChunkTransport.ConnectionsFor(4096) == 44);
+                Check("h2.conn_cap_streams", H2ChunkTransport.ConnectionsFor(512) == 7);
+            }
+            finally
+            {
+                H2ChunkTransport.MaxConnections = oldMax;
+            }
             Check("budget.live_values", ConcurrencyBudget.CpuCount() >= 1
                 && ConcurrencyBudget.GlobalFor(ConcurrencyBudget.AvailableMemoryBytes(), ConcurrencyBudget.CpuCount(), 0) >= ConcurrencyBudget.GlobalFloor);
         }

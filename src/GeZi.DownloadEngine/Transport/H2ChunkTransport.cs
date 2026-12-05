@@ -66,8 +66,21 @@ namespace GeZi.DownloadEngine.Transport
         /// </summary>
         public const int InitialConnections = 8;
 
-        /// <summary>每个 host 最多开几条 h2 连接（够 32×48=1536 路并发）。</summary>
-        public const int MaxConnections = 48;
+        /// <summary>
+        /// 每个 host 最多开几条 h2 连接（默认 48，够 48×96=4608 路流）。
+        /// <para>
+        /// 🚨 T53：从常量改成可配置（配置项 <c>H2MaxConnections</c>）。默认值不动，
+        /// 行为与改造前逐字等价；给低配机器/受控网络留一个不用改代码就能收窄的旋钮。
+        /// 范围夹在 [2, 64]：低于 2 连探测都没法做，高于 64 只会让服务端更快踢连接。
+        /// </para>
+        /// </summary>
+        public static int MaxConnections
+        {
+            get { return _maxConnections; }
+            set { _maxConnections = value < 2 ? 2 : (value > 64 ? 64 : value); }
+        }
+
+        private static int _maxConnections = 48;
 
         /// <summary>
         /// 单条连接允许的在途流数，96 = 服务端上限（128）的 75%。
@@ -249,7 +262,7 @@ namespace GeZi.DownloadEngine.Transport
         /// 给定分片流总数，该开几条 h2 连接（纯函数，T56 用自检钉住）。
         /// <para>
         /// 规则：每条连接最多承载 <see cref="MaxStreamsPerConnection"/> 条流，向上取整后
-        /// 多留一条给探测/重试/moov；下限 2、上限 <see cref="MaxConnections"/>。
+        /// 多留一条给探测/重试/moov；下限 2、上限 <see cref="MaxConnections"/>（可配置，默认 48）。
         /// 这条公式决定「512 路只有几 MB/s」还是「能吃满带宽」，改错自检能立刻发现。
         /// </para>
         /// </summary>

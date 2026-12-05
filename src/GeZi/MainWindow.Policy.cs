@@ -67,6 +67,9 @@ namespace GeZi
                 // 版本号进详细日志：用户报「改了没生效」时，日志里能直接看出用的是哪一版。
                 // T09：全局在飞上限。标准档 = 自动（按机器资源推导，256 封顶）；
                 // 输出/超载档是用户**显式**要求更高并发，全局上限跟着档位走，不覆盖用户的选择。
+                // T53：h2 连接数进配置。默认 48 与引擎常量一致，改它才生效。
+                GeZi.DownloadEngine.Transport.H2ChunkTransport.MaxConnections = _settings.H2MaxConnections;
+
                 int tier = GeZi.Core.Support.SpeedTier.Normalize(p.SpeedTier);
                 GeZi.DownloadEngine.DownloadScheduler.ExplicitTier =
                     tier == GeZi.Core.Support.SpeedTier.Standard

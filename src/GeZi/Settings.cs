@@ -123,6 +123,12 @@ namespace GeZi
         /// </summary>
         public int HddMaxConcurrency { get; set; } = 32;
 
+        /// <summary>
+        /// 每个 host 最多开几条 HTTP/2 连接（默认 48，与引擎侧的既有常量一致）。
+        /// 0 表示未配置（老配置文件）—— 归一化时补默认值，不能让 0 变成「一条都不开」。
+        /// </summary>
+        public int H2MaxConnections { get; set; } = 48;
+
         public int ConcurrentTasks { get; set; } = 3;
         public string OutDir { get; set; } = "";
         /// <summary>
@@ -755,6 +761,9 @@ namespace GeZi
             if (s.HddMaxConcurrency <= 0) s.HddMaxConcurrency = 32;
             if (s.HddMaxConcurrency > GeZi.DownloadEngine.Planning.ChunkSplitter.MaxRealConcurrency)
                 s.HddMaxConcurrency = GeZi.DownloadEngine.Planning.ChunkSplitter.MaxRealConcurrency;
+            if (s.H2MaxConnections <= 0) s.H2MaxConnections = 48;
+            if (s.H2MaxConnections > 64) s.H2MaxConnections = 64;
+            if (s.H2MaxConnections < 2) s.H2MaxConnections = 2;
             if (s.ConcurrentTasks <= 0) s.ConcurrentTasks = 3;
             // 老配置（没有 ClipboardAutoParseSet 节点）→ 按默认值「开」，
             // 而不是让 default(bool) 的 false 把功能悄悄关掉。见该属性的注释。
