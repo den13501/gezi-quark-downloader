@@ -52,6 +52,9 @@ namespace GeZi.Providers.Aliyun
         private readonly HttpClient _http;
         private readonly HttpClientHandler _handler;
         private readonly string _apiBase;
+
+        /// <summary>阿里的区域标识（user/get 的 domain_id，如 bj29）。PDS 取链域名用它拼。</summary>
+        private string _domainId;
         private readonly string _authBase;
 
         private string _refreshToken;
@@ -558,6 +561,11 @@ namespace GeZi.Providers.Aliyun
                 string did = PanJson.AsString(PanJson.Get(res, "default_drive_id")) ?? "";
                 if (!string.IsNullOrEmpty(did))
                     _driveId = did;
+
+                // 2026-12-05：取链韠 PDS 域名需要区域标识（如 bj29）
+                string dom = PanJson.AsString(PanJson.Get(res, "domain_id")) ?? "";
+                if (!string.IsNullOrEmpty(dom))
+                    _domainId = dom;
 
                 // 阿里改版后 default_drive_id 指向「备份盘」，用户「全部文件」在「资源盘」。
                 // 照官方 fetchUser 的兜底：user/get 没给 resource_drive_id 就调 driveMigrate 补拿。
@@ -1353,21 +1361,27 @@ namespace GeZi.Providers.Aliyun
                 {
                     var entries = await ListOwnDirAsync(folderId, cancel).ConfigureAwait(false);
                     string freshId = null;
+                    string freshName = null;
                     int freshCount = 0;
                     foreach (var e in entries)
                     {
                         if (e.IsDir) continue;
                         if (beforeIds.Count > 0 && beforeIds.Contains(e.Fid)) continue;
                         freshId = e.Fid;
+                        freshName = e.Name;
                         freshCount++;
                     }
 
-                    if (freshCount == 1)
+                    // 2026-12-05（用户第三次强调「根本没转存」）：兜底**只接受名字完全匹配**的新文件。
+                    // 原来「唯一新增就是它」仍会把不相干的文件当成转存结果，
+                    // 拿它去取链又拿不到，最后报「转存成功但取直链失败」—— 这句话误导了用户三次。
+                    if (freshCount >= 1 && string.Equals(freshName, file.Name, StringComparison.Ordinal))
                         finalId = freshId;
-                    else if (freshCount == 0)
+                    else
                     {
-                        _lastSaveError = "阿里转存没成功：中转目录里没有出现新文件"
-                            + "（share_id " + shareRef.ShareId + "，源 file_id " + file.Fid + "）";
+                        _lastSaveError = "阿里转存没成功：中转目录里没有出现与源文件同名的新文件"
+                            + "（share_id " + shareRef.ShareId + "，源 file_id " + file.Fid
+                            + "，目录里新增 " + freshCount + " 个）";
                         return (null, folderId);
                     }
                 }
@@ -1375,20 +1389,8 @@ namespace GeZi.Providers.Aliyun
                 if (string.IsNullOrEmpty(finalId))
                     return (null, folderId);   // 目录已建出来，交给上层按终态清理
 
-                // ④ 取自有盘直链
-                var dlBody = new Dictionary<string, object>
-                {
-                    { "drive_id", RequireOwnDriveId() },
-                    { "file_id", finalId },
-                    { "expire_sec", AliyunConstants.DownloadUrlExpireSec },
-                };
-                var dlRes = await PostJsonAsync(_apiBase + AliyunConstants.OwnDownloadUrlPath, dlBody,
-                    _accessToken, cancel, null, _deviceId, _deviceSignature).ConfigureAwait(false);
-                string url = PickDownloadUrl(dlRes);
-                if (string.IsNullOrEmpty(url))
-                    _lastSaveError = "阿里转存成功，但服务端没给直链（url 为空，"
-                        + "file_id " + finalId + "）；该文件可能需要在官方客户端下载："
-                        + DescribeError(dlRes);
+                // ④ 取自有盘直链（三代接口依次尝试，见 FetchOwnDownloadUrlAsync）
+                string url = await FetchOwnDownloadUrlAsync(finalId, cancel).ConfigureAwait(false);
                 return (url, folderId);
             }
             catch (OperationCanceledException)
@@ -1544,9 +1546,85 @@ namespace GeZi.Providers.Aliyun
         /// </summary>
         private static string PickDownloadUrl(object res)
         {
-            string url = PanJson.AsString(PanJson.Get(res, "url"));
+            // 2026-12-05（参考 aliyunpan / alist）：PDS 与 OpenAPI 返回的是 `cdn_url`，
+            // 老接口只有 `url`/`internal_url`。三个字段都认，避免"有链但当成空"。
+            string url = PanJson.AsString(PanJson.Get(res, "cdn_url"));
+            if (!string.IsNullOrEmpty(url)) return url;
+            url = PanJson.AsString(PanJson.Get(res, "url"));
             if (!string.IsNullOrEmpty(url)) return url;
             return PanJson.AsString(PanJson.Get(res, "internal_url"));
+        }
+
+
+        /// <summary>
+        /// 取自有盘文件的直链，按三代接口依次尝试。
+        ///
+        /// <para>
+        /// 2026-12-05（用户三次实测 + 上网核实）：阿里对 <b>&gt;100MB</b> 的文件在
+        /// 老接口 <c>/v2/file/get_download_url</c> 上会返回 200 但 <c>url</c> 为空 ——
+        /// 这是官方限制，不是签名/参数错。已有的两个绕过方案：
+        /// </para>
+        /// <list type="number">
+        /// <item><b>PDS 域名</b>（alist 实践）：<c>https://{domain_id}.api.aliyunpds.com/v2/file/get_download_url</c>，
+        /// 同一套参数，返回里有 <c>cdn_url</c>。</item>
+        /// <item><b>OpenAPI</b>（aliyunpan v0.3.0 起）：<c>/adrive/v1.0/openFile/getDownloadUrl</c>，同样返回 <c>cdn_url</c>。</item>
+        /// </list>
+        /// <para>
+        /// 三个都拿不到才返回 null，并把每一次的原因写进 <c>_lastSaveError</c>。
+        /// </para>
+        /// </summary>
+        private async Task<string> FetchOwnDownloadUrlAsync(string fileId, CancellationToken cancel)
+        {
+            var body = new Dictionary<string, object>
+            {
+                { "drive_id", RequireOwnDriveId() },
+                { "file_id", fileId },
+                { "expire_sec", AliyunConstants.DownloadUrlExpireSec },
+            };
+
+            string lastErr = null;
+
+            // ① 老接口（小文件一直可用）
+            try
+            {
+                var res = await PostJsonAsync(_apiBase + AliyunConstants.OwnDownloadUrlPath, body,
+                    _accessToken, cancel, null, _deviceId, _deviceSignature).ConfigureAwait(false);
+                string url = PickDownloadUrl(res);
+                if (!string.IsNullOrEmpty(url)) return url;
+                lastErr = DescribeError(res);
+            }
+            catch (Exception ex) { lastErr = ex.Message; }
+
+            // ② PDS 域名（domain_id 从 user/get 取；拿不到就跳过）
+            try
+            {
+                if (!string.IsNullOrEmpty(_domainId))
+                {
+                    string pds = "https://" + _domainId + ".api.aliyunpds.com/v2/file/get_download_url";
+                    var res = await PostJsonAsync(pds, body, _accessToken, cancel, null,
+                        _deviceId, _deviceSignature).ConfigureAwait(false);
+                    string url = PickDownloadUrl(res);
+                    if (!string.IsNullOrEmpty(url)) return url;
+                    lastErr = lastErr ?? DescribeError(res);
+                }
+            }
+            catch (Exception ex) { lastErr = lastErr ?? ex.Message; }
+
+            // ③ OpenAPI（需要 openapi 权限的 token；拿不到时不影响前两条的结果）
+            try
+            {
+                var res = await PostJsonAsync(_apiBase + "/adrive/v1.0/openFile/getDownloadUrl", body,
+                    _accessToken, cancel, null, _deviceId, _deviceSignature).ConfigureAwait(false);
+                string url = PickDownloadUrl(res);
+                if (!string.IsNullOrEmpty(url)) return url;
+                lastErr = lastErr ?? DescribeError(res);
+            }
+            catch (Exception ex) { lastErr = lastErr ?? ex.Message; }
+
+            _lastSaveError = "阿里三种取链接口都没返回直链"
+                + "（老接口/阿里 PDS/OpenAPI 均失败；文件 file_id " + fileId
+                + "）：" + (lastErr ?? "空响应");
+            return null;
         }
 
 
@@ -1565,17 +1643,7 @@ namespace GeZi.Providers.Aliyun
             var links = await LinkFetchFanout.RunAsync(files,
                 async f =>
                 {
-                    var body = new Dictionary<string, object>
-                    {
-                        { "drive_id", RequireOwnDriveId() },
-                        { "file_id", f.Fid },
-                        { "expire_sec", AliyunConstants.DownloadUrlExpireSec },
-                    };
-
-                    var res = await PostJsonAsync(_apiBase + "/v2/file/get_download_url",
-                        body, _accessToken, cancel).ConfigureAwait(false);
-
-                    string url = PickDownloadUrl(res);
+                    string url = await FetchOwnDownloadUrlAsync(f.Fid, cancel).ConfigureAwait(false);
                     if (string.IsNullOrEmpty(url))
                         return null;
 
