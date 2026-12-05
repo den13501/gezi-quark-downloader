@@ -57,6 +57,7 @@ public class DownloadService : AbstractDownloadService
         }
         catch
         {
+            // 存储层已释放时不需要恢复写盘（与 Pause() 同一个理由）；恢复语义仍由基类的 PauseToken 保证。
         }
 
         base.Resume();
@@ -499,7 +500,7 @@ public class DownloadService : AbstractDownloadService
                             + "长度一致仅说明已刷盘，内容仍待用户打开确认。",
                             realLen, Package.TotalFileSize));
                     }
-                    catch { }
+                    catch { /* 纯诊断：只为把本地长度写进上面那条日志，取不到就不写，放行结论不受影响。 */ }
                 }
                 else if (check == CrossCheckMatched)
                 {
@@ -1091,7 +1092,7 @@ public class DownloadService : AbstractDownloadService
             ChunkGuardResult guard = validator.GuardChunk(request, response);
             if (guard != ChunkGuardResult.Ok)
             {
-                try { response.Dispose(); } catch { }
+                try { response.Dispose(); } catch { /* 抛 FatalChunkException 之前先释放这条已判定不符的响应；释放失败不能盖住真正要报的区间错误。 */ }
                 throw new FatalChunkException("moov 优先：区间响应不符（" + guard
                     + "，请求 " + start + "-" + end + "）");
             }
@@ -1346,7 +1347,7 @@ public class DownloadService : AbstractDownloadService
         }
         finally
         {
-            if (resp != null) { try { resp.Dispose(); } catch { } }
+            if (resp != null) { try { resp.Dispose(); } catch { /* 抽样响应的释放放在 finally：失败已记进 results/reasons，释放异常不能盖住复核结论。 */ } }
         }
     }
 
@@ -1966,8 +1967,8 @@ public class DownloadService : AbstractDownloadService
         _phaseDelayCts = null;
         if (cts != null)
         {
-            try { cts.Cancel(); } catch { }
-            try { cts.Dispose(); } catch { }
+            try { cts.Cancel(); } catch { /* 阶段延迟 CTS 是内部定时器：已取消 / 已释放时 Cancel 会抛，不影响阶段上报与下载主流程。 */ }
+            try { cts.Dispose(); } catch { /* 同上：Dispose 只是回收定时器资源，失败没有第二种处理方式。 */ }
         }
     }
 
@@ -2332,7 +2333,7 @@ public class DownloadService : AbstractDownloadService
                 }
             }
         }
-        catch { }
+        catch { /* 只影响这一条「长度不符」告警的采集：取不到就跳过，真正的判定交给后面的哈希与长度校验。 */ }
 
         var expect = new HashExpectation
         {
@@ -2799,7 +2800,7 @@ public class DownloadService : AbstractDownloadService
                             slowGate.Advance();
                     }
                 }
-                catch (OperationCanceledException) { }
+                catch (OperationCanceledException) { /* stopMonitor 取消时 Delay 抛 OCE 是慢启动驱动器的正常退出信号，finally 里会 OpenAll 放开全部车道。 */ }
                 catch (Exception ex) { _logger?.LogDebug("慢启动推进失败: " + ex.Message); }
                 finally
                 {
@@ -2991,7 +2992,7 @@ public class DownloadService : AbstractDownloadService
                                 _ = Task.Run(async () =>
                                 {
                                     try { await Task.Delay((int)cooldownMs).ConfigureAwait(false); }
-                                    catch { }
+                                    catch { /* 分片冷却的延时被取消（任务收尾）时也必须走 finally 把分片放回队列，这里只 observe 取消异常。 */ }
                                     finally
                                     {
                                         chunk.ClearCooldown();
@@ -3016,13 +3017,13 @@ public class DownloadService : AbstractDownloadService
         finally
         {
             stopMonitor.Cancel();
-            try { await monitor.ConfigureAwait(false); } catch { }
+            try { await monitor.ConfigureAwait(false); } catch { /* monitor 已被 stopMonitor 取消、内部异常都降级成 Detail；这里只等它退出，真正的错误由 firstError 抛出。 */ }
             if (slowStartDriver != null)
             {
                 // 先放开全部车道再等它退出：驱动器退出时也会 OpenAll，
                 // 这里提前放开可以避免「驱动器正卡在 Task.Delay 里、worker 还在等闸门」的窗口。
                 slowGate.OpenAll();
-                try { await slowStartDriver.ConfigureAwait(false); } catch { }
+                try { await slowStartDriver.ConfigureAwait(false); } catch { /* 慢启动驱动器同理：先 OpenAll 再等它收尾，取消导致的异常不能盖住 firstError。 */ }
             }
             stopMonitor.Dispose();
         }

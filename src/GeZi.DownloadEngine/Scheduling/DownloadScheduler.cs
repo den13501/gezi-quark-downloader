@@ -407,7 +407,7 @@ namespace GeZi.DownloadEngine
 
                 // 拆掉那个无限等待的定时器，并把它抛出的 TaskCanceledException 观察掉
                 slotWatch.Cancel();
-                try { await cancelSignal.ConfigureAwait(false); } catch { }
+                try { await cancelSignal.ConfigureAwait(false); } catch { /* 这是我们自己取消的无限等待定时器，TaskCanceledException 是预期结果，只需 observe 掉避免未观察异常。 */ }
             }
 
             if (cancelledWhileQueued)

@@ -129,7 +129,7 @@ namespace GeZi.Providers.Shared
             }
             finally
             {
-                try { gate.Release(); } catch { }
+                try { gate.Release(); } catch { /* 并发闸门：Release 失败（已满 / 已释放）不能盖住这一个文件的成功 / 失败结果。 */ }
             }
         }
     }

@@ -85,7 +85,7 @@ namespace GeZi.DownloadEngine
                 ThreadPool.GetMinThreads(out _, out ioMin);
                 ThreadPool.SetMinThreads(min, Math.Max(ioMin, min));
             }
-            catch { }
+            catch { /* 这些是进程级吞吐调优（连接上限 / DNS 缓存 / 线程池下限），平台拒绝某项设置只影响性能，不影响下载正确性。 */ }
         }
     }
 }

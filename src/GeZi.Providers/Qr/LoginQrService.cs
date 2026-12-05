@@ -189,7 +189,7 @@ namespace GeZi.Providers.Qr
         private static void Report(IProgress<QrPollResult> onState, QrPollResult r)
         {
             if (onState == null) return;
-            try { onState.Report(r); } catch { }
+            try { onState.Report(r); } catch { /* 进度上报是旁路：UI 回调抛异常不能打断轮询；该状态的这次展示会丢，下一次状态变化仍会再报。 */ }
         }
 
         /// <summary>
@@ -311,7 +311,7 @@ namespace GeZi.Providers.Qr
                             foreach (Cookie c in jar.GetCookies(new Uri(d)))
                                 dict[c.Name] = c.Value;
                         }
-                        catch { }
+                        catch { /* 这几个域名是写死的，GetCookies 正常只返回子集；这里兜 URI/容器异常，跳过该域不影响 __puus 判据。 */ }
                     }
                     string cookie = JoinCookies(dict);
 

@@ -668,7 +668,7 @@ namespace GeZi.Providers.Xunlei
                     {
                         await BatchDeleteAsync(orphans, CancellationToken.None).ConfigureAwait(false);
                     }
-                    catch { }
+                    catch { /* 这些是没人接手的转存副本，删不掉就永久留在用户网盘里；清理失败不该盖住取链结果，但必须留痕。 */ }
                 }
             }
 
@@ -777,7 +777,7 @@ namespace GeZi.Providers.Xunlei
                     if (!string.IsNullOrEmpty(mapped))
                         return mapped;
                 }
-                catch { }
+                catch { /* trace_file_ids 只是第一种线索：解析失败当作没有，后面还有数组形态与单值兜底。 */ }
             }
 
             // ② 再试各种数组形态（不同版本/不同接口回得不一样）
@@ -1338,7 +1338,7 @@ namespace GeZi.Providers.Xunlei
                     if (!string.IsNullOrEmpty(got0.captcha))
                         _captchaToken = got0.captcha;
                 }
-                catch { }
+                catch { /* 预取设备号 / 验证码失败就按空值继续：第一发会以服务端的 device_id 错误失败，进不了换盾流程。 */ }
                 SyncDeviceIdInQuery(query, _deviceId);
             }
 
@@ -1383,7 +1383,7 @@ namespace GeZi.Providers.Xunlei
                         altDeviceId = string.IsNullOrEmpty(got.altDeviceId) ? null : got.altDeviceId;
                     }
                 }
-                catch { }
+                catch { /* 网页路线刷新验证码失败就继续用旧值：下面 fresh 为空会退回 InitCaptcha 并带出失败原因。 */ }
             }
 
             // 另一条体系兜底（网页 token 落到这里说明网页 captcha 取不到，死马当活马医）
@@ -1634,7 +1634,7 @@ namespace GeZi.Providers.Xunlei
             }
             finally
             {
-                try { _captchaGate.Release(); } catch { }
+                try { _captchaGate.Release(); } catch { /* 验证码请求的并发闸门：Release 失败不能覆盖本次申请结果（成功或 _lastCaptchaError 已写好）。 */ }
             }
         }
 
@@ -1853,8 +1853,8 @@ namespace GeZi.Providers.Xunlei
             if (_disposed)
                 return;
             _disposed = true;
-            try { _http.Dispose(); } catch { }
-            try { _handler.Dispose(); } catch { }
+            try { _http.Dispose(); } catch { /* Client / Handler 释放失败没有补救动作，Dispose 不应抛。 */ }
+            try { _handler.Dispose(); } catch { /* 同上：Handler 释放失败无补救。 */ }
         }
     }
 }

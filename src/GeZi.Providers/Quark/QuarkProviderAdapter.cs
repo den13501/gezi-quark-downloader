@@ -323,14 +323,14 @@ namespace GeZi.Providers.Quark
             if (_client == null)
                 throw new QuarkApiException("夸克客户端未就绪，无法删除。");
             await _client.DeleteAsync(fileIds).ConfigureAwait(false);
-            try { await _client.PurgeRecycleAsync(fileIds).ConfigureAwait(false); } catch { }
+            try { await _client.PurgeRecycleAsync(fileIds).ConfigureAwait(false); } catch { /* 删除的第一步（进回收站）已成功；彻底清空回收站是第二步，失败只意味着文件暂留回收站占配额。 */ }
         }
 
         public void Dispose()
         {
             if (_ownsClient && _client != null)
             {
-                try { _client.Dispose(); } catch { }
+                try { _client.Dispose(); } catch { /* Client 释放失败没有补救动作，Dispose 不应抛。 */ }
             }
         }
     }

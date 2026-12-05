@@ -385,7 +385,7 @@ public abstract class AbstractDownloadService : IDownloadService, IDisposable
             if (!string.IsNullOrWhiteSpace(Package.FileName) && System.IO.File.Exists(Package.FileName))
                 actualLen = new System.IO.FileInfo(Package.FileName).Length;
         }
-        catch { }
+        catch { /* 进度条只用它显示「已落盘多少」：取不到文件长度就回退到总长，完成判定与内容校验都不依赖这里。 */ }
         if (actualLen < 0) actualLen = Package.TotalFileSize;
 
         var arg = new DownloadProgressChangedEventArgs(nameof(DownloadService))

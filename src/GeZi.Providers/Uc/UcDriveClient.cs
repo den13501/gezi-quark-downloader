@@ -976,7 +976,7 @@ namespace GeZi.Providers.Uc
             using (var q = new QuarkClient(CookieStr, PanKind.Uc))
             {
                 await q.DeleteAsync(fileIds).ConfigureAwait(false);
-                try { await q.PurgeRecycleAsync(fileIds).ConfigureAwait(false); } catch { }
+                try { await q.PurgeRecycleAsync(fileIds).ConfigureAwait(false); } catch { /* 删除的第一步（进回收站）已成功；彻底清空回收站失败只让文件暂留回收站占配额。 */ }
             }
         }
 
@@ -985,7 +985,7 @@ namespace GeZi.Providers.Uc
             if (_disposed)
                 return;
             _disposed = true;
-            try { _session.Dispose(); } catch { }
+            try { _session.Dispose(); } catch { /* Session 释放失败没有补救动作，Dispose 不应抛。 */ }
         }
     }
 }

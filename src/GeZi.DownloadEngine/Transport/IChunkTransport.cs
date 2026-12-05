@@ -133,7 +133,7 @@ namespace GeZi.DownloadEngine.Transport
             if (Stream != null)
             {
                 try { Stream.Dispose(); }
-                catch { }
+                catch { /* ChunkResponse.Dispose 是收尾路径：流释放失败没有第二处理点，Stream 已置空防重复释放。 */ }
                 Stream = null;
             }
         }

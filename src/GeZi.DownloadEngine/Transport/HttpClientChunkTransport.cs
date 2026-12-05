@@ -184,8 +184,8 @@ namespace GeZi.DownloadEngine.Transport
                 if (Interlocked.Exchange(ref _disposed, 1) != 0)
                     return;
 
-                try { if (disposing) _inner.Dispose(); } catch { }
-                try { _owner.Dispose(); } catch { }
+                try { if (disposing) _inner.Dispose(); } catch { /* 包在响应外的只读流：内层流释放失败不影响外层释放与连接计数。 */ }
+                try { _owner.Dispose(); } catch { /* HttpResponseMessage 释放失败无补救，它此后不再被使用。 */ }
                 base.Dispose(disposing);
             }
         }

@@ -307,13 +307,13 @@ public class ConcurrentStream : TaskStateManagement, IDisposable
     /// <summary>暂停写盘（worker 仍在跑时由 <c>DownloadService.Pause()</c> 调）。</summary>
     public void PauseWrites()
     {
-        try { _writeGate.Reset(); } catch { }
+        try { _writeGate.Reset(); } catch { /* 暂停闸门可能已随流释放（ObjectDisposedException）；暂停语义由 PauseToken 保证，不能因为闸门没了让暂停失败。 */ }
     }
 
     /// <summary>恢复写盘。</summary>
     public void ResumeWrites()
     {
-        try { _writeGate.Set(); } catch { }
+        try { _writeGate.Set(); } catch { /* 同上：闸门已释放时 Set 会抛；恢复语义由 PauseToken 保证，收尾刷盘还会再放行一次。 */ }
     }
 
     /// <summary>当前是否处于「暂停写盘」状态。</summary>
@@ -621,7 +621,7 @@ public class ConcurrentStream : TaskStateManagement, IDisposable
                     + " ms，已强制放行（可能有未落盘的包，内容校验会兜住；累计 " + forced + " 次）");
             }
             _inputBuffer.ForceResume();
-            try { await wait.ConfigureAwait(false); } catch { }
+            try { await wait.ConfigureAwait(false); } catch { /* 强制放行后队列的异常由下面的 IsFaulted / 超时检查重新抛出（FlushTimeoutException），这里只负责 observe。 */ }
 
             // 🚨 2026-12-03（T07 / 2026-12-04 补 T05）：放行 ≠ 成功。
             //    超时说明写线程没能在 30 秒内把队列落盘；如果它已经因为 I/O 错误死了，

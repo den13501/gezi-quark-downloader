@@ -298,7 +298,7 @@ public sealed class SequentialFileStorage : IChunkStorage
                         foreach (long pos in _pending.Keys) { earliestGap = pos; break; }
                     }
                 }
-                catch { }
+                catch { /* 只为诊断日志取「最早待写偏移」：集合读取失败就打印 -1，写入与背压逻辑不受影响。 */ }
                 System.Diagnostics.Debug.WriteLine(
                     "[SequentialFileStorage] 窗口已满 " + (waited / 1000) + " 秒，已刷盘 "
                     + _flushed + " 字节，待写 " + _pendingBytes + " 字节，最早待写偏移 "
@@ -437,7 +437,7 @@ public sealed class SequentialFileStorage : IChunkStorage
         finally
         {
             lock (_gate) { _flushBusy = false; }
-            try { _spaceSignal.Release(); } catch (SemaphoreFullException) { }
+            try { _spaceSignal.Release(); } catch (SemaphoreFullException) { /* Release 超过容量说明等待方已全部放行（信号量满），这次多余的放行没有语义。 */ }
         }
     }
 
@@ -593,8 +593,8 @@ public sealed class SequentialFileStorage : IChunkStorage
 
         if (_file != null)
         {
-            try { _file.Flush(true); } catch { }
-            try { _file.Dispose(); } catch { }
+            try { _file.Flush(true); } catch { /* Dispose 收尾：Flush(true) 失败已无法上报，数据由完成时的长度 + 哈希校验兜底。 */ }
+            try { _file.Dispose(); } catch { /* 同上：文件句柄释放失败无补救，Dispose 不应抛。 */ }
         }
 
         lock (_gate)

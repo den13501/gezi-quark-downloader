@@ -677,12 +677,12 @@ namespace GeZi.DownloadEngine
                                         {
                                             // 取不到链：退回原来的整轮重建（那里有完整的失败文案与退避）。
                                             log?.Invoke("降速自愈：没拿到新直链，退回重建本轮。");
-                                            try { healService.CancelAsync(); } catch { }
+                                            try { healService.CancelAsync(); } catch { /* 取不到新链就退回整轮重建：取消辅助服务时的回调异常不能改变这个决定。 */ }
                                         }
                                     }
                                     catch
                                     {
-                                        try { healService.CancelAsync(); } catch { }
+                                        try { healService.CancelAsync(); } catch { /* 降速自愈本身失败时同样退回重建，取消辅助服务再抛一次只会盖住原错误。 */ }
                                     }
                                 });
                                 }

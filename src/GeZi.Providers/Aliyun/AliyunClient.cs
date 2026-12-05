@@ -522,7 +522,7 @@ namespace GeZi.Providers.Aliyun
             {
                 if (entered)
                 {
-                    try { _tokenGate.Release(); } catch { }
+                    try { _tokenGate.Release(); } catch { /* 取 token 的并发闸门：Release 失败（已满 / 已释放）不能覆盖 token 已刷新成功的结果。 */ }
                 }
             }
         }
@@ -994,7 +994,7 @@ namespace GeZi.Providers.Aliyun
                                 await CleanupStoredAsync(new List<string> { storedFolder }, cancel)
                                     .ConfigureAwait(false);
                             }
-                            catch { }
+                            catch { /* 转存副本的清理失败不改变本条「没拿到直链」的结论，但临时目录会留在用户网盘；线索只在 _lastError，下次登录校验就会清空它。 */ }
                         }
 
                         string msg = PanJson.AsString(PanJson.Get(res, "message")) ?? "未返回下载地址";
@@ -1043,7 +1043,7 @@ namespace GeZi.Providers.Aliyun
                             await CleanupStoredAsync(new List<string> { storedFolder },
                                 CancellationToken.None).ConfigureAwait(false);
                         }
-                        catch { }
+                        catch { /* 同上：用 None 取消标记清理，失败只让副本留在用户网盘；本条文件的失败文案里看不到「清理也失败了」。 */ }
                     }
                     lastErr = string.Format("「{0}」取直链失败：{1}", f.Name, ex.Message);
                 }
@@ -1229,7 +1229,7 @@ namespace GeZi.Providers.Aliyun
                 if (string.IsNullOrEmpty(OwnDriveId))
                 {
                     try { await ValidateAsync(cancel).ConfigureAwait(false); }
-                    catch { }
+                    catch { /* 补取 drive_id 只是尽力：失败（含已取消）不抛，由下面的空值判断给出确定结论；原因留在 LoginState / LastError。 */ }
                 }
 
                 if (string.IsNullOrEmpty(OwnDriveId))
@@ -1943,8 +1943,8 @@ namespace GeZi.Providers.Aliyun
             if (_disposed)
                 return;
             _disposed = true;
-            try { _http.Dispose(); } catch { }
-            try { _handler.Dispose(); } catch { }
+            try { _http.Dispose(); } catch { /* Client / Handler 释放失败没有补救动作，且连接已不再使用，Dispose 不应抛。 */ }
+            try { _handler.Dispose(); } catch { /* 同上：Handler 释放失败无补救。 */ }
         }
     }
 }

@@ -656,7 +656,7 @@ namespace GeZi.Providers.Quark
                 if (total > 0)
                     return (total, used);
             }
-            catch (Exception) { }
+            catch (Exception) { /* 容量只用于界面展示：接口异常 / 字段缺失一律回退成 (0,0)（界面显示「未知」），不影响登录与下载。 */ }
             return (0, 0);
         }
 
@@ -1640,7 +1640,7 @@ namespace GeZi.Providers.Quark
         /// </summary>
         private void RaiseCookieChanged()
         {
-            try { CookieChanged?.Invoke(); } catch { }
+            try { CookieChanged?.Invoke(); } catch { /* 续期已成功、新 Cookie 已在内存；订阅方的落盘异常不能反过来炸掉续期流程（落盘失败应在订阅方留痕）。 */ }
         }
 
         /// <summary>从 Cookie 串里去掉指定名字的项（对应 YunX 的 <c>withoutPuus</c>）。</summary>
@@ -1751,10 +1751,10 @@ namespace GeZi.Providers.Quark
                 if (_keepAliveFails >= KeepAliveFailThreshold)
                 {
                     StopKeepAlive();      // 已经失效了就别再打了
-                    try { LoginExpired?.Invoke(); } catch { }
+                    try { LoginExpired?.Invoke(); } catch { /* LoginExpired 订阅方在后台线程执行；提示发不出去也不能中断「已判定失效、停掉心跳」的收尾。 */ }
                 }
             }
-            catch { }
+            catch { /* 保活是后台定时器：失败已由 KeepAliveAsync 分类进 LoginState，这里兜最后一道，不能让回调异常终止后续心跳。 */ }
         }
 
         public void Dispose()

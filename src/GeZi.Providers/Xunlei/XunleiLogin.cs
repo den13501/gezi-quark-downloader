@@ -600,8 +600,8 @@ namespace GeZi.Providers.Xunlei
             if (_disposed)
                 return;
             _disposed = true;
-            try { _http.Dispose(); } catch { }
-            try { _handler.Dispose(); } catch { }
+            try { _http.Dispose(); } catch { /* 登录用的 Client / Handler 释放失败没有补救动作，Dispose 不应抛。 */ }
+            try { _handler.Dispose(); } catch { /* 同上：Handler 释放失败无补救。 */ }
         }
     }
 

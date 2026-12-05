@@ -311,7 +311,7 @@ namespace GeZi.DownloadEngine
         public CancellationTokenSource Cancel { get; } = new CancellationTokenSource();
         public PauseToken Pause { get; } = new PauseToken();
 
-        public void CancelJob() { try { Cancel.Cancel(); } catch { } }
+        public void CancelJob() { try { Cancel.Cancel(); } catch { /* 取消令牌的回调由外部注册，任一回调抛异常都会让 Cancel 抛 AggregateException；取消已经生效，不能因此让删除流程失败。 */ } }
         public void PauseJob() => Pause.Pause();
         public void ResumeJob() => Pause.Resume();
     }

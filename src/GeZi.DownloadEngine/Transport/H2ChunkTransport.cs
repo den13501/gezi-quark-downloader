@@ -159,7 +159,7 @@ namespace GeZi.DownloadEngine.Transport
         {
             var h = Log;
             if (h == null) return;
-            try { h(msg); } catch { }
+            try { h(msg); } catch { /* 日志回调是外部注入的：写日志失败不能反过来打断连接池或请求。 */ }
         }
 
         /// <summary>
@@ -293,7 +293,7 @@ namespace GeZi.DownloadEngine.Transport
             if (!_aimdOn) return;
 
             long target = 0;
-            try { target = GlobalRateLimiter.Instance.Rate; } catch { }
+            try { target = GlobalRateLimiter.Instance.Rate; } catch { /* 读全局限速失败就当作不限速（target<=0 直接返回），只影响自适应并发档位，不影响下载。 */ }
             if (target <= 0) return;   // 没设限速 = 没有目标，不干预
 
             long now = DateTime.UtcNow.Ticks;
@@ -401,7 +401,7 @@ namespace GeZi.DownloadEngine.Transport
             /// </summary>
             public void Dispose()
             {
-                try { Client.Dispose(); } catch { }
+                try { Client.Dispose(); } catch { /* 连接退役时才走到这里：HttpClient 释放失败没有补救动作（句柄交给 GC），Dispose 不应抛。 */ }
             }
         }
 
@@ -541,7 +541,7 @@ namespace GeZi.DownloadEngine.Transport
                 if (victim < 0) break;
                 Conn dead = pool[victim];
                 pool.RemoveAt(victim);
-                try { dead.Dispose(); } catch { }
+                try { dead.Dispose(); } catch { /* TrimIdle 收回空闲连接：对象已从池里移除，释放失败不影响池的正确性。 */ }
                 idle--;
             }
         }
@@ -760,7 +760,7 @@ namespace GeZi.DownloadEngine.Transport
         {
             if (conn == null) return;
             Interlocked.Decrement(ref conn.InFlight);
-            try { conn.Slots.Release(); } catch (ObjectDisposedException) { }
+            try { conn.Slots.Release(); } catch (ObjectDisposedException) { /* Slots 按设计从不 Dispose（见上面 Conn.Dispose 的说明），这里只是防将来加了 Dispose 后 Release 抛；正常路径不会进。 */ }
         }
 
         /// <summary>请求成功：清掉失败计数，让这条连接继续服役。</summary>
@@ -894,7 +894,7 @@ namespace GeZi.DownloadEngine.Transport
                 // 交给 H2BodyStream 之前失败，属于「这条连接自己出了问题」，
                 // 累计到阈值就退役，下次换一条新的。
                 MarkBad(conn);
-                if (resp != null) { try { resp.Dispose(); } catch { } }
+                if (resp != null) { try { resp.Dispose(); } catch { /* 响应还没交给调用方就失败：先释放再原样抛出，释放失败不能盖住真正的错误。 */ } }
                 Release(conn);
                 throw;
             }
@@ -986,8 +986,8 @@ namespace GeZi.DownloadEngine.Transport
         {
             if (disposing && Interlocked.Exchange(ref _disposed, 1) == 0)
             {
-                try { _inner.Dispose(); } catch { }
-                try { _resp.Dispose(); } catch { }
+                try { _inner.Dispose(); } catch { /* H2BodyStream 释放：底层流释放失败无法再报告（已在 Dispose 路径），槽位归还必须继续执行。 */ }
+                try { _resp.Dispose(); } catch { /* 同上：响应对象释放失败无补救。 */ }
                 // 归还流槽：漏掉一次，这条连接就永久少一个槽。
                 H2ChunkTransport.ReleaseSlot(_conn);
             }

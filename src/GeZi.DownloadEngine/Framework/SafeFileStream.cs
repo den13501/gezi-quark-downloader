@@ -54,7 +54,7 @@ internal static class SafeFileStream
     {
         if (stream == null) return;
 
-        try { stream.Flush(); } catch { }
-        try { stream.Dispose(); } catch { }
+        try { stream.Flush(); } catch { /* DisposeQuietly 的契约就是「任何异常都不外传」：Flush 失败最多丢最后一段，由长度 / 哈希校验兜底。 */ }
+        try { stream.Dispose(); } catch { /* 同上：释放失败没有补救动作，且不能因为收尾异常把调用方的成功结果翻成失败。 */ }
     }
 }

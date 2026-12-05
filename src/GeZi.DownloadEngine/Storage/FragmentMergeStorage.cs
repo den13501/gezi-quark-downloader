@@ -152,7 +152,7 @@ public sealed class FragmentMergeStorage : IChunkStorage
         }
         else
         {
-            try { if (File.Exists(filename)) File.Delete(filename); } catch { }
+            try { if (File.Exists(filename)) File.Delete(filename); } catch { /* 非续传模式要丢掉旧目标文件：删不掉也没关系，后面首次追加时会按 _mergedOffset=0 截断重写。 */ }
         }
 
         _mergedOffset = merged;
@@ -238,7 +238,7 @@ public sealed class FragmentMergeStorage : IChunkStorage
                 lock (kv.Value)
                 {
                     if (kv.Value.Closed || kv.Value.Stream == null) continue;
-                    try { kv.Value.Stream.Flush(); } catch { }
+                    try { kv.Value.Stream.Flush(); } catch { /* 只是让合并线程尽早看到临时的片数据；真刷不下去时 AppendToTarget 会按文件长度复核并放弃这一片。 */ }
                 }
             }
         }
@@ -282,7 +282,7 @@ public sealed class FragmentMergeStorage : IChunkStorage
         _stop = true;
         _mergeWake.Set();
 
-        try { _mergeThread?.Join(3000); } catch { }
+        try { _mergeThread?.Join(3000); } catch { /* 最多等 3 秒；合并没有完成也不影响正确性（未合并部分续传会重下），Join 超时 / 中断不能让 Dispose 抛。 */ }
 
         lock (_gate)
         {
@@ -294,8 +294,8 @@ public sealed class FragmentMergeStorage : IChunkStorage
                     kv.Value.Closed = true;
                     if (kv.Value.Stream != null)
                     {
-                        try { kv.Value.Stream.Flush(); } catch { }
-                        try { kv.Value.Stream.Dispose(); } catch { }
+                        try { kv.Value.Stream.Flush(); } catch { /* Dispose 收尾：片流的 Flush 失败已无法上报，数据由长度 + 哈希校验兜底。 */ }
+                        try { kv.Value.Stream.Dispose(); } catch { /* 同上：片流释放失败没有第二种处理方式。 */ }
                     }
                 }
             }
@@ -304,8 +304,8 @@ public sealed class FragmentMergeStorage : IChunkStorage
 
         if (_target != null)
         {
-            try { _target.Flush(); } catch { }
-            try { _target.Dispose(); } catch { }
+            try { _target.Flush(); } catch { /* 任务已结束 / 已取消，这里尽力把目标文件缓冲刷下去；失败只能交给长度与哈希校验，Dispose 不能抛。 */ }
+            try { _target.Dispose(); } catch { /* 同上：目标文件句柄释放失败无补救。 */ }
             _target = null;
         }
 
@@ -333,13 +333,13 @@ public sealed class FragmentMergeStorage : IChunkStorage
             int idx;
             if (!int.TryParse(Path.GetFileNameWithoutExtension(file), out idx) || idx < 0)
             {
-                try { File.Delete(file); } catch { }
+                try { File.Delete(file); } catch { /* 片名不是数字的残留文件：删不掉就留着，下次续传还会再清一遍。 */ }
                 continue;
             }
 
             long len = PartLength(idx);
             long actual = 0;
-            try { actual = new FileInfo(file).Length; } catch { }
+            try { actual = new FileInfo(file).Length; } catch { /* 读不到临时片长度就当作「不完整」整片重下，宁可多下一次也不拼进不可信的数据。 */ }
 
             if (actual >= len)
             {
@@ -557,8 +557,8 @@ public sealed class FragmentMergeStorage : IChunkStorage
             if (part.Closed) return false;
             if (part.Stream != null)
             {
-                try { part.Stream.Flush(); } catch { }
-                try { part.Stream.Dispose(); } catch { }
+                try { part.Stream.Flush(); } catch { /* 合并前先关写句柄：Flush 失败由下面 src.Length < len 的长度复核兜住（不满足就不合并）。 */ }
+                try { part.Stream.Dispose(); } catch { /* 同上：释放失败后仍会按长度复核，短了就不合并、留待重下。 */ }
             }
             part.Closed = true;
         }
@@ -608,8 +608,8 @@ public sealed class FragmentMergeStorage : IChunkStorage
                     {
                         if (p.Stream != null)
                         {
-                            try { p.Stream.Flush(); } catch { }
-                            try { p.Stream.Dispose(); } catch { }
+                            try { p.Stream.Flush(); } catch { /* 丢弃这一片的收尾：Flush / Dispose 失败不影响接下来按覆盖表重下该片。 */ }
+                            try { p.Stream.Dispose(); } catch { /* 同上：片流释放失败无补救。 */ }
                         }
                         p.Closed = true;
                     }
@@ -636,12 +636,13 @@ public sealed class FragmentMergeStorage : IChunkStorage
             if (!Directory.Exists(_partsDir)) return;
             foreach (var f in Directory.GetFiles(_partsDir, "*.part"))
             {
-                try { File.Delete(f); } catch { }
+                try { File.Delete(f); } catch { /* 临时片删不掉不影响正确性：目录留着，下次续传会再清一遍。 */ }
             }
-            try { Directory.Delete(_partsDir); } catch { }
+            try { Directory.Delete(_partsDir); } catch { /* 同上：目录非空或有句柄时删不掉，留着无害。 */ }
         }
         catch
         {
+            // 最外层兜底：清临时目录是尽力而为，失败最多留点残片，下次续传再清。
         }
     }
 }
