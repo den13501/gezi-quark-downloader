@@ -148,6 +148,15 @@ namespace GeZi
             // 设置加载失败时也保持直连；设置页改开关时 setter 会再调一次。
             NetworkOptions.ApplyGlobal();
 
+            // Core 层没有日志设施，密钥模块只留了一个回调出口：接上 GeZi.log。
+            // 它报的是「用户必须知道」的事（例如密钥文件读不出来、已退回内置熵），
+            // 不接就等于又是一次静默失败。
+            try
+            {
+                SecretProtector.DiagSink = msg => FileLog.Write(GeZi.Core.Support.LogLevel.Daily, msg);
+            }
+            catch { /* 接不上也不影响启动与解密 */ }
+
             // 隐藏诊断：--h2bench，用本机登录态实测 h1/h2 吞吐后直接退出。
             // 正常启动不带这个参数，行为与之前完全一致。
             if (H2Bench.TryRun(e.Args))

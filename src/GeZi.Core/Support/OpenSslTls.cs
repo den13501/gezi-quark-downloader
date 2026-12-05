@@ -140,6 +140,7 @@ namespace GeZi.Core.Support
                         {
                             // 证书文件不是状态数据，复制失败也比“无校验”好。
                             File.Copy(tmp, path, true);
+                            // 复制已成功，只剩删临时文件；失败只多一个 temp，不值得中断。
                             try { File.Delete(tmp); } catch { }
                         }
 
@@ -803,11 +804,14 @@ namespace GeZi.Core.Support
                 {
                     if (_ssl != IntPtr.Zero) { Native.SSL_free(_ssl); _ssl = IntPtr.Zero; }
                 }
+                // 幂等收尾：_freeOnce 已置位，原生 free 失败没有可补救的动作，
+                // 也不能在这里做任何可能抛/阻塞的事（这是闪退防护路径）。
                 catch { }
                 try
                 {
                     if (_ctx != IntPtr.Zero) { Native.SSL_CTX_free(_ctx); _ctx = IntPtr.Zero; }
                 }
+                // 同上：句柄已置零，重试是空转，失败也无法补救。
                 catch { }
             }
         }

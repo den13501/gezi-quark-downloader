@@ -174,6 +174,8 @@ namespace GeZi.Core.Support
                         return s;
                 }
             }
+            // 诊断/自检用的旁路读取：读不到或格式坏了就返回 null，
+            // 真正的判定走 IsProtected，不靠这个文件。
             catch { }
             return null;
         }
@@ -186,6 +188,7 @@ namespace GeZi.Core.Support
                 if (string.IsNullOrWhiteSpace(partsDir)) return;
                 File.Delete(Path.Combine(partsDir, FileName));
             }
+            // 租约只是「尽量保护」的本地提示，目录马上整体删除；删不掉这一行不影响收尾。
             catch { }
         }
 

@@ -4,12 +4,6 @@
   "src/GeZi.Application/Diagnostics/DiagnosticsPack.cs": 6,
   "src/GeZi.Application/Storage/PartsSweeper.cs": 3,
   "src/GeZi.Application/Updates/GitHubReleaseChecker.cs": 1,
-  "src/GeZi.Core/Support/AccountIdentity.cs": 1,
-  "src/GeZi.Core/Support/AtomicFile.cs": 1,
-  "src/GeZi.Core/Support/OpenSslTls.cs": 3,
-  "src/GeZi.Core/Support/PartsLease.cs": 2,
-  "src/GeZi.Core/Support/SecretProtector.cs": 1,
-  "src/GeZi.Core/Support/WebView2Runtime.cs": 4,
   "src/GeZi.DownloadEngine/Framework/AbstractDownloadService.cs": 1,
   "src/GeZi.DownloadEngine/Framework/ConcurrentStream.cs": 3,
   "src/GeZi.DownloadEngine/Framework/DownloadService.cs": 11,
@@ -84,5 +78,5 @@
   "src/GeZi/XunleiCaptchaFetcher.cs": 6,
   "src/GeZi/XunleiLoginWindow.cs": 1
  },
- "total": 421
+ "total": 409
 }

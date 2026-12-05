@@ -68,6 +68,7 @@ namespace GeZi.Core.Storage
             catch (Exception ex)
             {
                 error = ex;
+                // 失败已写进 error 交给调用方落日志；这里只剩删临时文件，删不掉无从补救。
                 try { if (!string.IsNullOrEmpty(tmp)) File.Delete(tmp); } catch { }
                 return false;
             }

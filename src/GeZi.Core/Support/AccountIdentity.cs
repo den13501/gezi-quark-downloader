@@ -128,6 +128,8 @@ namespace GeZi.Core.Support
             }
             catch
             {
+                // 纯字符串解析：取不到设备号就返回 null 让指纹走兜底，
+                // 抛出去会连累整个存档流程。
             }
             return null;
         }

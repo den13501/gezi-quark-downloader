@@ -179,19 +179,45 @@ namespace GeZi.Core.Support
             }
         }
 
+        /// <summary>
+        /// 诊断出口：Core 层没有日志设施，这里只留一个回调，由 <c>App</c> 启动时接到 GeZi.log。
+        /// <para>用它报的是「用户必须知道」的事（例如密钥文件读不出来），不是过程细节。</para>
+        /// </summary>
+        public static Action<string> DiagSink { get; set; }
+
         private static byte[] LoadOrCreateEntropy()
         {
             string path = EntropyFilePath;
-            try
+
+            // 🚨 2026-12-05（审计发现的静默数据损坏）：原来这里「读失败 → 直接生成新密钥覆盖」——
+            // 文件被 AV 锁住、ACL 变了、被截断成 <32 字节，都会走到那条路。
+            // 覆盖之后所有既有密文都用新熵解不开（回退内置熵也解不开，因为它们是旧随机密钥加密的），
+            // 表现是「所有账号一夜之间全部掉线」，而日志里零线索。
+            // 现在：文件**存在**就绝不覆盖 —— 读不出来就退回内置熵（老密文还能试一次，
+            // 密钥文件也留着人工恢复的机会）；只有首次运行（文件不存在）才生成。
+            bool exists;
+            try { exists = File.Exists(path); }
+            catch { exists = true; }   // 查不到就当它存在，宁可退回内置熵也不覆盖
+
+            if (exists)
             {
-                if (File.Exists(path))
+                try
                 {
                     byte[] existing = File.ReadAllBytes(path);
-                    if (existing.Length >= 32)
+                    if (existing != null && existing.Length >= 32)
                         return existing;
                 }
+                catch { /* 读不出来：下面统一按「密钥不可用」处理，不覆盖 */ }
+
+                try
+                {
+                    DiagSink?.Invoke("[密钥] 独立密钥文件读不出来或长度不对，已退回内置熵；"
+                        + "既有密文仍会尝试用内置熵解密，文件保留未删（" + path + "）");
+                }
+                catch { /* 诊断回调自己抛了也不能影响解密 */ }
+
+                return LegacyEntropy;
             }
-            catch { }
 
             try
             {
