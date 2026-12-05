@@ -500,7 +500,7 @@ namespace GeZi
         /// </summary>
         /// <remarks>
         /// 用来判断"账号列表里哪一行是当前账号"。
-        /// 原来是用**整串 Cookie 做字符串比较**（`acc.Cookie == _client.CookieStr`），
+        /// 原来是用**整串 Cookie 做字符串比较**（`acc.Cookie == _panAccount.Client.CookieStr`），
         /// 但运行时 Cookie 会被重建/刷新（顺序、条目都可能变），所以永远比不中 ——
         /// 表现为「正在登录的那个账号，它的『切换』按钮居然还是可点的」（用户反馈）。
         /// 存 Key 就没有这个问题：Key 是夸克返回的 uid，稳定不变。

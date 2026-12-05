@@ -159,11 +159,6 @@ namespace GeZi
 
         private readonly object _cleanupLock = new object();
 
-        private QuarkClient _client { get => _panAccount.Client; set => _panAccount.Client = value; }
-
-        private Dictionary<PanKind, QuarkClient> _quarkCache => _panAccount.QuarkCache;
-
-        private Dictionary<PanKind, IPanProvider> _providerCache => _panAccount.ProviderCache;
 
         /// <summary>当前登录账号状态（客户端、四家缓存、登录过期、容量显示态都归它）。字段初始化器，无依赖。</summary>
         private readonly PanAccount _panAccount = new PanAccount();
@@ -172,10 +167,10 @@ namespace GeZi
         private readonly ShareSession _share = new ShareSession();
 
 
-        /// <summary>分享路径统一从这里取客户端（当前账号是夸克时就是 <see cref="_client"/>）。</summary>
+        /// <summary>分享路径统一从这里取客户端（当前账号是夸克时就是 <c>_panAccount.Client</c>）。</summary>
         private QuarkClient ShareClient
         {
-            get { return _share.Client ?? _client; }
+            get { return _share.Client ?? _panAccount.Client; }
         }
 
 
@@ -183,11 +178,11 @@ namespace GeZi
         /// 「转存到自己网盘再取直链」这条路径该用哪个客户端（null = 当前分享不属于夸克系，没有转存这条路）。
         /// <para>
         /// 🚨 判据必须是<b>当前分享属于哪家</b>（<c>_share.Kind</c>），
-        /// 而<b>不是</b>当前登录的账号（<see cref="_activeKind"/>）。
+        /// 而<b>不是</b>当前登录的账号（<c>_panAccount.ActiveKind</c>）。
         /// </para>
         /// <para>
         /// 历史 bug（2026-10-25 用户实测）：原来 <c>EnsureFolderAsync</c> 用
-        /// <c>OwnIsQuarkLike</c>（判 <c>_activeKind</c>）+ <c>_client</c>，
+        /// <c>OwnIsQuarkLike</c>（判 <c>_panAccount.ActiveKind</c>）+ <c>_panAccount.Client</c>，
         /// 于是「登录着迅雷、去下 UC 的分享」时直接被判定为"这家没有转存能力"，
         /// 打印「无法创建中转文件夹，转存失败」并整批放弃 ——
         /// 表现就是用户说的「UC 用转存下载会失败，得先把『我的网盘』调成 UC 才行」。
@@ -197,10 +192,10 @@ namespace GeZi
         {
             get
             {
-                PanKind kind = ShareMode ? _share.Kind : _activeKind;
+                PanKind kind = ShareMode ? _share.Kind : _panAccount.ActiveKind;
                 if (kind != PanKind.Quark && kind != PanKind.Uc)
                     return null;
-                var c = ShareMode ? ShareClient : _client;
+                var c = ShareMode ? ShareClient : _panAccount.Client;
                 // 🚨 2026-12-04（T19）：未登录时必须返回 null。
                 //    转存/建中转目录都需要登录态；原来把游客客户端直接交出去，
                 //    只会在服务端吃 401，上层还得从 401 反推「其实没登录」。
@@ -211,17 +206,13 @@ namespace GeZi
             }
         }
 
-        private System.Threading.Tasks.Task _startupLoginTask { get => _panAccount.StartupLoginTask; set => _panAccount.StartupLoginTask = value; }
-
-        private PanKind _activeKind { get => _panAccount.ActiveKind; set => _panAccount.ActiveKind = value; }
-
 
         /// <summary>
         /// 「我的网盘」切换的**序号**：每次点一家网盘就 +1。
         /// <para>
         /// 🚨 2026-10-25 用户反馈「当我疯狂在我的网盘中切换网盘的时候有时候会提示
         /// 某某某网盘未登录」。根因是 <c>OnDrivePanTabClick</c> 是 <c>async void</c>：
-        /// 连点三家会有三个切换同时跑，A 切换完成后回来看 <see cref="_activeKind"/>
+        /// 连点三家会有三个切换同时跑，A 切换完成后回来看 <c>_panAccount.ActiveKind</c>
         /// 已经被 B 改成别家，于是把「本来成功」判成失败 → 弹「还没登录」。
         /// </para>
         /// <para>
@@ -244,15 +235,13 @@ namespace GeZi
         /// </summary>
         private bool _panThumbAnimate;
 
-        private IPanProvider _ownProvider { get => _panAccount.OwnProvider; set => _panAccount.OwnProvider = value; }
-
 
         /// <summary>当前登录账号的展示名（"夸克网盘" / "UC网盘" / "阿里云盘" / "迅雷云盘"）。</summary>
         private string ActivePanDisplayName
         {
             get
             {
-                switch (_activeKind)
+                switch (_panAccount.ActiveKind)
                 {
                     case PanKind.Uc: return "UC网盘";
                     case PanKind.Aliyun: return "阿里云盘";
@@ -265,7 +254,7 @@ namespace GeZi
 
         /// <summary>
         /// 当前账号是不是"夸克系"（夸克 / UC）—— 决定自有网盘走
-        /// <see cref="_client"/> 还是 <see cref="_ownProvider"/>。
+        /// <c>_panAccount.Client</c> 还是 <c>_panAccount.OwnProvider</c>。
         /// <para>
         /// 2026-12-04：判据改用 <see cref="GeZi.Core.Support.LinkRoutePolicy.IsProviderKind"/>。
         /// 这个「UC 算夸克系」的事实曾经在四份取链实现里各写一遍，其中一份写成
@@ -275,7 +264,7 @@ namespace GeZi
         /// </summary>
         private bool OwnIsQuarkLike
         {
-            get { return !GeZi.Core.Support.LinkRoutePolicy.IsProviderKind(_activeKind); }
+            get { return !GeZi.Core.Support.LinkRoutePolicy.IsProviderKind(_panAccount.ActiveKind); }
         }
 
 
@@ -287,15 +276,15 @@ namespace GeZi
 
 
         /// <summary>
-        /// 这条下载「来自哪家网盘」—— 分享下载看 <c>_share.Kind</c>，自有网盘下载看 <see cref="_activeKind"/>。
+        /// 这条下载「来自哪家网盘」—— 分享下载看 <c>_share.Kind</c>，自有网盘下载看 <c>_panAccount.ActiveKind</c>。
         /// <para>
         /// 🚨 下面几个下载头（Referer / UserAgent / Origin / UseOpenSsl / Cookie）必须用它，
-        /// <b>不能直接用 <see cref="_activeKind"/></b>：那是「当前登录账号」，
+        /// <b>不能直接用 <c>_panAccount.ActiveKind</c></b>：那是「当前登录账号」，
         /// 而下载任务来自「当前解析的分享」。
         /// </para>
         /// <para>
         /// 历史 bug（2026-10-25 用户实测）：登录着夸克、去下阿里分享时，
-        /// <c>_activeKind</c> 是 Quark 而 <c>_share.Kind</c> 是 Aliyun，
+        /// <c>_panAccount.ActiveKind</c> 是 Quark 而 <c>_share.Kind</c> 是 Aliyun，
         /// 于是 <see cref="OwnDownloadReferer"/> 返回 null → 请求一个 Referer 都不带 →
         /// 阿里 OSS 直链（签名里含 <c>x-oss-additional-headers=referer</c>）直接回
         /// <c>400 AuthorizationArgumentError</c>，界面显示「HTTP 400: Bad Request」。
@@ -307,7 +296,7 @@ namespace GeZi
         /// </summary>
         private PanKind DownloadPanKind
         {
-            get { return ShareMode ? _share.Kind : _activeKind; }
+            get { return ShareMode ? _share.Kind : _panAccount.ActiveKind; }
         }
 
 
@@ -458,9 +447,9 @@ namespace GeZi
         /// <summary>
         /// 下载任务该带的 Cookie。
         /// <para>
-        /// <b>必须判空</b>：阿里/迅雷登录后 <see cref="_client"/> 是 null
-        /// （见 <c>ApplyProviderLoginAsync</c> 里的 <c>_client = null</c>），
-        /// 这里直接取 <c>_client.CookieStr</c> 会在点「下载」的瞬间抛
+        /// <b>必须判空</b>：阿里/迅雷登录后 <c>_panAccount.Client</c> 是 null
+        /// （见 <c>ApplyProviderLoginAsync</c> 里的 <c>_panAccount.Client = null</c>），
+        /// 这里直接取 <c>_panAccount.Client.CookieStr</c> 会在点「下载」的瞬间抛
         /// NullReferenceException，表现为「程序发生未处理错误」弹窗。
         /// 而且非夸克网盘本来就不该带夸克登录态（别把夸克 Cookie 发给别家 CDN）。
         /// </para>
@@ -470,15 +459,15 @@ namespace GeZi
             get
             {
                 // 阿里/迅雷的直链是 OSS 预签名，带了 Cookie 反而可能被判非法请求。
-                // 判据用 DownloadPanKind（分享看 _share.Kind、自有看 _activeKind），
-                // 不能只看 ShareMode —— 自有网盘下阿里时 _client 是 null，
+                // 判据用 DownloadPanKind（分享看 _share.Kind、自有看 _panAccount.ActiveKind），
+                // 不能只看 ShareMode —— 自有网盘下阿里时 _panAccount.Client 是 null，
                 // ShareClient 会回落到残留的 _share.Client（可能是夸克），把夸克 Cookie 发出去。
                 PanKind kind = DownloadPanKind;
                 if (kind == PanKind.Aliyun || kind == PanKind.Xunlei) return "";
-                // ⚠️ 用 ShareClient 而不是 _client：UC 分享时真正取链的客户端是
-                //    _share.Client（带 UC Cookie），_client 可能挂着**夸克**账号 ——
+                // ⚠️ 用 ShareClient 而不是 _panAccount.Client：UC 分享时真正取链的客户端是
+                //    _share.Client（带 UC Cookie），_panAccount.Client 可能挂着**夸克**账号 ——
                 //    拿夸克 Cookie 去请求 UC 的 CDN 只会 401。
-                var c = ShareMode ? ShareClient : _client;
+                var c = ShareMode ? ShareClient : _panAccount.Client;
                 return c != null ? c.CookieStr : "";
             }
         }
@@ -487,14 +476,14 @@ namespace GeZi
         /// <summary>
         /// 当前是否**已经登录了某个账号**（四家任意一家）。
         /// <para>
-        /// 原来到处写 <c>_client != null</c> —— 那只对夸克/UC 成立。
-        /// 阿里/迅雷登录后 <see cref="_client"/> 仍是 null（走 <see cref="_ownProvider"/>），
+        /// 原来到处写 <c>_panAccount.Client != null</c> —— 那只对夸克/UC 成立。
+        /// 阿里/迅雷登录后 <c>_panAccount.Client</c> 仍是 null（走 <c>_panAccount.OwnProvider</c>），
         /// 用旧判据会把这些账号当成"未登录"，功能全部点不动。
         /// </para>
         /// </summary>
         private bool IsLoggedInAny
         {
-            get { return OwnIsQuarkLike ? _client != null : _ownProvider != null; }
+            get { return OwnIsQuarkLike ? _panAccount.Client != null : _panAccount.OwnProvider != null; }
         }
 
 
@@ -503,7 +492,7 @@ namespace GeZi
         /// <para>
         /// 🚨 这里**不能**写成「不是夸克」（<c>_share.Kind != PanKind.Quark</c>）：
         /// UC 虽然也是"另一家网盘"，但它在数据层与夸克同源 —— 走的是
-        /// <c>_share.Client</c> / <see cref="_client"/> 这套 QuarkClient 链路，
+        /// <c>_share.Client</c> / <c>_panAccount.Client</c> 这套 QuarkClient 链路，
         /// 只是 Cookie 与域名换成 UC 的，<c>_share.Provider</c> 对它**始终是 null**。
         /// 用「不是夸克」当判据会把 UC 分享推给 provider 分支，然后立刻抛
         /// 「多网盘客户端未就绪」—— 用户实测到的「UC 无法解析链接 / 无法入队下载」
@@ -990,7 +979,7 @@ namespace GeZi
                 //   原来这里与下面的自动登录是**同时**发起的，谁先跑完完全看运气。
                 //   续传框（模态 ShowDialog）一旦先弹出，就接管了消息泵，
                 //   而自动登录的续体排在 Normal 优先级上 —— 模态框不关就一直排队，
-                //   于是 _client 始终是 null：界面显示"未登录"、续传取链拿不到登录态、
+                //   于是 _panAccount.Client 始终是 null：界面显示"未登录"、续传取链拿不到登录态、
                 //   点了「继续下载」什么都不会发生。用户关掉软件重开时不再弹续传框，
                 //   登录得以正常跑完，所以"重开一次反而显示已登录"——正是这个错位。
                 //   现在改成：**先等自动登录跑完（无论成败），再弹续传框**。
@@ -1119,7 +1108,7 @@ namespace GeZi
 
                 if (cred != null)
                 {
-                    _activeKind = pick;
+                    _panAccount.ActiveKind = pick;
                     Log("正在自动登录（" + ActivePanDisplayName + "）…");
                     // 校验是异步的（UC/夸克要过网络，必要时还要借 Python 桥），
                     // 这期间卡片不能一直挂着"未登录" —— 用户会以为登录失败
@@ -1129,14 +1118,14 @@ namespace GeZi
                     UpdateAccountCard(string.IsNullOrEmpty(_settings.Who) ? null : _settings.Who, 0, 0);
                     LogDetail("正在校验登录态…");
                     // 记下这个任务：续传前要等它（见 EnsureClientForResumeAsync）。
-                    _startupLoginTask = pick == PanKind.Aliyun || pick == PanKind.Xunlei
+                    _panAccount.StartupLoginTask = pick == PanKind.Aliyun || pick == PanKind.Xunlei
                         ? ApplyProviderLoginAsync(pick, cred)
                         : ApplyLoginAsync(cred, pick);
 
                     // 校验期间把下载按钮变灰并给出提示，完成后再解禁
                     //（用户反馈：刚进软件就点下载会直接 401）。
                     UpdateLoginPendingUi();
-                    var loginTask = _startupLoginTask;
+                    var loginTask = _panAccount.StartupLoginTask;
                     if (loginTask != null)
                     {
                         loginTask.ContinueWith(_ =>
@@ -1145,7 +1134,7 @@ namespace GeZi
                             {
                                 Dispatcher.BeginInvoke(new Action(() =>
                                 {
-                                    try { UpdateLoginPendingUi(); } catch { /* UpdateLoginPendingUi 内部自己 try/catch，且每次调用都按 _startupLoginTask/IsLoggedInAny 现算；异常到不了这里。 */ }
+                                    try { UpdateLoginPendingUi(); } catch { /* UpdateLoginPendingUi 内部自己 try/catch，且每次调用都按 _panAccount.StartupLoginTask/IsLoggedInAny 现算；异常到不了这里。 */ }
                                 }));
                             }
                             catch
@@ -1408,8 +1397,6 @@ namespace GeZi
         /// <summary>定时刷容量的定时器。</summary>
         private System.Windows.Threading.DispatcherTimer _capacityTimer;
 
-        private bool _loginExpired { get => _panAccount.LoginExpired; set => _panAccount.LoginExpired = value; }
-
 
         /// <summary>「总」进度日志的间隔（秒）。</summary>
         private const int ProgressLogSec = 10;
@@ -1526,7 +1513,7 @@ namespace GeZi
         /// <para>
         /// 🚨 2026-10-25 修「计算文件夹大小失败（来自：分享）」：
         /// <c>DrainDirSizeQueueAsync</c> 是常驻后台循环，但它调的 <c>SumDirAsync</c>
-        /// 读的是**全局可变状态**（ShareMode / _share.PwdId / _share.Stoken / _activeKind / _ownProvider）。
+        /// 读的是**全局可变状态**（ShareMode / _share.PwdId / _share.Stoken / _panAccount.ActiveKind / _panAccount.OwnProvider）。
         /// 用户切网盘或退出分享时，旧循环那一轮请求还没回来，回来时全局状态已经变了，
         /// 于是拿着**新网盘的客户端**去请求**旧网盘的 fid** ——
         /// 迅雷报 file_not_found、夸克报 guest missing pwd_id or stoken。

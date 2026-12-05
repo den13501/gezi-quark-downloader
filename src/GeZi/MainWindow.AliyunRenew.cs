@@ -211,7 +211,7 @@ namespace GeZi
                 Log("阿里自动续期成功，正在应用新令牌…");
                 try
                 {
-                    if (_activeKind == PanKind.Aliyun)
+                    if (_panAccount.ActiveKind == PanKind.Aliyun)
                     {
                         // 当前账号就是阿里 → 走完整落地：重建 provider、刷新容量与列表
                         await ApplyProviderLoginAsync(PanKind.Aliyun, capturedToken, false)
@@ -256,7 +256,7 @@ namespace GeZi
         /// 只把新令牌写进配置并落盘，**不改当前账号**。
         /// <para>
         /// 与 <see cref="ApplyProviderLoginAsync"/> 的区别就在最后这一句：那条会把
-        /// <c>_activeKind</c> 改成阿里（"登录即设为当前账号"），而自动续期是后台行为，
+        /// <c>_panAccount.ActiveKind</c> 改成阿里（"登录即设为当前账号"），而自动续期是后台行为，
         /// 用户当前正在用迅雷/夸克时不该被切走。
         /// </para>
         /// </summary>

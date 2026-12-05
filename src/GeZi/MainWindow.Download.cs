@@ -75,12 +75,12 @@ namespace GeZi
                 targets.Add(new LinkTarget { Fid = f.Fid, Token = f.Token ?? "", Name = f.Name ?? "" });
 
             if (OwnIsQuarkLike)
-                return await LinkFetchGateway.FetchQuarkOwnAsync(_client, targets).ConfigureAwait(true);
+                return await LinkFetchGateway.FetchQuarkOwnAsync(_panAccount.Client, targets).ConfigureAwait(true);
 
-            if (_ownProvider == null)
+            if (_panAccount.OwnProvider == null)
                 throw new InvalidOperationException(ActivePanDisplayName + " 客户端未就绪，请重新登录。");
             var links = await LinkFetchGateway
-                .FetchProviderOwnAsync(_ownProvider, targets).ConfigureAwait(true);
+                .FetchProviderOwnAsync(_panAccount.OwnProvider, targets).ConfigureAwait(true);
             PersistProviderToken();      // 同上：取直链同样会走换 token
             return links;
         }
@@ -338,8 +338,8 @@ namespace GeZi
         /// <summary>取一页目录（分享模式 / 网盘模式走各自接口）。</summary>
         private Task<QuarkClient.DirPage> FetchDirPageAsync(string fid, int page)
         {
-            // 「我的网盘」永远走**当前账号**的接口（夸克/UC 用 _client 自带 Kind，
-            // 阿里/迅雷用 _ownProvider —— 统一由 OwnListDirPageAsync 分派），
+            // 「我的网盘」永远走**当前账号**的接口（夸克/UC 用 _panAccount.Client 自带 Kind，
+            // 阿里/迅雷用 _panAccount.OwnProvider —— 统一由 OwnListDirPageAsync 分派），
             // 与当前解析的分享属于哪家无关。必须放在 UsesProvider 判断之前，
             // 否则解析过 UC 分享后切到「我的网盘」会跑到分享接口上去。
             if (!ShareMode)
@@ -941,7 +941,7 @@ namespace GeZi
         /// </summary>
         /// <param name="kind">
         /// 这一批任务来自哪家网盘。**必须传任务的真实来源**（分享看 <c>_share.Kind</c>、
-        /// 我的网盘看 <c>_activeKind</c>，统一走 <see cref="DownloadPanKind"/>），
+        /// 我的网盘看 <c>_panAccount.ActiveKind</c>，统一走 <see cref="DownloadPanKind"/>），
         /// 不能传「当前登录账号」。
         /// </param>
         /// <remarks>
@@ -1086,7 +1086,7 @@ namespace GeZi
             // 2026-12-05：这一批用的策略在**入口取一次**，之后不再读可变的 _settings ——
             // 否则用户在这批跑到一半时改设置，同一条链上会混用两版值。
             DownloadPolicy policy = UiPolicy;
-            // 🚨 归属判定必须用 DownloadPanKind（分享看 _share.Kind、我的网盘看 _activeKind）。
+            // 🚨 归属判定必须用 DownloadPanKind（分享看 _share.Kind、我的网盘看 _panAccount.ActiveKind）。
             // 以前这里直接用 _share.Kind，而 _share.Kind **只在「解析分享」时被赋值**，
             // 「我的网盘」路径从不赋值 ⇒ 恒等于初值 Quark。三个后果：
             //   ① 任务分组全归「夸克」；
@@ -1127,8 +1127,8 @@ namespace GeZi
                     Origin = OwnDownloadOrigin,
                     UseOpenSsl = OwnDownloadUseOpenSsl,
                     UseH2 = GeZi.DownloadEngine.Models.H2Switch.Enabled,
-                    // 按「本任务来自哪家网盘」限流，不能按 _activeKind（当前登录账号）：
-                    // 登录夸克却解析 UC 分享时 _activeKind 仍是 Quark，UC 的 256 上限会失效；
+                    // 按「本任务来自哪家网盘」限流，不能按 _panAccount.ActiveKind（当前登录账号）：
+                    // 登录夸克却解析 UC 分享时 _panAccount.ActiveKind 仍是 Quark，UC 的 256 上限会失效；
                     // 迅雷更危险 —— 32 条就大面积 503，按夸克（不限）跑必然失败。
                     MaxParallelCount = ThreadsFor(srcKind),
                     // 全场总速上限（0 = 不限）：用户报「全家网络卡」时靠它压住出口带宽。
@@ -2092,11 +2092,11 @@ namespace GeZi
             // 「走哪条取链路」只有一份判据（LinkRoutePolicy）：原来这段 if 链里散着
             // `fromShare && ShareMode && UsesProvider` 这类组合，与续传换链那份实现已经分叉过一次
             // （UC 被判成「其他网盘」→ CDN 403）。
-            switch (LinkRoutePolicy.Decide(transit, fromShare, ShareMode, _share.Kind, _activeKind))
+            switch (LinkRoutePolicy.Decide(transit, fromShare, ShareMode, _share.Kind, _panAccount.ActiveKind))
             {
                 case LinkFetchRoute.Transit:
                     // 转存到中转文件夹后的取链：文件属于**当前分享那一家**的账号（夸克或 UC），
-                    // 必须用 TransitClient。用 _client 会在「登录迅雷、下 UC 分享」时拿错客户端。
+                    // 必须用 TransitClient。用 _panAccount.Client 会在「登录迅雷、下 UC 分享」时拿错客户端。
                     return await LinkFetchGateway
                         .FetchTransitAsync(TransitClient, batch).ConfigureAwait(true);
 
@@ -2267,7 +2267,7 @@ namespace GeZi
                 return null;
 
             // 🚨 2026-11-22：换链一律用**任务自己的**上下文（item 上的快照）。
-            //   原来这里读的是 MainWindow 的全局 `_share.PwdId` / `_share.Stoken` / `_share.Kind` / `_client`，
+            //   原来这里读的是 MainWindow 的全局 `_share.PwdId` / `_share.Stoken` / `_share.Kind` / `_panAccount.Client`，
             //   而那几个是「界面现在停在哪」—— 用户在任务运行期间又解析了一个分享、
             //   或切到另一家网盘/另一个账号，全局值就被覆盖了。
             //   这条任务再去换链，等于拿别人的凭证取自己的文件：
@@ -2402,10 +2402,10 @@ namespace GeZi
         private QuarkClient ClientForKind(PanKind kind)
         {
             QuarkClient c;
-            if (_quarkCache.TryGetValue(kind, out c) && c != null)
+            if (_panAccount.QuarkCache.TryGetValue(kind, out c) && c != null)
                 return c;
-            if (_activeKind == kind && _client != null)
-                return _client;
+            if (_panAccount.ActiveKind == kind && _panAccount.Client != null)
+                return _panAccount.Client;
             return null;
         }
 
@@ -2415,10 +2415,10 @@ namespace GeZi
         private IPanProvider ProviderForKind(PanKind kind)
         {
             IPanProvider p;
-            if (_providerCache.TryGetValue(kind, out p) && p != null)
+            if (_panAccount.ProviderCache.TryGetValue(kind, out p) && p != null)
                 return p;
-            if (_activeKind == kind && _ownProvider != null)
-                return _ownProvider;
+            if (_panAccount.ActiveKind == kind && _panAccount.OwnProvider != null)
+                return _panAccount.OwnProvider;
             return null;
         }
 
@@ -2831,7 +2831,7 @@ namespace GeZi
         /// 现在改成点一次续传/换链即自愈（分享被取消/改密码仍救不回，如实返回 null
         /// 让上层按原逻辑提示）。
         /// </summary>
-        /// <param name="client">取链用的客户端（续传路径可能是局部 client，不能假设是 _client）。</param>
+        /// <param name="client">取链用的客户端（续传路径可能是局部 client，不能假设是 _panAccount.Client）。</param>
         /// <summary>
         /// 取一个分享内文件的直链（UI 侧包装）。
         ///

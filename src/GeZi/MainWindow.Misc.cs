@@ -66,11 +66,11 @@ namespace GeZi
         private async Task<(long total, long used)> OwnCapacityAsync()
         {
             if (OwnIsQuarkLike)
-                return await _client.GetCapacityAsync().ConfigureAwait(true);
+                return await _panAccount.Client.GetCapacityAsync().ConfigureAwait(true);
 
-            if (_ownProvider == null)
+            if (_panAccount.OwnProvider == null)
                 return (0, 0);
-            var space = await _ownProvider.GetSpaceAsync().ConfigureAwait(true);
+            var space = await _panAccount.OwnProvider.GetSpaceAsync().ConfigureAwait(true);
             PersistProviderToken();      // 取容量会换 access_token，可能轮换 refresh_token
             return space == null ? (0, 0) : (space.Total, space.Used);
         }
@@ -109,7 +109,7 @@ namespace GeZi
             // 释放保活。其实进程退出时线程级状态会自动释放，这里显式写更清楚，
             // 也避免"关窗后进程还活着"的路径（如托盘常驻）把保活留着。
             try { SleepGuard.Release(); } catch { }
-            try { _client?.StopKeepAlive(); } catch { /* StopKeepAlive 失败只让后台保活线程晚一点结束；进程退出时线程与连接由系统一并回收。 */ }
+            try { _panAccount.Client?.StopKeepAlive(); } catch { /* StopKeepAlive 失败只让后台保活线程晚一点结束；进程退出时线程与连接由系统一并回收。 */ }
             // 多网盘客户端：不释放会留下未关闭的 HttpClient 与连接池
             try { _share.Provider?.Dispose(); _share.Provider = null; } catch { }
             // ⚠️ 托盘图标必须释放：不释放的话进程退出后图标会留在通知区，

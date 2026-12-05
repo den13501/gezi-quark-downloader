@@ -850,7 +850,7 @@ namespace GeZi
                 //    补上：当前在用哪家、四家各自的登录/凭证/账号数。
                 //    ⚠️ 只写「有没有、几个」，绝不写 Cookie / token 本身。
                 info.Add(new KeyValuePair<string, string>("当前网盘",
-                    IsLoggedInAny ? PanUrlParser.DisplayNameOf(_activeKind) : "(未登录)"));
+                    IsLoggedInAny ? PanUrlParser.DisplayNameOf(_panAccount.ActiveKind) : "(未登录)"));
                 info.Add(new KeyValuePair<string, string>("当前模式", ShareMode ? "分享链接" : "我的网盘"));
                 foreach (var k in new[] { PanKind.Quark, PanKind.Uc, PanKind.Aliyun, PanKind.Xunlei })
                 {

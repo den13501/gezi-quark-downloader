@@ -190,7 +190,7 @@ namespace GeZi
                     if (valid)
                     {
                         renewed = true;
-                        if (_activeKind == PanKind.Xunlei)
+                        if (_panAccount.ActiveKind == PanKind.Xunlei)
                         {
                             // 当前账号就是迅雷 → 走完整落地：重建 provider、刷新容量与列表。
                             // probe 只是用来验证新令牌，落地会另建一个 provider，这里弃掉。

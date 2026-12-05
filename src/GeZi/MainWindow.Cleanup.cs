@@ -67,10 +67,10 @@ namespace GeZi
         /// <summary>按网盘分组取一个可用的客户端（优先当前实例 / 缓存实例，最后临时新建）。</summary>
         private IPanProvider ResolveProviderForCleanup(PanKind kind)
         {
-            if (_ownProvider != null && _activeKind == kind) return _ownProvider;
+            if (_panAccount.OwnProvider != null && _panAccount.ActiveKind == kind) return _panAccount.OwnProvider;
 
             IPanProvider cached;
-            if (_providerCache != null && _providerCache.TryGetValue(kind, out cached) && cached != null)
+            if (_panAccount.ProviderCache != null && _panAccount.ProviderCache.TryGetValue(kind, out cached) && cached != null)
                 return cached;
 
             try { return CreateProviderFor(kind); }

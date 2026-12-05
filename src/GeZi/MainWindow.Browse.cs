@@ -72,11 +72,11 @@ namespace GeZi
         private async Task<IReadOnlyList<QuarkFileEntry>> OwnListDirAsync(string fid)
         {
             if (OwnIsQuarkLike)
-                return await _client.ListDirAsync(fid).ConfigureAwait(true);
+                return await _panAccount.Client.ListDirAsync(fid).ConfigureAwait(true);
 
-            if (_ownProvider == null)
+            if (_panAccount.OwnProvider == null)
                 throw new InvalidOperationException(ActivePanDisplayName + " 客户端未就绪，请重新登录。");
-            return await _ownProvider.ListOwnDirAsync(fid).ConfigureAwait(true);
+            return await _panAccount.OwnProvider.ListOwnDirAsync(fid).ConfigureAwait(true);
         }
 
 
@@ -89,13 +89,13 @@ namespace GeZi
             if (OwnIsQuarkLike)
             {
                 // 2026-11-01 修复「切换网盘后一直卡在正在加载」（用户实测截图）：
-                //   原来这里直接解引用 _client，没有判空。
-                //   而 ActivateCachedPanAsync 切换网盘时会先 _client = null 再赋新值，
+                //   原来这里直接解引用 _panAccount.Client，没有判空。
+                //   而 ActivateCachedPanAsync 切换网盘时会先 _panAccount.Client = null 再赋新值，
                 //   目录加载的 await 续体一旦落在那个窗口里就是 NullReferenceException。
                 //   异常被 LoadDirAsync 的 catch 吞掉（只写日志），界面就永远停在转圈。
                 //   这里先判空：拿不到客户端就返回空页（而不是抛异常），
                 //   让界面正常显示空状态，用户至少能看到这个目录是空的而不是无限转圈。
-                var c = _client;
+                var c = _panAccount.Client;
                 if (c == null)
                 {
                     LogDetail("目录加载被跳过：当前没有可用的网盘客户端（可能正在切换网盘）。");
@@ -400,17 +400,17 @@ namespace GeZi
             _dirCache.Clear();
             _dirSizeCache.Clear();
 
-            // ⚠️ 这里**绝不能**动 _client —— 那是"当前登录账号"的客户端（账号卡片、
-            //    我的网盘、容量都靠它）。早先这里写的是 `_client?.Dispose();
-            //    _client = new QuarkClient(_settings.Cookie)`，结果登录着 UC / 阿里 /
+            // ⚠️ 这里**绝不能**动 _panAccount.Client —— 那是"当前登录账号"的客户端（账号卡片、
+            //    我的网盘、容量都靠它）。早先这里写的是 `_panAccount.Client?.Dispose();
+            //    _panAccount.Client = new QuarkClient(_settings.Cookie)`，结果登录着 UC / 阿里 /
             //    迅雷 时一解析夸克分享，当前账号就被顶掉，于是用户以为"必须提前切账号"。
             //    现在分享用独立的 _share.Client：当前账号本来就是夸克就直接复用，不新建。
             if (_share.Client != null)
             {
-                try { _share.Client.Dispose(); } catch { /* _share.Client 马上被替换或重建；Dispose 失败只会留下无引用客户端，不影响当前 _client（登录账号）。 */ }
+                try { _share.Client.Dispose(); } catch { /* _share.Client 马上被替换或重建；Dispose 失败只会留下无引用客户端，不影响当前 _panAccount.Client（登录账号）。 */ }
                 _share.Client = null;
             }
-            if (_client == null || _client.Kind != parseKind)
+            if (_panAccount.Client == null || _panAccount.Client.Kind != parseKind)
             {
                 // 当前账号不是这家（或还没登录）→ 单独建一个只用这家 Cookie 的客户端。
                 // UC 用 UcCookie，夸克用 Cookie —— 两者是不同的值、不同的域，绝不能混用。
@@ -908,7 +908,7 @@ namespace GeZi
                 string cred = "";
                 if (IsLoggedInAny && _settings != null)
                 {
-                    switch (_activeKind)
+                    switch (_panAccount.ActiveKind)
                     {
                         case PanKind.Uc: cred = _settings.UcCookie ?? ""; break;
                         case PanKind.Aliyun:
@@ -928,7 +928,7 @@ namespace GeZi
                     h ^= cred[i];
                     h *= 16777619;
                 }
-                _dirCacheAccountTag = ((int)_activeKind).ToString() + "x" + h.ToString("x8");
+                _dirCacheAccountTag = ((int)_panAccount.ActiveKind).ToString() + "x" + h.ToString("x8");
                 return _dirCacheAccountTag;
             }
         }
@@ -1228,16 +1228,16 @@ namespace GeZi
                 if (OwnIsQuarkLike)
                 {
                     // 夸克 / UC：走当前登录账号的 QuarkClient（带 keepalive，令牌最新）
-                    await _client.DeleteAsync(fids);
+                    await _panAccount.Client.DeleteAsync(fids);
                     // 清空回收站是"锦上添花"：失败不影响删除本身（文件已进回收站），
                     // 但**不能完全静默** —— 否则用户看到"删了但空间没释放"却查不到原因。
-                    try { await _client.PurgeRecycleAsync(fids); }
+                    try { await _panAccount.Client.PurgeRecycleAsync(fids); }
                     catch (Exception pex) { LogDetail("清空回收站没成功（文件已在回收站里，不影响删除）: " + pex.Message); }
                 }
                 else
                 {
                     // 阿里 / 迅雷：走 provider 的 DeleteFilesAsync
-                    var provider = _ownProvider ?? CreateProviderFor(_activeKind);
+                    var provider = _panAccount.OwnProvider ?? CreateProviderFor(_panAccount.ActiveKind);
                     if (provider == null)
                         throw new InvalidOperationException("这家网盘的客户端未就绪，请重新登录后再试。");
                     await provider.DeleteFilesAsync(fids);
@@ -1475,11 +1475,11 @@ namespace GeZi
         {
             ct.ThrowIfCancellationRequested();
             // 🚨 这里是「我的网盘」路径（fromShare: false），归属网盘就是**当前登录账号**那一家的
-            // _activeKind。以前用的是 _share.Kind —— 它只在「解析分享」时被赋值，
+            // _panAccount.ActiveKind。以前用的是 _share.Kind —— 它只在「解析分享」时被赋值，
             // 我的网盘路径从不赋值 ⇒ 恒为初值 Quark。后果：
             //   ① 转存副本记成夸克 → 清理时用夸克客户端删阿里/迅雷的副本 → 删不掉，永久残留；
             //   ② 任务分组的 PanKind 也错（虽然分组最终取的是 job.Pending.PanKind）。
-            PanKind driveKind = _activeKind;
+            PanKind driveKind = _panAccount.ActiveKind;
             var targets = files.Select(f => new LinkTarget { Fid = f.Fid, Name = f.Name }).ToList();
             var urlOf = await FetchUrlsWithRetryAsync(targets, fromShare: false, ct: ct);
             var items = new List<DownloadItem>();
@@ -1516,7 +1516,7 @@ namespace GeZi
         {
             // 转存（保存到自己网盘）目前只有夸克系实现了 —— 阿里/迅雷没有转存接口，
             // 它们那条路根本不会调到这里；真调到了就原样返回，别拿夸克客户端去问。
-            // 🚨 必须用 TransitClient（当前分享那一家），不是 _client（当前登录账号）。
+            // 🚨 必须用 TransitClient（当前分享那一家），不是 _panAccount.Client（当前登录账号）。
             QuarkClient cli = TransitClient;
             if (cli == null)
                 return fids;
@@ -1552,7 +1552,7 @@ namespace GeZi
                 // 走到这里就返回 null，调用方会跳过清理。
                 //
                 // 🚨 客户端与判据都必须是**当前分享那一家**（TransitClient），
-                //    不能用 _client / OwnIsQuarkLike —— 那两个看的是「当前登录账号」。
+                //    不能用 _panAccount.Client / OwnIsQuarkLike —— 那两个看的是「当前登录账号」。
                 //    用户实测：登录着迅雷时下 UC 分享，会被误判成"没有转存能力"而整批失败。
                 QuarkClient cli = TransitClient;
                 if (cli == null)
@@ -1598,12 +1598,12 @@ namespace GeZi
                 LogDetail("已保留网盘转存文件 " + fids.Count + " 个（可在设置里关闭自动清理）");
                 return;
             }
-            if (_client == null)
+            if (_panAccount.Client == null)
                 return;
             // ⚠️ 2026-11-02 更正这句注释 —— 原来写「阿里/迅雷没有转存」是**错的**：
             //    阿里/迅雷分享**必须先转存到自己网盘**才能取直链（见 AGENTS.md 10.2 / 10.3）。
             //    它们只是**不走这条路径**：
-            //      · 这条 = 「夸克/UC 的共享中转文件夹」那套（_pendingCleanupFids + _client.DeleteAsync）；
+            //      · 这条 = 「夸克/UC 的共享中转文件夹」那套（_pendingCleanupFids + _panAccount.Client.DeleteAsync）；
             //      · 阿里/迅雷走 CleanupStoredForItemAsync → provider.CleanupStoredAsync。
             //    两条路**都必须看 _settings.AutoClean** —— 缺一条就会让这个开关对那两家失效。
             //    （2026-11-02 就是这么坏的：CleanupStoredForItemAsync 完全没判 AutoClean，已补。）
@@ -1611,8 +1611,8 @@ namespace GeZi
                 return;
             try
             {
-                await _client.DeleteAsync(fids);
-                await _client.PurgeRecycleAsync(fids);
+                await _panAccount.Client.DeleteAsync(fids);
+                await _panAccount.Client.PurgeRecycleAsync(fids);
                 LogDetail("已清理网盘转存文件 " + fids.Count + " 个");
             }
             catch (Exception ex)

@@ -202,8 +202,8 @@ namespace GeZi
             var items = new List<DownloadItem>();
             ct.ThrowIfCancellationRequested();
 
-            // 🚨 转存用的客户端必须是**当前分享那一家**（夸克 / UC），不能用 _client。
-            //    用户实测：登录着迅雷时下 UC 分享，_client 是 null → 整批失败。
+            // 🚨 转存用的客户端必须是**当前分享那一家**（夸克 / UC），不能用 _panAccount.Client。
+            //    用户实测：登录着迅雷时下 UC 分享，_panAccount.Client 是 null → 整批失败。
             QuarkClient transit = TransitClient;
             if (transit == null)
             {
@@ -279,7 +279,7 @@ namespace GeZi
                     }
                     // 🚨 transit: true —— 这些 fid 在「转存用的中转文件夹」里，
                     //    归属**当前分享那一家**（夸克或 UC）的账号，必须用 TransitClient 取链。
-                    //    用 _client 会在「登录迅雷、下 UC 分享」时拿错客户端 → 取链全失败。
+                    //    用 _panAccount.Client 会在「登录迅雷、下 UC 分享」时拿错客户端 → 取链全失败。
                     var urlOf = await FetchUrlsWithRetryAsync(targets, fromShare: false, ct: ct, transit: true);
 
                     if (urlOf.Count == 0)

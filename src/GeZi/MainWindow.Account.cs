@@ -83,13 +83,13 @@ namespace GeZi
         /// </summary>
         private void PersistProviderToken()
         {
-            if (_ownProvider == null)
+            if (_panAccount.OwnProvider == null)
                 return;
             try
             {
-                if (_activeKind == PanKind.Aliyun)
+                if (_panAccount.ActiveKind == PanKind.Aliyun)
                 {
-                    var a = _ownProvider as AliyunClient;
+                    var a = _panAccount.OwnProvider as AliyunClient;
                     if (a == null)
                         return;
                     string cur = a.RefreshToken ?? "";
@@ -113,9 +113,9 @@ namespace GeZi
                     if (changed)
                         SettingsStore.Save(_settings);
                 }
-                else if (_activeKind == PanKind.Xunlei)
+                else if (_panAccount.ActiveKind == PanKind.Xunlei)
                 {
-                    var x = _ownProvider as XunleiClient;
+                    var x = _panAccount.OwnProvider as XunleiClient;
                     if (x == null)
                         return;
                     string cur = x.PanToken ?? "";
@@ -136,27 +136,27 @@ namespace GeZi
 
         /// <summary>
         /// 当前阿里/迅雷账号的**凭证原文**（阿里是 refresh_token，迅雷是 pan_token）。
-        /// 夸克系没有这个 —— 它们用的是 Cookie，直接取 <see cref="_client"/>.CookieStr。
+        /// 夸克系没有这个 —— 它们用的是 Cookie，直接取 <c>_panAccount.Client</c>.CookieStr。
         /// 用于「导出凭证」和账号卡片展示，不参与任何网络请求。
         /// </summary>
         private string OwnProviderToken()
         {
             try
             {
-                if (_activeKind == PanKind.Aliyun)
+                if (_panAccount.ActiveKind == PanKind.Aliyun)
                 {
-                    var a = _ownProvider as AliyunClient;
+                    var a = _panAccount.OwnProvider as AliyunClient;
                     return a == null ? "" : (a.RefreshToken ?? "");
                 }
-                if (_activeKind == PanKind.Xunlei)
+                if (_panAccount.ActiveKind == PanKind.Xunlei)
                 {
-                    var x = _ownProvider as XunleiClient;
+                    var x = _panAccount.OwnProvider as XunleiClient;
                     return x == null ? "" : (x.PanToken ?? "");
                 }
             }
             catch
             {
-                // 取不到令牌原文只影响「导出凭证」和卡片展示，本方法不参与网络请求；返回空串后调用方按「无令牌」处理，登录态仍由 _ownProvider 决定。
+                // 取不到令牌原文只影响「导出凭证」和卡片展示，本方法不参与网络请求；返回空串后调用方按「无令牌」处理，登录态仍由 _panAccount.OwnProvider 决定。
             }
             return "";
         }
@@ -424,9 +424,9 @@ namespace GeZi
         ///   凭证已保存 = 有凭证但当前没激活 → 琥珀
         ///   未登录     = 没有任何凭证 → 灰
         ///
-        /// ⚠️ 刻意**不引入额外标志字段**，直接用 IsLoggedInAny + _activeKind 判定。
+        /// ⚠️ 刻意**不引入额外标志字段**，直接用 IsLoggedInAny + _panAccount.ActiveKind 判定。
         ///    这样"已登录"永远等于真实运行态，不会出现卡上写已登录、实际却用不了的情况。
-        /// ⚠️ 验证失败时 _client / _ownProvider 会被置 null（见 ApplyProviderLoginAsync），
+        /// ⚠️ 验证失败时 _panAccount.Client / _panAccount.OwnProvider 会被置 null（见 ApplyProviderLoginAsync），
         ///    这里自然降级回"凭证已保存"，不需要额外的失败回调。
         /// </summary>
         private void RefreshPanCards()
@@ -644,7 +644,7 @@ namespace GeZi
         {
             if (IsLoggedInAny) return true;
 
-            // 🚨 2026-10-26：启动异步恢复登录态（_startupLoginTask）期间 IsLoggedInAny 仍为 false，
+            // 🚨 2026-10-26：启动异步恢复登录态（_panAccount.StartupLoginTask）期间 IsLoggedInAny 仍为 false，
             //   用户一点就发请求 → 401。区分「真没登录」和「正在恢复」：后者给"稍候"。
             if (IsLoginPending)
             {
@@ -671,7 +671,7 @@ namespace GeZi
         {
             get
             {
-                var t = _startupLoginTask;
+                var t = _panAccount.StartupLoginTask;
                 return t != null && !t.IsCompleted;
             }
         }
@@ -730,7 +730,7 @@ namespace GeZi
             }
 
             // 未登录且**这家一个已保存账号都没有**时，别弹一个空列表让人更困惑。
-            // 注意用 IsLoggedInAny：阿里/迅雷账号下 _client 是 null，
+            // 注意用 IsLoggedInAny：阿里/迅雷账号下 _panAccount.Client 是 null，
             // 但它们已经登录了，不该再弹二维码。
             if (!IsLoggedInAny)
             {
@@ -772,17 +772,17 @@ namespace GeZi
             // 当前账号的 Key：优先用它判断"哪一行是当前账号"，Cookie 只作兜底
             string curKey = _settings.CurrentAccountKey ?? "";
             if (string.IsNullOrEmpty(curKey))
-                curKey = _client != null ? (_client.AccountSig ?? "") : "";
+                curKey = _panAccount.Client != null ? (_panAccount.Client.AccountSig ?? "") : "";
             // `CurrentAccountKey` 是**全局唯一**的一个字段，记录的是「当前登录账号」，
-            // 而当前登录账号一定属于 `_activeKind` 这家网盘。
+            // 而当前登录账号一定属于 `_panAccount.ActiveKind` 这家网盘。
             // 所以看别家网盘的账号列表时，这个 Key 与那一家的档案毫无关系，
             // 不能拿去比（否则纯属误判）。
-            if (filter.HasValue && filter.Value != _activeKind)
+            if (filter.HasValue && filter.Value != _panAccount.ActiveKind)
                 curKey = "";
 
             // 🚨 2026-11-14 修「阿里/迅雷的账号列表里，当前账号不高亮」：
-            //   原来这里写死 `_client?.CookieStr ?? _settings.Cookie` —— **只取夸克 Cookie**。
-            //   而 `_client` 在阿里/迅雷下是 null（那两家走 _ownProvider），
+            //   原来这里写死 `_panAccount.Client?.CookieStr ?? _settings.Cookie` —— **只取夸克 Cookie**。
+            //   而 `_panAccount.Client` 在阿里/迅雷下是 null（那两家走 _panAccount.OwnProvider），
             //   于是 curCookie 退回夸克 Cookie，与阿里/迅雷档案里的 Cookie 永远对不上，
             //   当前行只能靠 curKey 命中；一旦 key 与实际档案不一致（阿里/迅雷的 key
             //   是"昵称-设备号前8位"生成的，容易与 CurrentAccountKey 错位），就不高亮了。
@@ -925,7 +925,7 @@ namespace GeZi
                     //   用户报「点了去登录新账号，却提示我去找内嵌登录」。
                     //   现在直接打开该家的内嵌登录窗口（新账号模式：先清 Cookie）。
                     // filter 是 PanKind?（单家视图时非空），allPans 时回落到当前账号那家。
-                    OpenWebLoginForNewAccount(filter ?? _activeKind);
+                    OpenWebLoginForNewAccount(filter ?? _panAccount.ActiveKind);
                 }
             };
             closeBtn.Click += (s, ev) => win.Close();
@@ -1026,8 +1026,8 @@ namespace GeZi
             // 「正在使用」= 这家网盘是当前激活的网盘 **且** 这条是它的主账号。
             //
             // 🚨 2026-11-14 修「阿里/迅雷的当前账号不高亮」：兜底 Cookie 原来由外面统一传进来，
-            //   而外面只取了**夸克**的 Cookie（`_client?.CookieStr ?? _settings.Cookie`），
-            //   `_client` 在阿里/迅雷下是 null ⇒ 传进来的永远是夸克 Cookie ⇒ 对不上。
+            //   而外面只取了**夸克**的 Cookie（`_panAccount.Client?.CookieStr ?? _settings.Cookie`），
+            //   `_panAccount.Client` 在阿里/迅雷下是 null ⇒ 传进来的永远是夸克 Cookie ⇒ 对不上。
             //   改成按**这一行自己的网盘**取凭证。
             bool isPrimary = acc.IsPrimary;
             var kind = (PanKind)acc.PanKind;
@@ -1048,7 +1048,7 @@ namespace GeZi
                 }
                 catch { cookieMatch = false; }
             }
-            bool isCurrent = (isPrimary && _activeKind == kind)
+            bool isCurrent = (isPrimary && _panAccount.ActiveKind == kind)
                 || (!string.IsNullOrEmpty(curKey)
                     ? string.Equals(acc.Key, curKey, StringComparison.Ordinal)
                     : cookieMatch);
@@ -1176,7 +1176,7 @@ namespace GeZi
                 }
                 switchBtn.IsEnabled = false;
                 switchBtn.Content = "切换中…";
-                // 按档案里记的网盘类型登录 —— 绝不能用 _activeKind：
+                // 按档案里记的网盘类型登录 —— 绝不能用 _panAccount.ActiveKind：
                 // 那会拿「当前账号的网盘」冒充「这个档案的网盘」（夸克 Cookie
                 // 交给迅雷客户端 = 必然失败）。
                 // 🚨 2026-10-28：还必须按网盘**分流到两个不同的入口**。
@@ -1394,11 +1394,11 @@ namespace GeZi
             {
                 // 夸克系导出 Cookie；阿里/迅雷没有 Cookie，导出的是令牌本身，
                 // 文件名与提示文案都跟着变，免得用户拿到一串令牌却以为坏掉了。
-                bool quarkLike = OwnIsQuarkLike && _client != null;
-                string secret = quarkLike ? _client.CookieStr : (OwnProviderToken() ?? "");
+                bool quarkLike = OwnIsQuarkLike && _panAccount.Client != null;
+                string secret = quarkLike ? _panAccount.Client.CookieStr : (OwnProviderToken() ?? "");
                 string label = quarkLike
                     ? "Cookie"
-                    : (PanUrlParser.DisplayNameOf(_activeKind) + " 令牌");
+                    : (PanUrlParser.DisplayNameOf(_panAccount.ActiveKind) + " 令牌");
                 if (string.IsNullOrWhiteSpace(secret))
                 {
                     Log("当前账号没有可导出的凭证");
@@ -1474,22 +1474,22 @@ namespace GeZi
         /// </remarks>
         private void DoLogout(string reason)
         {
-            try { _client?.StopKeepAlive(); } catch { /* 登出先停心跳再 Dispose；StopKeepAlive 失败不影响紧接着的 Dispose，_client 随后置空，缓存与凭证也会继续清理。 */ }
-            _client?.Dispose();
-            _client = null;
+            try { _panAccount.Client?.StopKeepAlive(); } catch { /* 登出先停心跳再 Dispose；StopKeepAlive 失败不影响紧接着的 Dispose，_panAccount.Client 随后置空，缓存与凭证也会继续清理。 */ }
+            _panAccount.Client?.Dispose();
+            _panAccount.Client = null;
             // 阿里/迅雷的自有网盘客户端同样要释放并置空，否则登出后
-            // IsLoggedInAny 仍是 true（_ownProvider 还在），界面看起来"还登录着"。
-            try { _ownProvider?.Dispose(); } catch { }
-            _ownProvider = null;
+            // IsLoggedInAny 仍是 true（_panAccount.OwnProvider 还在），界面看起来"还登录着"。
+            try { _panAccount.OwnProvider?.Dispose(); } catch { }
+            _panAccount.OwnProvider = null;
             // 缓存里这一家的实例也必须销毁 —— 登出就是要它彻底消失，
             // 否则下次点这家标签会从缓存里"复活"一个已登出的会话。
-            DropCachedPan(_activeKind);
+            DropCachedPan(_panAccount.ActiveKind);
             // 登出同样是"换账号"：直链 / 目录缓存 / 导航快照都要作废，
             // 否则下次登录别的账号会看到上一个账号的网盘内容（见 InvalidateAccountCaches）。
             InvalidateAccountCaches();
             // 只清**当前这家**的凭证：登出 UC 不该顺手把夸克的 Cookie 也抹掉，
             // 否则用户切回夸克还得重新扫码。
-            switch (_activeKind)
+            switch (_panAccount.ActiveKind)
             {
                 case PanKind.Uc:
                     _settings.UcCookie = "";
@@ -1530,23 +1530,23 @@ namespace GeZi
         private void DropCachedPan(PanKind kind)
         {
             QuarkClient qc;
-            if (_quarkCache.TryGetValue(kind, out qc))
+            if (_panAccount.QuarkCache.TryGetValue(kind, out qc))
             {
-                _quarkCache.Remove(kind);
-                if (qc != null && !ReferenceEquals(qc, _client))
+                _panAccount.QuarkCache.Remove(kind);
+                if (qc != null && !ReferenceEquals(qc, _panAccount.Client))
                 {
-                    try { qc.StopKeepAlive(); } catch { /* 先从 _quarkCache 移除再停心跳；即使 StopKeepAlive 抛错，下面仍会 Dispose，缓存里已经查不到这个实例。 */ }
+                    try { qc.StopKeepAlive(); } catch { /* 先从 _panAccount.QuarkCache 移除再停心跳；即使 StopKeepAlive 抛错，下面仍会 Dispose，缓存里已经查不到这个实例。 */ }
                     try { qc.Dispose(); } catch { /* Dispose 失败只留下一个已从字典移除的客户端，登出或换凭证后的新实例不会复用它。 */ }
                 }
             }
 
             IPanProvider pp;
-            if (_providerCache.TryGetValue(kind, out pp))
+            if (_panAccount.ProviderCache.TryGetValue(kind, out pp))
             {
-                _providerCache.Remove(kind);
-                if (pp != null && !ReferenceEquals(pp, _ownProvider))
+                _panAccount.ProviderCache.Remove(kind);
+                if (pp != null && !ReferenceEquals(pp, _panAccount.OwnProvider))
                 {
-                    try { pp.Dispose(); } catch { /* provider 已从 _providerCache 移除；Dispose 失败不影响 _ownProvider 与后续重新登录，废实例不会再被取到。 */ }
+                    try { pp.Dispose(); } catch { /* provider 已从 _panAccount.ProviderCache 移除；Dispose 失败不影响 _panAccount.OwnProvider 与后续重新登录，废实例不会再被取到。 */ }
                 }
             }
         }
@@ -1568,27 +1568,27 @@ namespace GeZi
         {
             // replacing 有值 = 这一家马上要换成新凭证/新实例，旧的存进缓存也没人会用了
             // （下次切回来会用新实例），所以直接销毁，避免字典里堆废实例。
-            bool dropQuark = replacing.HasValue && _activeKind == replacing.Value;
-            bool dropProvider = replacing.HasValue && _activeKind == replacing.Value;
+            bool dropQuark = replacing.HasValue && _panAccount.ActiveKind == replacing.Value;
+            bool dropProvider = replacing.HasValue && _panAccount.ActiveKind == replacing.Value;
 
-            if (_client != null)
+            if (_panAccount.Client != null)
             {
-                try { _client.StopKeepAlive(); } catch { /* 停心跳失败不影响下一行的缓存或销毁分支；实例要么进 _quarkCache 复用，要么被 Dispose，不会两边同时持有。 */ }
+                try { _panAccount.Client.StopKeepAlive(); } catch { /* 停心跳失败不影响下一行的缓存或销毁分支；实例要么进 _panAccount.QuarkCache 复用，要么被 Dispose，不会两边同时持有。 */ }
                 if (IsLoggedInAny && !dropQuark)
-                    _quarkCache[_activeKind] = _client;
+                    _panAccount.QuarkCache[_panAccount.ActiveKind] = _panAccount.Client;
                 else
                 {
-                    try { _client.Dispose(); } catch { /* replacing 有值说明这家马上换新凭证，旧实例不再入缓存；Dispose 失败只会留下无引用对象。 */ }
+                    try { _panAccount.Client.Dispose(); } catch { /* replacing 有值说明这家马上换新凭证，旧实例不再入缓存；Dispose 失败只会留下无引用对象。 */ }
                 }
             }
 
-            if (_ownProvider != null)
+            if (_panAccount.OwnProvider != null)
             {
                 if (IsLoggedInAny && !dropProvider)
-                    _providerCache[_activeKind] = _ownProvider;
+                    _panAccount.ProviderCache[_panAccount.ActiveKind] = _panAccount.OwnProvider;
                 else
                 {
-                    try { _ownProvider.Dispose(); } catch { /* 阿里或迅雷的旧 provider 不再入缓存，Dispose 失败不影响新实例接管 _ownProvider。 */ }
+                    try { _panAccount.OwnProvider.Dispose(); } catch { /* 阿里或迅雷的旧 provider 不再入缓存，Dispose 失败不影响新实例接管 _panAccount.OwnProvider。 */ }
                 }
             }
         }
@@ -1606,41 +1606,41 @@ namespace GeZi
         {
             QuarkClient qc;
             IPanProvider pp;
-            bool haveQuark = _quarkCache.TryGetValue(kind, out qc) && qc != null;
-            bool haveProvider = _providerCache.TryGetValue(kind, out pp) && pp != null;
+            bool haveQuark = _panAccount.QuarkCache.TryGetValue(kind, out qc) && qc != null;
+            bool haveProvider = _panAccount.ProviderCache.TryGetValue(kind, out pp) && pp != null;
             if (!haveQuark && !haveProvider)
                 return false;
 
-            // 取出来就从字典里移除 —— 它现在变成「当前实例」，由 _client / _ownProvider 持有。
+            // 取出来就从字典里移除 —— 它现在变成「当前实例」，由 _panAccount.Client / _panAccount.OwnProvider 持有。
             // 不移除的话，登出时 DropCachedPan 会因为 ReferenceEquals 保护而漏掉它（泄漏）。
-            _quarkCache.Remove(kind);
-            _providerCache.Remove(kind);
+            _panAccount.QuarkCache.Remove(kind);
+            _panAccount.ProviderCache.Remove(kind);
 
             // 🚨 旧的当前实例必须先**存进缓存**（不是直接扔掉）——用户随时会切回来。
-            //    原来这里只 StopKeepAlive 就把 _client 置 null，实例凭空丢了：
+            //    原来这里只 StopKeepAlive 就把 _panAccount.Client 置 null，实例凭空丢了：
             //    实测「夸克 → 阿里 → 夸克」第二次要重新完整登录 3~4 秒，
             //    正是因为这个坑（而阿里在缓存里，所以 UC→阿里 是秒切）。
             ParkCurrentPan();
-            _client = null;
-            _ownProvider = null;
+            _panAccount.Client = null;
+            _panAccount.OwnProvider = null;
 
             if (haveQuark)
             {
-                _client = qc;
-                _activeKind = kind;
-                _client.LoginExpired -= _cachedLoginExpiredHandler;
-                _client.LoginExpired += _cachedLoginExpiredHandler;
-                _client.CookieChanged -= _cachedCookieChangedHandler;
-                _client.CookieChanged += _cachedCookieChangedHandler;
-                _client.StartKeepAlive();
+                _panAccount.Client = qc;
+                _panAccount.ActiveKind = kind;
+                _panAccount.Client.LoginExpired -= _cachedLoginExpiredHandler;
+                _panAccount.Client.LoginExpired += _cachedLoginExpiredHandler;
+                _panAccount.Client.CookieChanged -= _cachedCookieChangedHandler;
+                _panAccount.Client.CookieChanged += _cachedCookieChangedHandler;
+                _panAccount.Client.StartKeepAlive();
             }
             else
             {
-                _ownProvider = pp;
-                _activeKind = kind;
+                _panAccount.OwnProvider = pp;
+                _panAccount.ActiveKind = kind;
             }
 
-            _loginExpired = false;
+            _panAccount.LoginExpired = false;
             InvalidateAccountCaches();
 
             // 🚨 方案A（2026-10-25 用户拍板）：「我的网盘」里切换网盘 = **只切浏览**，
@@ -1657,7 +1657,7 @@ namespace GeZi
             if (string.IsNullOrEmpty(nick))
                 nick = PanUrlParser.DisplayNameOf(kind);
 
-            // 显式传 kind：这个 nick 属于「刚切到的那家」，不能让它去猜 _activeKind
+            // 显式传 kind：这个 nick 属于「刚切到的那家」，不能让它去猜 _panAccount.ActiveKind
             //（2026-11-02 昵称串台修复）。
             UpdateAccountCard(nick, 0, 0, kind);
             LogDetail("已切换到 " + PanUrlParser.DisplayNameOf(kind) + "（复用已登录会话，未重新登录）");
@@ -1704,7 +1704,6 @@ namespace GeZi
             }
         }
 
-        private DateTime _lastCookiePersistUtc { get => _panAccount.LastCookiePersistUtc; set => _panAccount.LastCookiePersistUtc = value; }
 
         /// <summary>缓存实例复用时挂的「登录过期」回调（与完整登录时行为一致）。</summary>
         private void _cachedLoginExpiredHandler()        {
@@ -1712,7 +1711,7 @@ namespace GeZi
             {
                 // 心跳现在只在服务端**明确说凭据无效**时才触发（T66），
                 // 把具体原因带出来，日志和托盘提示才说得清。
-                var c = _client;
+                var c = _panAccount.Client;
                 string reason = c != null && c.LoginState != null && !string.IsNullOrEmpty(c.LoginState.Reason)
                     ? "保活心跳连续失败：" + c.LoginState.Reason
                     : "保活心跳连续失败";
@@ -1744,18 +1743,18 @@ namespace GeZi
             try
             {
                 // 节流：401 风暴时每个请求都会触发续期，不能每次都全量写配置。
-                if ((DateTime.UtcNow - _lastCookiePersistUtc).TotalSeconds < 60)
+                if ((DateTime.UtcNow - _panAccount.LastCookiePersistUtc).TotalSeconds < 60)
                     return;
-                _lastCookiePersistUtc = DateTime.UtcNow;
+                _panAccount.LastCookiePersistUtc = DateTime.UtcNow;
 
-                var c = _client;
+                var c = _panAccount.Client;
                 if (c == null)
                     return;
                 string cookie = c.CookieStr;
                 if (string.IsNullOrEmpty(cookie))
                     return;
 
-                PanKind kind = _activeKind;
+                PanKind kind = _panAccount.ActiveKind;
                 // 只写「这一家」的字段：夸克与 UC 的 Cookie 互不相通，
                 // 混着存会让下次启动拿 UC 的 Cookie 去登录夸克。
                 if (kind == PanKind.Uc)
@@ -1769,7 +1768,7 @@ namespace GeZi
                 // 账号档案里的那份也要同步，否则「切换账号」切回来的还是旧 Cookie。
                 //
                 // 🚨 2026-11-22 修「串账号」：原来这里直接拿全局 `CurrentAccountKey` 当归属。
-                //   但它是「登录身份」，而上面写 Cookie 用的是 `_activeKind`（正在浏览的网盘）——
+                //   但它是「登录身份」，而上面写 Cookie 用的是 `_panAccount.ActiveKind`（正在浏览的网盘）——
                 //   方案 A 明确规定这两件事可以不一致：用户在「我的网盘」切到别家浏览时，
                 //   登录身份不变。于是「浏览 UC 时 UC 会话正好续期」就会走到
                 //   `AccountStore.Save(夸克的账号 key, …, 网盘=UC)`，在 uc/ 目录下
@@ -1799,18 +1798,18 @@ namespace GeZi
                 //    界面会一直挂着红字「登录已过期」，而实际早就能正常用了 ——
                 //    用户只能重启软件才能让它消失。
                 //    事件在后台线程触发，切回 UI 线程再动界面状态。
-                if (_loginExpired)
+                if (_panAccount.LoginExpired)
                 {
                     Dispatcher.BeginInvoke(new Action(() =>
                     {
                         try
                         {
-                            _loginExpired = false;
-                            UpdateAccountCard(PanLiveNick(_activeKind), 0, 0);
+                            _panAccount.LoginExpired = false;
+                            UpdateAccountCard(PanLiveNick(_panAccount.ActiveKind), 0, 0);
                         }
                         catch
                         {
-                            // 这里只撤界面上的「已过期」红字，_loginExpired 已置 false；刷新失败时下一次 SyncLoginPageState 会按新状态重画，不影响 Cookie 续期结果。
+                            // 这里只撤界面上的「已过期」红字，_panAccount.LoginExpired 已置 false；刷新失败时下一次 SyncLoginPageState 会按新状态重画，不影响 Cookie 续期结果。
                         }
                     }));
                 }
@@ -1861,24 +1860,24 @@ namespace GeZi
                     // 但这家（kind）马上就要被新实例替换，旧的那份直接销毁。
                     ParkCurrentPan(kind);
 
-                    _client = client;
+                    _panAccount.Client = client;
                     // 从阿里/迅雷切回夸克系：旧 provider 也必须进缓存而不是 Dispose，
                     // 理由同上（切回去要是重新登录，用户点两下就卡两次）。
-                    _ownProvider = null;
+                    _panAccount.OwnProvider = null;
                     // 账号归属的网盘跟着这次登录走 —— 账号卡片的展示名、
                     // 「我的网盘」用的是哪家的接口，全都由它决定。
-                    _activeKind = kind;
-                    _quarkCache[kind] = client;
+                    _panAccount.ActiveKind = kind;
+                    _panAccount.QuarkCache[kind] = client;
                     // 保活心跳连续失败 → 登录很可能已失效。事件在后台线程上触发，
                     // 必须切回 UI 线程再动界面。
                     // ⚠️ 用固定方法而不是匿名 lambda：实例会进缓存反复复用，
                     //    匿名 lambda 没法 -=，来回切几次就会挂上好几个重复回调。
-                    _client.LoginExpired -= _cachedLoginExpiredHandler;
-                    _client.LoginExpired += _cachedLoginExpiredHandler;
-                    _client.CookieChanged -= _cachedCookieChangedHandler;
-                    _client.CookieChanged += _cachedCookieChangedHandler;
-                    _client.StartKeepAlive();
-                    _loginExpired = false;   // 新登录成功 → 清掉"已过期"标记
+                    _panAccount.Client.LoginExpired -= _cachedLoginExpiredHandler;
+                    _panAccount.Client.LoginExpired += _cachedLoginExpiredHandler;
+                    _panAccount.Client.CookieChanged -= _cachedCookieChangedHandler;
+                    _panAccount.Client.CookieChanged += _cachedCookieChangedHandler;
+                    _panAccount.Client.StartKeepAlive();
+                    _panAccount.LoginExpired = false;   // 新登录成功 → 清掉"已过期"标记
                     // 换账号后旧账号的**直链 / 目录缓存 / 两个模式的导航快照**全部作废。
                     // （原来只清了直链 → 切回「我的网盘」会显示旧账号的内容，见 InvalidateAccountCaches）
                     InvalidateAccountCaches();
@@ -2274,7 +2273,7 @@ namespace GeZi
                         ? state.Reason : provider.LastError;
                     string panName = PanUrlParser.DisplayNameOf(kind);
 
-                    try { provider.Dispose(); } catch { /* 校验失败的 provider 不接管 _ownProvider，这里释放；Dispose 失败不影响后面 UpdateAccountCard 与日志揭示的失败结论。 */ }
+                    try { provider.Dispose(); } catch { /* 校验失败的 provider 不接管 _panAccount.OwnProvider，这里释放；Dispose 失败不影响后面 UpdateAccountCard 与日志揭示的失败结论。 */ }
 
                     if (state.NeedsRelogin)
                     {
@@ -2318,10 +2317,10 @@ namespace GeZi
                 // 但这家（kind）马上被新实例替换，旧的那份直接销毁。
                 ParkCurrentPan(kind);
 
-                _client = null;                  // 阿里/迅雷不用 QuarkClient
-                _ownProvider = provider;
-                _activeKind = kind;
-                _providerCache[kind] = provider;
+                _panAccount.Client = null;                  // 阿里/迅雷不用 QuarkClient
+                _panAccount.OwnProvider = provider;
+                _panAccount.ActiveKind = kind;
+                _panAccount.ProviderCache[kind] = provider;
 
                 InvalidateAccountCaches();
 
@@ -2421,7 +2420,7 @@ namespace GeZi
                 // 校验那一步可能已经轮换过 refresh_token，这里再同步一次
                 PersistProviderToken();
 
-                // 显式传 kind：这里刚登录的是 kind 那家，不能用可变的 _activeKind。
+                // 显式传 kind：这里刚登录的是 kind 那家，不能用可变的 _panAccount.ActiveKind。
                 UpdateAccountCard(_settings.Who, 0, 0, kind);
                 Log("登录成功: " + _settings.Who + "（" + ActivePanDisplayName + "）");
                 if (kind == PanKind.Aliyun && !string.IsNullOrEmpty(aliyunAt))
@@ -2445,9 +2444,9 @@ namespace GeZi
             }
             catch (Exception ex)
             {
-                if (provider != null && !ReferenceEquals(provider, _ownProvider))
+                if (provider != null && !ReferenceEquals(provider, _panAccount.OwnProvider))
                 {
-                    try { provider.Dispose(); } catch { /* 登录整体失败时释放临时 provider（_ownProvider 另有归属），Dispose 失败不影响下面的 Log 与错误弹窗。 */ }
+                    try { provider.Dispose(); } catch { /* 登录整体失败时释放临时 provider（_panAccount.OwnProvider 另有归属），Dispose 失败不影响下面的 Log 与错误弹窗。 */ }
                 }
                 Log("登录出错: " + ex.Message);
                 if (notifyFailure)
@@ -2471,17 +2470,17 @@ namespace GeZi
         /// </summary>
         private void ShowLoginExpired(string reason)
         {
-            _loginExpired = true;
+            _panAccount.LoginExpired = true;
             try
             {
                 // 侧栏账号卡已删除，这里只把「当前状态」卡刷成未登录态。
-                // 「登录已过期」这几个字由 BuildPanStateRow 按 _loginExpired 自己渲染，
+                // 「登录已过期」这几个字由 BuildPanStateRow 按 _panAccount.LoginExpired 自己渲染，
                 // 不再需要在这里涂红某个控件。
                 SyncLoginPageState(null, 0, 0);
             }
             catch
             {
-                // _loginExpired 已置 true、日志也已写；这里只是把状态卡刷成未登录，刷新失败时下一次 SyncLoginPageState 仍会读到这个标记。
+                // _panAccount.LoginExpired 已置 true、日志也已写；这里只是把状态卡刷成未登录，刷新失败时下一次 SyncLoginPageState 仍会读到这个标记。
             }
 
             Log("登录已过期：" + (reason ?? "") + " 请到「登录」页重新扫码。");
@@ -2505,7 +2504,7 @@ namespace GeZi
         /// </summary>
         private async void OnCapacityTick()
         {
-            if (_loginExpired) return;
+            if (_panAccount.LoginExpired) return;
             try { await RefreshCapacityAsync(); } catch { /* RefreshCapacityAsync 自己吞掉全部异常并保留旧容量显示；async void 定时器这里只是双保险，不会让 UI 线程崩掉。 */ }
         }
 
@@ -2514,13 +2513,13 @@ namespace GeZi
         /// 当前登录账号的昵称（按网盘各自取）。
         /// <para>
         /// 🚨 不能直接用 <c>_settings.Who</c>：它是「最后登录的那个账号」的昵称，
-        /// 四家网盘来回切换后它和 <see cref="_activeKind"/> 不是一回事 ——
+        /// 四家网盘来回切换后它和 <c>_panAccount.ActiveKind</c> 不是一回事 ——
         /// 用户实测的「夸克网盘 + 迅雷用户」串位就是它造成的。
         /// </para>
         /// </summary>
         private string ActivePanNick()
         {
-            string nick = PanLiveNick(_activeKind);
+            string nick = PanLiveNick(_panAccount.ActiveKind);
             if (!string.IsNullOrEmpty(nick))
                 return nick;
             return _settings.Who ?? "";
@@ -2546,7 +2545,7 @@ namespace GeZi
             {
                 // 容量查询是 5 分钟一次的轻量网络请求：失败就保留上一次「已用 / 总量」，
                 // 但留一条 Detail（带网盘名），用来区分整体掉线与单接口故障。
-                LogDetail("[账号] 容量刷新失败 kind=" + _activeKind + ": "
+                LogDetail("[账号] 容量刷新失败 kind=" + _panAccount.ActiveKind + ": "
                     + ex.GetType().Name + " " + ex.Message);
             }
         }

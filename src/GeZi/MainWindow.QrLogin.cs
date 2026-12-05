@@ -612,7 +612,7 @@ namespace GeZi
             {
                 Gen = _dirSizeGen,
                 ShareMode = ShareMode,
-                Kind = _activeKind,
+                Kind = _panAccount.ActiveKind,
                 PwdId = ShareMode ? (_share.PwdId ?? "") : "",
                 Stoken = ShareMode ? (_share.Stoken ?? "") : "",
                 AccountTag = ShareMode ? "" : DirCacheAccountTag,
@@ -630,7 +630,7 @@ namespace GeZi
                 return string.Equals(ctx.PwdId, _share.PwdId ?? "", StringComparison.Ordinal)
                     && string.Equals(ctx.Stoken, _share.Stoken ?? "", StringComparison.Ordinal);
             }
-            return ctx.Kind == _activeKind
+            return ctx.Kind == _panAccount.ActiveKind
                 && string.Equals(ctx.AccountTag, DirCacheAccountTag, StringComparison.Ordinal);
         }
 
@@ -803,7 +803,7 @@ namespace GeZi
                         SetQrStatus(cerr, "#C0392B");
                         return;
                     }
-                    // 这个页面就是夸克扫码页 —— 恒为 Quark，不能跟着 _activeKind 走
+                    // 这个页面就是夸克扫码页 —— 恒为 Quark，不能跟着 _panAccount.ActiveKind 走
                     await ApplyLoginAsync(cookie, PanKind.Quark);
                     SetQrStatus("登录成功", "#2E7D32");
                     HideQrImage();

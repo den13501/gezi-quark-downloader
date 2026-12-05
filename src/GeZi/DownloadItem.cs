@@ -99,7 +99,7 @@ namespace GeZi
         public string Stoken;
 
         /// <summary>
-        /// 任务所属网盘。**不要用全局 <c>_share.Kind</c>/<c>_activeKind</c> 代替** ——
+        /// 任务所属网盘。**不要用全局 <c>_share.Kind</c>/<c>_panAccount.ActiveKind</c> 代替** ——
         /// 那两个表示"界面现在停在哪"，跟已经在跑的任务没有关系。
         /// </summary>
         public PanKind PanKind;

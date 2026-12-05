@@ -401,7 +401,7 @@ namespace GeZi
                 // 这条任务来自哪家网盘就用哪家的凭证算指纹（不能一律用夸克 Cookie）。
                 // 🚨 走 ComputeAccountTag 而不是直接 StableCookieFingerprint：
                 //   阿里/迅雷要用稳定设备号，不能拿会轮换的 token 当指纹。
-                PanKind kind = pi != null ? (PanKind)pi.PanKind : _activeKind;
+                PanKind kind = pi != null ? (PanKind)pi.PanKind : _panAccount.ActiveKind;
                 return ComputeAccountTag((int)kind);
             }
             catch { return ""; }
@@ -1189,7 +1189,7 @@ namespace GeZi
         /// <para>
         /// 🚨🚨 2026-11-01 修「重启后续传不动、账号一直显示未登录」：
         /// 续传框是模态的（<c>ShowDialog</c>），一弹出就接管消息泵；而自动登录的
-        /// 续体排在普通优先级上，模态框不关就一直排队 → <c>_client</c> 始终是 null。
+        /// 续体排在普通优先级上，模态框不关就一直排队 → <c>_panAccount.Client</c> 始终是 null。
         /// 于是界面显示「未登录」、续传拿不到登录态、点「继续下载」毫无反应。
         /// 用户关掉软件重开时不再弹续传框，登录得以跑完，所以「重开一次反而显示已登录」。
         /// </para>
@@ -1201,7 +1201,7 @@ namespace GeZi
         /// </summary>
         private async Task WaitStartupLoginBeforePendingAsync()
         {
-            var t = _startupLoginTask;
+            var t = _panAccount.StartupLoginTask;
             if (t == null || t.IsCompleted)
                 return;
 
@@ -1245,13 +1245,13 @@ namespace GeZi
         /// </summary>
         private async Task<QuarkClient> EnsureClientForResumeAsync()
         {
-            // 分享用的是独立客户端（_share.Client）：当前账号不是夸克时 _client 可能是 null
+            // 分享用的是独立客户端（_share.Client）：当前账号不是夸克时 _panAccount.Client 可能是 null
             // 或者是 UC 的客户端，拿它去刷夸克分享的 stoken 会失败。
             if (_share.Client != null) return _share.Client;
-            if (_client != null) return _client;
+            if (_panAccount.Client != null) return _panAccount.Client;
 
             LogDetail("续传需要登录态，正在等待自动登录完成…");
-            var t = _startupLoginTask;
+            var t = _panAccount.StartupLoginTask;
             if (t != null && !t.IsCompleted)
             {
                 // 🚨 2026-11-01：原来这里是 WhenAny(t, Delay(15000)) —— 15 秒一到
@@ -1261,15 +1261,15 @@ namespace GeZi
                 //   （登录自身有超时兜底，不会无限挂）。
                 try { await t.ConfigureAwait(true); } catch { }
             }
-            if (_client != null)
+            if (_panAccount.Client != null)
             {
                 LogDetail("自动登录已完成，开始续传。");
-                return _client;
+                return _panAccount.Client;
             }
 
             // 兜底前先看一眼四家实例缓存：里面可能是 keepalive 过的**活**实例，
             // 比配置快照新得多（__puus 约 3 小时轮换，快照早晚过期 → 403）。
-            var cachedLive = TryGetLiveQuarkClient(_activeKind);
+            var cachedLive = TryGetLiveQuarkClient(_panAccount.ActiveKind);
             if (cachedLive != null)
             {
                 LogDetail("自动登录尚未完成，已复用缓存里的活客户端开始续传。");
@@ -1281,7 +1281,7 @@ namespace GeZi
             //   直接用会签出无效直链 → CDN 403。
             if (OwnIsQuarkLike)
             {
-                var fresh = await EnsureLiveQuarkClientAsync(_activeKind, CancellationToken.None)
+                var fresh = await EnsureLiveQuarkClientAsync(_panAccount.ActiveKind, CancellationToken.None)
                     .ConfigureAwait(true);
                 if (fresh != null)
                 {
@@ -1299,7 +1299,7 @@ namespace GeZi
                 try
                 {
                     LogDetail("自动登录尚未完成，已直接用保存的登录态开始续传。");
-                    return new QuarkClient(_settings.Cookie, _activeKind);
+                    return new QuarkClient(_settings.Cookie, _panAccount.ActiveKind);
                 }
                 catch (Exception ex)
                 {
@@ -1314,7 +1314,7 @@ namespace GeZi
         /// 用**设置里保存的**夸克/UC 登录态现建一个客户端（续传兜底用）。
         /// <para>
         /// 为什么需要它：续传的那条任务属于「哪个网盘」由记录里的 <c>PanKindValue</c>
-        /// 决定，而当前登录的账号可能是另一家。原来的代码只看全局 <c>_client</c>，
+        /// 决定，而当前登录的账号可能是另一家。原来的代码只看全局 <c>_panAccount.Client</c>，
         /// 一旦当前登录的是阿里/迅雷，夸克分享的续传就会被判成"没登录"直接跳过 ——
         /// 用户看到的正是「明明账号都在，就是不动」。
         /// </para>
@@ -1331,7 +1331,7 @@ namespace GeZi
         private QuarkClient TryBuildQuarkClientFor(PanKind kind)
         {
             // 🚨🚨 2026-11-02 修「UC 续传必 403」的核心：
-            //   优先返回**活客户端**（全局 _client / 四家实例缓存），
+            //   优先返回**活客户端**（全局 _panAccount.Client / 四家实例缓存），
             //   它们的 Cookie 是 keepalive 自动轮换过的；
             //   只有当哪都找不到时才退而从配置快照新建一个。
             //
@@ -1359,7 +1359,7 @@ namespace GeZi
         /// 取「这一家网盘的**活**夸克系客户端」—— 全局的或四家实例缓存里的。
         /// <para>
         /// 🚨 为什么必须要它：手动下载能成、续传却 403，根因就是**用了哪个客户端**。
-        /// 手动下载走全局 <c>_client</c>（跑过 KeepAlive、<c>__puus</c> 被自动轮换，令牌始终新鲜）；
+        /// 手动下载走全局 <c>_panAccount.Client</c>（跑过 KeepAlive、<c>__puus</c> 被自动轮换，令牌始终新鲜）；
         /// 续传原来从 <c>_settings.UcCookie</c> 现建 —— 那是**配置文件里的快照**，
         /// 而 UC/夸克的 <c>__puus</c> 约 3 小时轮换一次，快照早晚过期 → 服务端签的直链无效 → CDN 403。
         /// </para>
@@ -1372,10 +1372,10 @@ namespace GeZi
             if (kind != PanKind.Quark && kind != PanKind.Uc) return null;
             try
             {
-                if (_client != null && _client.Kind == kind) return _client;
+                if (_panAccount.Client != null && _panAccount.Client.Kind == kind) return _panAccount.Client;
                 if (_share.Client != null && _share.Client.Kind == kind) return _share.Client;
                 QuarkClient cached;
-                if (_quarkCache.TryGetValue(kind, out cached) && cached != null)
+                if (_panAccount.QuarkCache.TryGetValue(kind, out cached) && cached != null)
                     return cached;
             }
             catch (Exception ex)
@@ -1394,7 +1394,7 @@ namespace GeZi
         /// <para>
         /// 上一轮我只加了 TryGetLiveQuarkClient「去找活客户端」，
         /// 但用户机器上启动时自动登录的是**夸克**（日志：正在自动登录（夸克网盘）→ 登录成功: 雨过晴），
-        /// 于是 _client.Kind == Quark、缓存里也没有 UC 实例 → 找不到 →
+        /// 于是 _panAccount.Client.Kind == Quark、缓存里也没有 UC 实例 → 找不到 →
         /// 又退回 new QuarkClient(_settings.UcCookie, Uc) 这个**配置快照**，
         /// 而快照里的 __puus 早过期了 → CDN 403 照旧。
         /// **「找得到就用」不等于「没有就建一个能用的」**，这是上一轮没想透的地方。
@@ -1402,7 +1402,7 @@ namespace GeZi
         /// <para>
         /// 现在的做法：按 kind 从设置里取**该家自己的** Cookie 建客户端，
         /// 先 ValidateAsync 探活（它会走 RefreshPuusAsync 把 __puus 换成新的），
-        /// 建好后放进 _quarkCache 供后续复用。探活失败也照样返回 ——
+        /// 建好后放进 _panAccount.QuarkCache 供后续复用。探活失败也照样返回 ——
         /// 取直链只需要 Cookie，校验失败不代表取链一定失败，不能因为探活失败就整条放弃。
         /// </para>
         /// </summary>
@@ -1471,8 +1471,8 @@ namespace GeZi
                         + " 出错（仍继续尝试取链）：" + ex.Message);
                 }
                 // 放进缓存，同一批续传里的其它任务直接复用，不必每条都新建。
-                if (!_quarkCache.ContainsKey(kind))
-                    _quarkCache[kind] = made;
+                if (!_panAccount.QuarkCache.ContainsKey(kind))
+                    _panAccount.QuarkCache[kind] = made;
                 return made;
             }
             catch (Exception ex)
@@ -1493,9 +1493,9 @@ namespace GeZi
         private bool IsBorrowedQuarkClient(QuarkClient c)
         {
             if (c == null) return false;
-            if (ReferenceEquals(c, _client)) return true;
+            if (ReferenceEquals(c, _panAccount.Client)) return true;
             if (ReferenceEquals(c, _share.Client)) return true;
-            foreach (var kv in _quarkCache)
+            foreach (var kv in _panAccount.QuarkCache)
                 if (ReferenceEquals(kv.Value, c)) return true;
             return false;
         }
@@ -1506,7 +1506,7 @@ namespace GeZi
             try
             {
                 // 优先当前账号那家（夸克/UC 各存各的 Cookie，不能混用）。
-                if (_activeKind == PanKind.Uc && !string.IsNullOrEmpty(_settings.UcCookie))
+                if (_panAccount.ActiveKind == PanKind.Uc && !string.IsNullOrEmpty(_settings.UcCookie))
                     return new QuarkClient(_settings.UcCookie, PanKind.Uc);
                 if (!string.IsNullOrEmpty(_settings.Cookie))
                     return new QuarkClient(_settings.Cookie, PanKind.Quark);
@@ -1560,14 +1560,14 @@ namespace GeZi
             // 若直接用字段，换的那一刻可能在途请求会被 Dispose 掉。
             var clients = new ResumeClientRef(await EnsureClientForResumeAsync());
             // ⚠️ 判据是「任意一家登录了」而不是「夸克客户端拿到了」：
-            //    阿里/迅雷账号下 _client 恒为 null（走 _ownProvider），
+            //    阿里/迅雷账号下 _panAccount.Client 恒为 null（走 _panAccount.OwnProvider），
             //    用 clients.Value == null 判会让这两家的续传永远进不来。
             //
             // 🚨🚨 2026-11-04 补充说明（UC 续传 403 的现场）：
             //   这里拿到的 clients.Value 只是「**当前登录账号**的客户端」，**不是**「这条任务所属网盘的」。
             //   实测日志：22:57:47 在 UC 网盘下正常新建下载成功；
             //   22:57:57 自动登录切成迅雷 → 22:58:02 点续传时
-            //   EnsureClientForResumeAsync() 返回的是**迅雷**路径（_client 为 null），
+            //   EnsureClientForResumeAsync() 返回的是**迅雷**路径（_panAccount.Client 为 null），
             //   而这条任务的 PanKindValue = 1（UC）。
             //   真正的取链在下面 `else` 分支里会按 kind 重新调 EnsureLiveQuarkClientAsync，
             //   所以 clients.Value 拿错不会直接导致失败 —— 但 `PendingDownloadCookie(kind, clients.Value)`
@@ -1950,7 +1950,7 @@ namespace GeZi
                 //   条件写的是 p.PanKindValue != 0，把 **UC（=1）也卷进来了**，
                 //   于是 UC 任务被送去 UcDriveClient 取链。
                 //   但 UC 在数据层**与夸克同源**：正常下载走 OwnLinksAsync →
-                //   _client.GetDownloadAsync（QuarkClient 链路），
+                //   _panAccount.Client.GetDownloadAsync（QuarkClient 链路），
                 //   UcDriveClient 取到的直链与那套不是一回事 → CDN 必然 403。
                 //   ⚠️ 我在**下载中换链**那条路（RefreshLinkAsyncForPending）已经改对了，
                 //      但**重启后续传这条路漏了** —— 同一个 bug 只修了一半。
@@ -2033,7 +2033,7 @@ namespace GeZi
                     if (byKind != null)
                     {
                         // ⚠️ 只在「clients.Value 是我们自己建的临时实例」时才 Dispose，
-                        //    **绝不能** Dispose 全局 _client / _share.Client / 四家缓存 ——
+                        //    **绝不能** Dispose 全局 _panAccount.Client / _share.Client / 四家缓存 ——
                         //    那会让整个会话失效，用户得重新登录。
                         //    TryBuildQuarkClientFor 现在会**优先返回借来的活实例**，
                         //    所以判据必须是 IsBorrowedQuarkClient 而不是逐个 ReferenceEquals
@@ -2356,7 +2356,7 @@ namespace GeZi
                 //   于是 UC 任务被送去 RefreshOwnLinkForPendingAsync →
                 //   PanProviderRegistry.Create(Uc) → UcDriveClient。
                 //   但 UC 在数据层**与夸克同源**：正常下载走的是
-                //   OwnLinksAsync → _client.GetDownloadAsync（QuarkClient 链路），
+                //   OwnLinksAsync → _panAccount.Client.GetDownloadAsync（QuarkClient 链路），
                 //   _share.Provider 对 UC **恒为 null**。
                 //   拿 UcDriveClient 取到的直链与 QuarkClient 那套不是一回事，
                 //   请求 CDN 必然 403（日志：直链HTTP 403 签名过期/防盗链，重试 2 次后失败）。
@@ -2403,12 +2403,12 @@ namespace GeZi
                 };
 
                 // 🚨 2026-11-02：夸克/UC 的自有网盘任务，必须用**网盘类型匹配**的客户端取链。
-                //   OwnLinksAsync 内部用的是全局 _client —— 续传时它可能是「当前登录的那家」，
+                //   OwnLinksAsync 内部用的是全局 _panAccount.Client —— 续传时它可能是「当前登录的那家」，
                 //   与这条任务的 PanKind 不一定一致（例如登录夸克、续传 UC 任务）。
                 //   拿错 Cookie 请求 CDN 会 401/403，症状和「直链过期」一模一样，极难分辨。
                 // 🚨🚨 2026-11-02 修「手动下载能成、续传 403」的真正根因：
                 //
-                //   手动下载走 OwnLinksAsync → **_client.GetDownloadAsync** —— 那是**全局活客户端**：
+                //   手动下载走 OwnLinksAsync → **_panAccount.Client.GetDownloadAsync** —— 那是**全局活客户端**：
                 //   它启动过 KeepAlive、`__puus` 被 RefreshPuusAsync 自动轮换过，Cookie 始终是最新的。
                 //
                 //   而续传原来走 TryBuildQuarkClientFor → `new QuarkClient(_settings.UcCookie, ...)`，
@@ -2424,7 +2424,7 @@ namespace GeZi
                     var kind2 = (PanKind)p.PanKind;
 
                     // ① 优先复用全局客户端（令牌是活的，和手动下载同一条路）
-                    var live = _client;
+                    var live = _panAccount.Client;
                     if (live != null && live.Kind == kind2)
                     {
                         try
@@ -2454,7 +2454,7 @@ namespace GeZi
                     //       改用 EnsureLiveQuarkClientAsync（会先 ValidateAsync 触发
                     //       RefreshPuusAsync 换新令牌）。
                     //    ② 原来 finally 里**无条件 Dispose(byKind)** —— 而 TryBuildQuarkClientFor
-                    //       现在会优先返回**借来的**活实例（_client / _share.Client / _quarkCache），
+                    //       现在会优先返回**借来的**活实例（_panAccount.Client / _share.Client / _panAccount.QuarkCache），
                     //       无条件 Dispose 等于把全局会话弄死，用户必须重新登录。
                     //       这是上一轮我引入的回归，必须用 IsBorrowedQuarkClient 判据挡住。
                     var byKind = await EnsureLiveQuarkClientAsync(kind2, ct).ConfigureAwait(false);
@@ -2698,8 +2698,8 @@ namespace GeZi
                 // 夸克/UC：__pus 是长期登录态（不轮换），StableCookieFingerprint 能提取稳定指纹。
                 //
                 // 🚨 2026-11-22：必须取**这家网盘自己的**客户端（ClientForKind）。
-                //   原来走 PanCredentialFor → 夸克分支优先 `_client.CookieStr`，
-                //   而 `_client` 是"当前正在浏览那一家"的实例 —— 浏览 UC 时去算夸克指纹，
+                //   原来走 PanCredentialFor → 夸克分支优先 `_panAccount.Client.CookieStr`，
+                //   而 `_panAccount.Client` 是"当前正在浏览那一家"的实例 —— 浏览 UC 时去算夸克指纹，
                 //   拿到的是 UC 的 Cookie，指纹直接错掉：
                 //   ① 续传被误判成「换了账号」；② AccountTag 打错，好的续传也救不回来。
                 var ownClient = ClientForKind(kind);
