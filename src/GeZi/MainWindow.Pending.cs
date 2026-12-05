@@ -1857,10 +1857,16 @@ namespace GeZi
                             }
                             // 2026-12-04：把 45 秒预算真正传进去（以前没有 ct 参数，夸克会话
                             // 又是无限超时，这条预算形同虚设 —— 单条任务最坏要等几分钟）。
-                            var links = await client.GetDownloadAsync(
-                                new List<string> { p.Fid }, false, linkCts.Token);
-                            var hit = links?.FirstOrDefault(l => !string.IsNullOrEmpty(l.DownloadUrl));
-                            url = hit?.DownloadUrl;
+                            var ownTarget = new List<LinkTarget>
+                            {
+                                new LinkTarget { Fid = p.Fid, Token = p.Token ?? "", Name = p.Name },
+                            };
+                            // ⚠️ 这里**不写** ConfigureAwait(false)：本方法后面还要读 _settings、
+                            //    写 p.Size、打界面日志，续体必须回到 UI 线程（与改造前一致）。
+                            var links = await LinkFetchGateway
+                                .FetchQuarkOwnAsync(client, ownTarget, linkCts.Token);
+                            var hit = LinkPick.FirstUsable(links);
+                            url = hit == null ? null : hit.DownloadUrl;
 
                             // 🚨🚨 2026-11-02 修「Size=0 的任务永远只有 4 条线程」：
                             //   根因：PendingTask.Size 是**下载时**从进度回调拿的，
