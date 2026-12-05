@@ -1564,21 +1564,21 @@ namespace GeZi
             //   ③ 确实没有登录态才明确弹框告知（而不是静默放弃）。
             // 注意用的是**局部** client：自动登录完成时会换掉全局客户端，
             // 若直接用字段，换的那一刻可能在途请求会被 Dispose 掉。
-            var client = await EnsureClientForResumeAsync();
+            var clients = new ResumeClientRef(await EnsureClientForResumeAsync());
             // ⚠️ 判据是「任意一家登录了」而不是「夸克客户端拿到了」：
             //    阿里/迅雷账号下 _client 恒为 null（走 _ownProvider），
-            //    用 client == null 判会让这两家的续传永远进不来。
+            //    用 clients.Value == null 判会让这两家的续传永远进不来。
             //
             // 🚨🚨 2026-11-04 补充说明（UC 续传 403 的现场）：
-            //   这里拿到的 client 只是「**当前登录账号**的客户端」，**不是**「这条任务所属网盘的」。
+            //   这里拿到的 clients.Value 只是「**当前登录账号**的客户端」，**不是**「这条任务所属网盘的」。
             //   实测日志：22:57:47 在 UC 网盘下正常新建下载成功；
             //   22:57:57 自动登录切成迅雷 → 22:58:02 点续传时
             //   EnsureClientForResumeAsync() 返回的是**迅雷**路径（_client 为 null），
             //   而这条任务的 PanKindValue = 1（UC）。
             //   真正的取链在下面 `else` 分支里会按 kind 重新调 EnsureLiveQuarkClientAsync，
-            //   所以 client 拿错不会直接导致失败 —— 但 `PendingDownloadCookie(kind, client)`
+            //   所以 clients.Value 拿错不会直接导致失败 —— 但 `PendingDownloadCookie(kind, clients.Value)`
             //   会用到它，必须保证传进去的是**同 kind** 的实例（见该方法的实现）。
-            if (client == null && !IsLoggedInAny)
+            if (clients.Value == null && !IsLoggedInAny)
             {
                 NoticeNeedLogin("续传需要先登录，进度记录都在，登录后继续即可");
                 return;
@@ -1774,9 +1774,9 @@ namespace GeZi
                             // 全局客户端可能是 null（登录失败、或当前登录的是阿里/迅雷），
                             // 这时用**保存的夸克 Cookie** 现建一个局部客户端再试 ——
                             // 拿不到才放弃，且放弃时明确告知原因（不再静默跳过）。
-                            if (client == null)
-                                client = TryBuildQuarkClientFromSettings();
-                            if (client == null)
+                            if (clients.Value == null)
+                                clients.Value = TryBuildQuarkClientFromSettings();
+                            if (clients.Value == null)
                             {
                                 Log("[" + p.Name + "] 这条是夸克分享，需要夸克登录态才能续传，已跳过。");
                                 NoticeNeedLogin("这条是夸克分享，需要夸克登录态才能续传", false);
@@ -1794,7 +1794,7 @@ namespace GeZi
                             // 交给 GetShareLinkWithReResolveAsync：旧凭证失败就自动重解析分享
                             // （换新 stoken + 新 share_fid_token）再试 —— 用户点一次续传即自愈。
                             url = await GetShareLinkWithReResolveAsync(
-                                client, p.Fid, p.Token, p.PwdId, p.Stoken, p.Passcode,
+                                clients.Value, p.Fid, p.Token, p.PwdId, p.Stoken, p.Passcode,
                                 p.StartFid, p.ShareRelDir,
                                 (freshStoken, freshToken) =>
                                 {
@@ -1809,9 +1809,9 @@ namespace GeZi
                         {
                             // 夸克系（夸克 / UC）的**自有网盘**任务。
                             // 2026-11-01：优先用「网盘类型与这条任务一致」的客户端 ——
-                            //   client 可能是当前登录的另一家（比如登录 UC 去续夸克任务），
+                            //   clients.Value 可能是当前登录的另一家（比如登录 UC 去续夸克任务），
                             //   拿错客户端请求会 401/403，症状同样是"取链失败"。
-                            if (client == null || client.Kind != kind)
+                            if (clients.Value == null || clients.Value.Kind != kind)
                             {
                                 // 🚨 2026-11-02：这里必须用**异步探活版**。
                                 //   原来用同步的 TryBuildQuarkClientFor → 找不到活客户端时
@@ -1828,21 +1828,21 @@ namespace GeZi
                                                  .ConfigureAwait(false);
                                 if (byKind != null)
                                 {
-                                    // ⚠️ 只在「client 是我们自己建的临时实例」时才 Dispose，
+                                    // ⚠️ 只在「clients.Value 是我们自己建的临时实例」时才 Dispose，
                                     //    **绝不能** Dispose 全局 _client / _shareClient / 四家缓存 ——
                                     //    那会让整个会话失效，用户得重新登录。
                                     //    TryBuildQuarkClientFor 现在会**优先返回借来的活实例**，
                                     //    所以判据必须是 IsBorrowedQuarkClient 而不是逐个 ReferenceEquals
                                     //    （缓存里的实例原来漏判了）。
-                                    var oldClient = client;
-                                    client = byKind;
+                                    var oldClient = clients.Value;
+                                    clients.Value = byKind;
                                     if (oldClient != null && !IsBorrowedQuarkClient(oldClient))
                                     {
-                                        try { oldClient.Dispose(); } catch { /* 换到按账号建的客户端后释放旧临时实例；Dispose 失败不影响 client 已指向 byKind，借来的实例另有 IsBorrowedQuarkClient 保护。 */ }
+                                        try { oldClient.Dispose(); } catch { /* 换到按账号建的客户端后释放旧临时实例；Dispose 失败不影响 clients.Value 已指向 byKind，借来的实例另有 IsBorrowedQuarkClient 保护。 */ }
                                     }
                                 }
                             }
-                            if (client == null)
+                            if (clients.Value == null)
                             {
                                 Log("[" + p.Name + "] 需要 " + PanUrlParser.DisplayNameOf(kind)
                                     + " 登录态才能续传，已跳过。");
@@ -1864,7 +1864,7 @@ namespace GeZi
                             // ⚠️ 这里**不写** ConfigureAwait(false)：本方法后面还要读 _settings、
                             //    写 p.Size、打界面日志，续体必须回到 UI 线程（与改造前一致）。
                             var links = await LinkFetchGateway
-                                .FetchQuarkOwnAsync(client, ownTarget, linkCts.Token);
+                                .FetchQuarkOwnAsync(clients.Value, ownTarget, linkCts.Token);
                             var hit = LinkPick.FirstUsable(links);
                             url = hit == null ? null : hit.DownloadUrl;
 
@@ -1892,7 +1892,7 @@ namespace GeZi
 
                         // 快照兜底 + 建 job 全在 BuildResumeJob 里（同步、无 await，线程落点不变）。
                         // 返回 null 的唯一语义：直链和存量快照都为空 —— 这时才算这条失败。
-                        DownloadJob job = BuildResumeJob(p, url, myAlloc, policy, client, kind, knownSizes);
+                        DownloadJob job = BuildResumeJob(p, url, myAlloc, policy, clients.Value, kind, knownSizes);
                         if (job == null)
                         {
                             Log("[" + p.Name + "] 续传取链失败（可能分享已失效或需要重新解析）。");
@@ -2474,6 +2474,22 @@ namespace GeZi
         /// 重登一遍当然还是失败。现在按真实原因分开说。
         /// </para>
         /// </summary>
+        /// <summary>
+        /// 续传批次持有的客户端引用：允许被换成「按网盘探活后的临时实例」，
+        /// 并保留「借来的实例（全局/缓存里的）绝不 Dispose」这条规则 ——
+        /// 它对应过「续传把全局会话弄死、用户必须重新登录」的事故。
+        /// </summary>
+        private sealed class ResumeClientRef
+        {
+            public QuarkClient Value;
+
+            public ResumeClientRef(QuarkClient value)
+            {
+                Value = value;
+            }
+        }
+
+
         private sealed class SkippedResume
         {
             public string Name;
