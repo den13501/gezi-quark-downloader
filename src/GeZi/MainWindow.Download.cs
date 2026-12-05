@@ -2982,14 +2982,16 @@ namespace GeZi
         /// 让上层按原逻辑提示）。
         /// </summary>
         /// <param name="client">取链用的客户端（续传路径可能是局部 client，不能假设是 _client）。</param>
-        /// <param name="fid">分享内文件 fid（分享内稳定不变，重解析后仍用它定位）。</param>
-        /// <param name="token">share_fid_token。</param>
-        /// <param name="pwdId">分享 ID。</param>
-        /// <param name="stoken">分享凭证。</param>
-        /// <param name="passcode">提取码；无码分享为空串/null。</param>
-        /// <param name="startFid">分享进入目录 fid（普通分享为 "0"）。</param>
-        /// <param name="shareRelDir">文件在分享内的完整相对目录（相对 startFid；"" = 进入目录本身）。</param>
-        /// <param name="onReResolved">重解析成功时回调，把 (新 stoken, 新 token) 写回调用方记录。</param>
+        /// <summary>
+        /// 取一个分享内文件的直链（UI 侧包装）。
+        ///
+        /// <para>
+        /// 2026-12-05：真正的编排（先试 → 重解析 → 再试）已下沉到
+        /// <see cref="QuarkClient.ResolveShareLinkAsync"/> —— 那是夸克协议专有的流程，不属于界面。
+        /// 这里只剩两件事：把 UI 的 <c>LogDetail</c> 接到 <c>note</c> 上，以及打首尾两句总结文案
+        /// （文案、出现顺序与下沉前逐字一致）。
+        /// </para>
+        /// </summary>
         /// <returns>直链；彻底失败返回 null（调用方按原逻辑提示"需重新解析分享"）。</returns>
         private async Task<string> GetShareLinkWithReResolveAsync(
             QuarkClient client, string fid, string token, string pwdId, string stoken,
@@ -2999,53 +3001,21 @@ namespace GeZi
             if (client == null || string.IsNullOrEmpty(fid) || string.IsNullOrEmpty(pwdId))
                 return null;
 
-            // ① 先用现有凭据试一次 —— 绝大多数情况这一步就成，不值得惊动重解析
-            string url = await TryShareDownloadAsync(client, fid, token, pwdId, stoken).ConfigureAwait(false);
-            if (url != null)
-                return url;
+            var res = await client.ResolveShareLinkAsync(
+                fid, token, pwdId, stoken, passcode, startFid, shareRelDir,
+                onReResolved, LogDetail, ct).ConfigureAwait(false);
 
-            ct.ThrowIfCancellationRequested();
-
-            // ② 自动重解析：换新 stoken + 新 share_fid_token
-            //    （async 方法不能用 out 参数，用 Tuple 回传：Item1 = 新 stoken，Item2 = 新 token）
-            var fresh = await TryReResolveShareTokenAsync(
-                client, pwdId, passcode, startFid, shareRelDir, fid, ct).ConfigureAwait(false);
-            if (fresh == null)
+            if (res == null || res.Url == null)
             {
-                LogDetail("分享直链获取失败，自动重新解析分享也没有成功（分享可能已被取消、删除或改了提取码）。");
+                // 重解析成功但第二次取链还是失败 → 静默返回 null（onReResolved 已经把新凭据写回）
+                if (res != null && !res.ReResolved)
+                    LogDetail("分享直链获取失败，自动重新解析分享也没有成功（分享可能已被取消、删除或改了提取码）。");
                 return null;
             }
 
-            if (onReResolved != null)
-                onReResolved(fresh.Item1, fresh.Item2);
-
-            // ③ 用新凭据再取一次
-            url = await TryShareDownloadAsync(client, fid, fresh.Item2, pwdId, fresh.Item1).ConfigureAwait(false);
-            if (url != null)
+            if (res.ReResolved)
                 LogDetail("分享凭证已过期，已自动重新解析分享并拿到新直链。");
-            return url;
-        }
-
-
-        /// <summary>取分享直链；吞掉一切接口异常，失败只返回 null（由上层决定提示文案）。</summary>
-        private async Task<string> TryShareDownloadAsync(
-            QuarkClient client, string fid, string token, string pwdId, string stoken)
-        {
-            try
-            {
-                var links = await client.GetShareDownloadAsync(
-                    new List<string> { fid },
-                    new List<string> { token ?? "" },
-                    pwdId, stoken).ConfigureAwait(false);
-                return links == null
-                    ? null
-                    : links.FirstOrDefault(l => !string.IsNullOrEmpty(l.DownloadUrl)).DownloadUrl;
-            }
-            catch (Exception ex)
-            {
-                LogDetail("获取分享直链失败: " + ex.Message);
-                return null;
-            }
+            return res.Url;
         }
 
 

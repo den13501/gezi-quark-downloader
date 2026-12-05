@@ -34,7 +34,7 @@ namespace GeZi.Providers.Quark
     /// 不依赖 CookieContainer 的域名匹配，避免跨域 Cookie 丢失。
     /// JSON 用框架自带的 JavaScriptSerializer（零外部依赖，可离线编译）。
     /// </summary>
-    public class QuarkClient : IDisposable
+    public partial class QuarkClient : IDisposable
     {
         private readonly QuarkSession _session;
         private string _accountSig;

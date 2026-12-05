@@ -2058,32 +2058,6 @@ namespace GeZi
 
 
         /// <summary>
-        /// 在分享的一个目录里**逐页**找第一个满足条件的条目，找到即停。
-        /// 用一页一页的 <see cref="QuarkClient.ShareDetailPageAsync"/> 而不是整目录
-        /// 拉完的 <see cref="QuarkClient.ShareDetailAsync"/>：目标文件常在靠前的页，
-        /// 逐页找能少拉几十页（几千项的分享整目录拉完要十几秒）。
-        /// </summary>
-        private async Task<QuarkFileEntry> FindShareEntryAsync(
-            QuarkClient client, string pwdId, string stoken, string pdirFid,
-            Func<QuarkFileEntry, bool> pred, CancellationToken ct)
-        {
-            for (int page = 1; page <= 200; page++)   // 200 页兜底，与 ShareDetailAsync 一致
-            {
-                ct.ThrowIfCancellationRequested();
-                var dir = await client.ShareDetailPageAsync(pwdId, stoken, pdirFid, page).ConfigureAwait(false);
-                if (dir == null || dir.Items == null)
-                    return null;
-                foreach (var e in dir.Items)
-                    if (pred(e))
-                        return e;
-                if (!dir.HasMore)
-                    break;
-            }
-            return null;
-        }
-
-
-        /// <summary>
         /// 把当前视觉树抓成位图。
         /// ⚠️ 用 RenderTargetBitmap（同步绘制视觉树），不用屏幕截图 ——
         ///    不会把别的程序拍进来，也不受窗口遮挡/最小化影响。

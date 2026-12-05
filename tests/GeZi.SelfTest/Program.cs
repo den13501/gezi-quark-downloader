@@ -137,6 +137,7 @@ namespace GeZi.SelfTest
         Run("log_classify", TestLogClassify);
         Run("download_policy", TestDownloadPolicy);
         Run("resume_route_policy", TestResumeRoutePolicy);
+        Run("share_rel_path", TestShareRelPath);
         Run("link_age_preswitch", TestLinkAgePreswitch);
         Run("pack_redact", TestPackRedactor);
         Run("h2_connections", TestH2Connections);
@@ -5769,6 +5770,37 @@ namespace GeZi.SelfTest
                     new System.Collections.Generic.List<string> { "a", "", "b" }).PartsDirsKnown.Length == 2,
                 "历史分片目录深拷贝且丢掉空项");
         }
+
+        /// <summary>
+        /// 分享内相对目录切段（2026-12-05 从 MainWindow.TryReResolveShareTokenAsync 抽出的纯函数）。
+        /// 断言钉住「重解析时怎么沿路径下钻」的语义：顺手 trim 空格、或把正斜杠当普通字符，
+        /// 都会让带首尾空格 / 用正斜杠书写的分享路径找不到目录。
+        /// </summary>
+        private static void TestShareRelPath()
+        {
+            Check("shareresolve.path_null", ShareRelPath.Segments(null).Length == 0, "null → 空");
+            Check("shareresolve.path_empty", ShareRelPath.Segments("").Length == 0, "空串 → 空");
+            Check("shareresolve.path_slashes_only",
+                ShareRelPath.Segments("\\\\").Length == 0
+                && ShareRelPath.Segments("//").Length == 0,
+                "纯斜杠（反斜杠两种书写 + 正斜杠）→ 空");
+
+            string[] ab = ShareRelPath.Segments("a/b");
+            Check("shareresolve.path_forward_slash",
+                ab.Length == 2 && ab[0] == "a" && ab[1] == "b",
+                "正斜杠要当分隔符：a/b → [a,b]");
+
+            string[] bc = ShareRelPath.Segments("a\\b\\");
+            Check("shareresolve.path_trailing_backslash",
+                bc.Length == 2 && bc[0] == "a" && bc[1] == "b",
+                "首尾反斜杠要 Trim 掉：a\\b\\ → [a,b]");
+
+            string[] spaced = ShareRelPath.Segments(" a /b");
+            Check("shareresolve.path_keeps_inner_space",
+                spaced.Length == 2 && spaced[0] == " a " && spaced[1] == "b",
+                "段内空格必须保留（分享里的目录名可以带首尾空格，trim 了就永远找不到）");
+        }
+
 
         /// <summary>
         /// 续传分派（2026-12-05）：这段 if/else 原来埋在 602 行的方法里，四个分支

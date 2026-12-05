@@ -404,62 +404,6 @@ namespace GeZi
 
 
         /// <summary>
-        /// 重新解析分享：申请新 stoken → 从 startFid 起沿 shareRelDir 逐级进目录 →
-        /// 在最终目录里**按 fid** 找到目标文件的**新** share_fid_token。
-        /// 按 fid 匹配而不是按名字：fid 在分享内不变，比文件名可靠。
-        /// </summary>
-        /// <returns>null = 失败；否则 Item1 = 新 stoken，Item2 = 新 share_fid_token。
-        /// 用 Tuple 而不是 out 参数：async 方法不允许 ref/out。</returns>
-        private async Task<Tuple<string, string>> TryReResolveShareTokenAsync(
-            QuarkClient client, string pwdId, string passcode, string startFid,
-            string shareRelDir, string fid, CancellationToken ct)
-        {
-            try
-            {
-                // ① 重新申请分享凭证（分享取消/改密码都会在这一步失败）
-                string stoken = await client.GetStokenAsync(pwdId, passcode ?? "").ConfigureAwait(false);
-                if (string.IsNullOrEmpty(stoken))
-                    return null;
-
-                // ② 从进入目录开始，沿完整相对路径逐级下钻。
-                //    名字匹配做两手准备：_pathList 里存的是目录原名，而 RelDir 系列
-                //    字段是 SanitizeFileName 规范化过的，原名带非法字符时两者不同。
-                string pdirFid = string.IsNullOrEmpty(startFid) ? "0" : startFid;
-                string rel = (shareRelDir ?? "").Replace('/', '\\').Trim('\\');
-                if (rel.Length > 0)
-                {
-                    foreach (string seg in rel.Split('\\'))
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        if (seg.Length == 0)
-                            continue;
-                        var dir = await FindShareEntryAsync(client, pwdId, stoken, pdirFid,
-                            e => e.IsDir
-                                 && (e.Name == seg || PathUtil.SanitizeFileName(e.Name) == seg),
-                            ct).ConfigureAwait(false);
-                        if (dir == null)
-                            return null;   // 目录被改名/移动/删除 → 按路径找不到了
-                        pdirFid = dir.Fid;
-                    }
-                }
-
-                // ③ 最终目录里按 fid 定位文件，拿它的新 share_fid_token
-                var file = await FindShareEntryAsync(client, pwdId, stoken, pdirFid,
-                    e => !e.IsDir && e.Fid == fid, ct).ConfigureAwait(false);
-                if (file == null || string.IsNullOrEmpty(file.Token))
-                    return null;
-
-                return Tuple.Create(stoken, file.Token);
-            }
-            catch (Exception ex)
-            {
-                LogDetail("自动重新解析分享失败: " + ex.Message);
-                return null;
-            }
-        }
-
-
-        /// <summary>
         /// 「重新检测」—— 探测播放器。
         /// </summary>
         /// <remarks>
