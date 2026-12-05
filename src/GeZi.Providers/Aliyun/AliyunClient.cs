@@ -1354,9 +1354,11 @@ namespace GeZi.Providers.Aliyun
                 };
                 var dlRes = await PostJsonAsync(_apiBase + AliyunConstants.OwnDownloadUrlPath, dlBody,
                     _accessToken, cancel, null, _deviceId, _deviceSignature).ConfigureAwait(false);
-                string url = PanJson.AsString(PanJson.Get(dlRes, "url"));
+                string url = PickDownloadUrl(dlRes);
                 if (string.IsNullOrEmpty(url))
-                    _lastSaveError = "阿里转存成功但取自有盘直链失败：" + DescribeError(dlRes);
+                    _lastSaveError = "阿里转存成功，但服务端没给直链（url 为空，"
+                        + "file_id " + finalId + "）；该文件可能需要在官方客户端下载："
+                        + DescribeError(dlRes);
                 return (url, folderId);
             }
             catch (OperationCanceledException)
@@ -1502,6 +1504,22 @@ namespace GeZi.Providers.Aliyun
 
 
         /// <summary>取自己网盘内文件的直链。</summary>
+        /// <summary>
+        /// 从 <c>get_download_url</c> 的响应里取直链。
+        /// <para>
+        /// 2026-12-05：用户实测 1.9GB 的文件响应里 <c>url</c> 是空串但字段齐全
+        /// （size / expiration / crc64_hash 都在）。这是阿里的服务端策略，不是签名问题。
+        /// 响应里另有 <c>internal_url</c>（备用直链），能拿到就先用它 —— 比直接失败强。
+        /// </para>
+        /// </summary>
+        private static string PickDownloadUrl(object res)
+        {
+            string url = PanJson.AsString(PanJson.Get(res, "url"));
+            if (!string.IsNullOrEmpty(url)) return url;
+            return PanJson.AsString(PanJson.Get(res, "internal_url"));
+        }
+
+
         public async Task<IReadOnlyList<DownloadLink>> GetOwnDownloadLinksAsync(
             IList<PanFileEntry> files, CancellationToken cancel = default)
         {
@@ -1527,7 +1545,7 @@ namespace GeZi.Providers.Aliyun
                     var res = await PostJsonAsync(_apiBase + "/v2/file/get_download_url",
                         body, _accessToken, cancel).ConfigureAwait(false);
 
-                    string url = PanJson.AsString(PanJson.Get(res, "url"));
+                    string url = PickDownloadUrl(res);
                     if (string.IsNullOrEmpty(url))
                         return null;
 

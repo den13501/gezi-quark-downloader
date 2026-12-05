@@ -153,7 +153,7 @@ namespace GeZi
                 }
                 var sb = new StringBuilder();
                 foreach (string rec in _storedJournal) sb.AppendLine(rec);
-                File.WriteAllText(StoredJournalPath, sb.ToString(), Encoding.UTF8);
+                WriteJournalShared(StoredJournalPath, sb.ToString());
             }
             catch (Exception ex)
             {
@@ -163,6 +163,41 @@ namespace GeZi
                     + ex.GetType().Name + " " + ex.Message);
             }
         }
+
+        /// <summary>
+        /// 写转存记录文件，允许别的实例同时读，并在被写占用时短暂重试。
+        /// <para>
+        /// 2026-12-05：用户日志里出现过
+        /// <c>[转存] 恢复日志写入失败: IOException ... GeZi.cleanup.txt 正由另一进程使用</c>。
+        /// 原因是同一目录里跑了两份程序（部署区 + 测试目录），
+        /// <c>File.WriteAllText</c> 默认不允许别人同时持有句柄。
+        /// </para>
+        /// <para>
+        /// 丢一行就是一个永远没人删的云端转存文件，所以这里值得多试几次。
+        /// </para>
+        /// </summary>
+        private static void WriteJournalShared(string path, string text)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(text);
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    using (var fs = new FileStream(path, FileMode.Create, FileAccess.Write,
+                        FileShare.ReadWrite, 4096, FileOptions.None))
+                    {
+                        fs.Write(bytes, 0, bytes.Length);
+                    }
+                    return;
+                }
+                catch (IOException) when (attempt < 5)
+                {
+                    // 另一个实例正在写同一个文件；60ms 后再试，5 次都失败才交给外层记录
+                    System.Threading.Thread.Sleep(60);
+                }
+            }
+        }
+
 
         /// <summary>
         /// 把一次转存记进 item，并落盘到日志（防崩溃漏清理）。
