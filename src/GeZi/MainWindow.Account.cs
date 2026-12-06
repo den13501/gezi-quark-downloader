@@ -1877,7 +1877,11 @@ namespace GeZi
                     // 账号归属的网盘跟着这次登录走 —— 账号卡片的展示名、
                     // 「我的网盘」用的是哪家的接口，全都由它决定。
                     _panAccount.ActiveKind = kind;
-                    _panAccount.QuarkCache[kind] = client;
+                    // 2026-12-06：**不要**把当前实例也塞进 QuarkCache。
+                    //    PrewarmQuarkClient 的注释已经写明「当前激活那家不缓存」：
+                    //    同一实例两处引用会让 DropCachedPan 的 ReferenceEquals 保护失效，
+                    //    登出时 DoLogout 与 DropCachedPan 会各 Dispose 一次。
+                    //    切走时 ParkCurrentPan 会把它存进缓存，切回来照样是零网络。
                     // 保活心跳连续失败 → 登录很可能已失效。事件在后台线程上触发，
                     // 必须切回 UI 线程再动界面。
                     // ⚠️ 用固定方法而不是匿名 lambda：实例会进缓存反复复用，

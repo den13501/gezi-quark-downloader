@@ -2765,9 +2765,13 @@ namespace GeZi
             //   宁愿不说，也不许误判（红线 14）。
             if (!GeZi.Core.Support.AccountIdentity.Comparable(now, p.AccountTag)) return "";
 
+            // 2026-12-06：原来只说「另一个账号」，可很多情况其实是同一个账号重新登录/换了设备，
+            // 用户看到这句话只会觉得软件认错了。把两种可能都说清楚，并说明进度不会丢。
             string panName = PanUrlParser.DisplayNameOf((PanKind)p.PanKindValue);
-            return "这条任务是用「另一个 " + panName + " 账号」下载的，当前登录的不是同一个账号。"
-                + "换回原来的账号再试，或者重新下载（进度记录都在，不会从头下）。";
+            return "这条任务是「" + panName + "」的另一个登录状态下载的：可能是换了账号，"
+                + "也可能是同一账号重新登录/换了设备。"
+                + Environment.NewLine + Environment.NewLine
+                + "进度记录都还在，不会从头下。换回原来的账号再试，或直接重新下载都会接着续。";
         }
 
 

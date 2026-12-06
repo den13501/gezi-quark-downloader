@@ -76,6 +76,19 @@ namespace GeZi
         /// <summary>用户自己起的备注名（留空则显示昵称）。同一家网盘两个账号昵称相同时靠它区分。</summary>
         public string Remark { get; set; } = "";
 
+        /// <summary>
+        /// 接口给的**真实账号 id**（阿里 <c>user_id</c> / 迅雷 <c>sub</c>）。
+        /// <para>
+        /// 🚨 2026-12-06 修「同一个阿里账号冒出两份档案」：查重原来只比
+        /// <see cref="StableCookieFingerprint(string, string)"/>，而新档案的指纹是
+        /// 「调用方传入的 accountId → <c>aid:xxx</c>」，扫旧档案时却没传 accountId，
+        /// 阿里的 <c>rt:</c>/<c>at:</c> 凭证串里也没有 id ⇒ 旧档案只能算出 <c>raw:xxx</c>。
+        /// 两个指纹永远不相等 → 查重落空 → 「同名不同号」分支给 Key 加后缀 → 新建一份。
+        /// 现在把这个 id 一起落盘，查重时先比它，再比指纹。
+        /// </para>
+        /// </summary>
+        public string AccountId { get; set; } = "";
+
         [XmlIgnore]
         public string DisplayName => string.IsNullOrEmpty(Nick) ? Key : Nick;
 
@@ -252,6 +265,10 @@ namespace GeZi
                     //    会回退成别的字符串）都会新建一份，账号列表里就会冒出好几个
                     //    「名字不同的同一个自己」—— 实测踩过三条。
                     string fp = StableCookieFingerprint(cookie, accountId);
+                    // 真实账号 id（有就直接用；没有就从凭证串里解析，和指纹用的是同一份判据）
+                    string stableId = !string.IsNullOrEmpty(accountId)
+                        ? accountId
+                        : AccountIdOf(cookie ?? "");
                     if (!string.IsNullOrEmpty(fp))
                     {
                         try
@@ -267,6 +284,15 @@ namespace GeZi
                                     var old = LoadRaw(f);
                                     if (old == null || string.IsNullOrEmpty(old.Key))
                                         continue;
+                                    // ① 先比真实账号 id —— 阿里/迅雷的凭证串里没有 id，
+                                    //    只有这条能把「同一个账号」认出来（见 AccountProfile.AccountId 的注释）。
+                                    if (!string.IsNullOrEmpty(stableId)
+                                        && !string.IsNullOrEmpty(old.AccountId)
+                                        && string.Equals(old.AccountId, stableId, StringComparison.Ordinal))
+                                    {
+                                        key = old.Key;
+                                        break;
+                                    }
                                     string oldPlain = SecretProtector.Unprotect(old.Cookie);
                                     if (StableCookieFingerprint(oldPlain) != fp)
                                         continue;
@@ -297,7 +323,10 @@ namespace GeZi
                             {
                                 string existFp = StableCookieFingerprint(
                                     SecretProtector.Unprotect(exist.Cookie));
-                                if (!string.IsNullOrEmpty(existFp) && existFp != fp)
+                                bool sameAccountId = !string.IsNullOrEmpty(stableId)
+                                    && !string.IsNullOrEmpty(exist.AccountId)
+                                    && string.Equals(exist.AccountId, stableId, StringComparison.Ordinal);
+                                if (!sameAccountId && !string.IsNullOrEmpty(existFp) && existFp != fp)
                                 {
                                     string suffix = ShortFingerprint(fp);
                                     string candidate = key + "-" + suffix;
@@ -377,6 +406,8 @@ namespace GeZi
                         p.Nick = nick;
                     p.Cookie = SecretProtector.Protect(cookie ?? "");
                     p.PanKind = panKind;
+                    if (!string.IsNullOrEmpty(stableId))
+                        p.AccountId = stableId;
                     p.LastUsedUtc = DateTime.UtcNow;
 
                     // 主账号标记：老档案沿用原值；新档案在「本家还没有主账号」时自动补位。

@@ -176,8 +176,13 @@ namespace GeZi.Core.Support
                 else if (k == "__uid") uid = v;
                 else if (k == "ctoken") ctoken = v;
             }
-            if (!string.IsNullOrEmpty(pus)) return "pus:" + pus;
+            // 🚨 2026-12-06：**__uid 优先于 __pus**。
+            //    __uid 是账号 id —— 换设备、重新扫码都不变；__pus 是登录态，重新登录会换。
+            //    拿 __pus 当身份，同一个账号只要重登一次就被算成「换了账号」：
+            //    续传被判成「另一个账号」、账号档案也会多出一份。
+            //    两个值都有的 Cookie 里一定先取 __uid；没有 __uid 时才退回 __pus（老数据兼容）。
             if (!string.IsNullOrEmpty(uid)) return "uid:" + uid;
+            if (!string.IsNullOrEmpty(pus)) return "pus:" + pus;
             if (!string.IsNullOrEmpty(ctoken)) return "ctk:" + ctoken;
 
             string deviceId = DeviceIdFrom(credential);

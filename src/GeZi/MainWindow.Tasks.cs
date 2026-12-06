@@ -1297,7 +1297,9 @@ namespace GeZi
             {
                 Dispatcher.BeginInvoke(new Action(async () =>
                 {
-                    try { await Task.Delay(2500); } catch { /* Task.Delay 没有取消令牌，正常不会抛；即便被取消，下一行 ValidatePanSessionsAsync 仍会执行，_panAccount.PanLiveValidating 守卫保证不会重复校验。 */ }
+                    // 2026-12-06：2.5 秒 → 300ms。那 2.5 秒是为了错开开机高峰，
+                    // 现在四家已经并发验证，高峰不存在了，留着只会让「全部变绿」白等两秒多。
+                    try { await Task.Delay(300); } catch { /* Task.Delay 没有取消令牌，正常不会抛；即便被取消，下一行 ValidatePanSessionsAsync 仍会执行，_panAccount.PanLiveValidating 守卫保证不会重复校验。 */ }
                     ValidatePanSessionsAsync();
                 }));
             }
@@ -1709,6 +1711,14 @@ namespace GeZi
             if (await ActivateCachedPanAsync(kind))
                 return IsLoggedInAny && _panAccount.ActiveKind == kind;
 
+            // ⓵ 这家**有凭证、只是缓存里还没有活实例**（典型：刚启动、四家验证还没轮到它）：
+            //    按凭证直接激活、立刻载目录，**不等任何网络校验**。
+            //    原来这种情况会掉到下面的完整登录（ValidateAsync + 可能 OpenSSL 桥 +
+            //    ResolveAccountInfo + LoadDir + 容量），实测 5~6 秒；
+            //    用户连点四家就是二十多秒的"卡死"。校验改成后台跑，失败才提示过期。
+            if (await ActivateFromCredentialAsync(kind))
+                return IsLoggedInAny && _panAccount.ActiveKind == kind;
+
             // ① 优先用这家网盘的**主账号**档案
             //    （GetPrimary 找不到主账号标记时会回退「最近使用」的那一个，
             //      与原来的「取 LoadAll 第一条」行为一致，升级后不会突然切错账号）
@@ -1767,6 +1777,120 @@ namespace GeZi
             else
                 await ApplyLoginAsync(cred, kind);
             return IsLoggedInAny && _panAccount.ActiveKind == kind;
+        }
+
+        /// <summary>
+        /// 用**已保存的凭证**直接激活一家网盘，不发校验请求。
+        /// <para>
+        /// 只做「指针切换 + 载目录 + 后台校验」，是「我的网盘」切换快路径的兜底：
+        /// 缓存里没有活实例但凭证还在时，不该为切一次网盘付 5~6 秒的完整登录代价。
+        /// 身份四项（ActivePanKind/Who/AvatarUrl/CurrentAccountKey）照旧不写 —— 方案 A 不受影响。
+        /// </para>
+        /// </summary>
+        private async Task<bool> ActivateFromCredentialAsync(PanKind kind)
+        {
+            string cred = PanCredentialFor(kind);
+            if (string.IsNullOrWhiteSpace(cred))
+                return false;
+
+            try
+            {
+                if (LinkRoutePolicy.ChannelOf(kind) == LinkChannel.QuarkLike)
+                {
+                    var client = new QuarkClient(cred, kind);
+                    ParkCurrentPan();
+                    _panAccount.Client = client;
+                    _panAccount.OwnProvider = null;
+                    _panAccount.ActiveKind = kind;
+                    client.LoginExpired -= _cachedLoginExpiredHandler;
+                    client.LoginExpired += _cachedLoginExpiredHandler;
+                    client.CookieChanged -= _cachedCookieChangedHandler;
+                    client.CookieChanged += _cachedCookieChangedHandler;
+                    client.StartKeepAlive();
+                    _panAccount.LoginExpired = false;
+                }
+                else
+                {
+                    IPanProvider provider = CreateProviderFor(kind);
+                    if (provider == null || !provider.IsLoggedIn)
+                    {
+                        try { provider?.Dispose(); } catch { /* 建出来但没有登录态的 provider 直接释放，下面回退到完整登录 */ }
+                        return false;
+                    }
+                    ParkCurrentPan();
+                    _panAccount.OwnProvider = provider;
+                    _panAccount.Client = null;
+                    _panAccount.ActiveKind = kind;
+                    _panAccount.LoginExpired = false;
+                }
+
+                InvalidateAccountCaches();
+                UpdateAccountCard(PanAccountName(kind), 0, 0, kind);
+                LogDetail("已切换到 " + PanUrlParser.DisplayNameOf(kind) + "（凭证直接激活，不等校验）");
+                RememberBrowsePan(kind);
+
+                if (!ShareMode)
+                {
+                    ResetNav();
+                    await LoadDirAsync("0");
+                }
+
+                // 校验丢后台：失败只提示过期，不阻塞切换本身。
+                _ = ValidateAfterActivateAsync(kind);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                LogDetail("按凭证激活 " + PanUrlParser.DisplayNameOf(kind) + " 失败：" + ex.Message);
+                return false;
+            }
+        }
+
+        /// <summary>切换后后台补一次校验（结果只影响「已过期」提示与昵称，不影响已经完成的切换）。</summary>
+        private async Task ValidateAfterActivateAsync(PanKind kind)
+        {
+            try
+            {
+                var client = _panAccount.Client;
+                var provider = _panAccount.OwnProvider;
+                bool ok;
+                string nick = "";
+                if (client != null && _panAccount.ActiveKind == kind)
+                {
+                    var r = await client.ValidateAsync();
+                    ok = r.Item1;
+                    nick = r.Item2;
+                }
+                else if (provider != null && _panAccount.ActiveKind == kind)
+                {
+                    var r = await provider.ValidateAsync();
+                    ok = r.Item1;
+                    nick = r.Item2;
+                }
+                else
+                {
+                    return;
+                }
+
+                if (!ok)
+                {
+                    _ = Dispatcher.BeginInvoke(new Action(() =>
+                        ShowLoginExpired(PanUrlParser.DisplayNameOf(kind) + " 凭证可能已过期")));
+                    return;
+                }
+                if (!string.IsNullOrEmpty(nick))
+                {
+                    _panAccount.PanNick[kind] = nick;
+                    _ = Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        try { RefreshPanCards(); } catch { /* 卡片刷新是派生显示，失败不影响校验结论 */ }
+                    }));
+                }
+            }
+            catch (Exception ex)
+            {
+                LogDetail("切换后校验失败：" + ex.Message);
+            }
         }
 
 
@@ -2448,141 +2572,14 @@ namespace GeZi
                 var kinds = onlyKind.HasValue
                     ? new[] { onlyKind.Value }
                     : new[] { PanKind.Quark, PanKind.Uc, PanKind.Aliyun, PanKind.Xunlei };
+                // 🚨 2026-12-06：**四家并发验证**。
+                //    原来串行 await，每家 1.5~3 秒（夸克/UC 走 OpenSSL 桥更慢），
+                //    四家串起来就是用户实测的「二十秒才全部显示已登录」。
+                //    四家域名互不相干、客户端也是各建各的，并发后总耗时 = 最慢那一家。
+                var tasks = new List<Task>();
                 foreach (var kind in kinds)
-                {
-                    try
-                    {
-                        if (!HasPanCredential(kind))
-                            continue;
-                        bool ok = false;
-                        string nick = "";
-                        if (LinkRoutePolicy.ChannelOf(kind) == LinkChannel.QuarkLike)
-                        {
-                            string cookie = kind == PanKind.Quark ? _settings.Cookie : _settings.UcCookie;
-                            // 🚨 刻意不用 using：验证通过的实例要留下来做「启动预热」，
-                            //    之后切到这家就是零网络激活（见 PrewarmQuarkClient）。
-                            var c = new QuarkClient(cookie ?? "", kind);
-                            try
-                            {
-                                var r = await c.ValidateAsync().ConfigureAwait(true);
-                                ok = r.Item1;
-                                nick = r.Item2;
-                            }
-                            catch
-                            {
-                                try { c.Dispose(); } catch { /* 校验抛异常时先释放临时建的 QuarkClient 再原样 rethrow；Dispose 自身失败不能掩盖原始校验异常，该实例也没有进缓存。 */ }
-                                throw;
-                            }
-                            if (ok)
-                                PrewarmQuarkClient(kind, c);
-                            else
-                                try { c.Dispose(); } catch { /* 校验未通过的临时实例不会进预热缓存，必须在这里释放；Dispose 失败最多留下一个无引用客户端，不影响其它三家的结果。 */ }
-                        }
-                        else
-                        {
-                            // 同样不用 using —— 理由见上。
-                            var p = CreateProviderFor(kind);
-                            if (p == null || !p.IsLoggedIn)
-                            {
-                                // ⚠️ AliyunClient.IsLoggedIn 只判 refresh_token（见其 :187），
-                                //    而阿里新版网页只给两小时就过期的 access_token —— 这种
-                                //    情况下这里为 false 但凭证其实是"需要换一张新的"，
-                                //    不是"没登录"。交给自动续期去重开内嵌登录抓新令牌。
-                                if (p != null)
-                                    try { p.Dispose(); } catch { /* provider 为 null 或未登录时本来就不会入缓存，先释放再走自动续期；Dispose 失败不影响续期流程。 */ }
-                                if (kind == PanKind.Aliyun)
-                                    TryAutoRenewAliyunCredential("缺少可续期的令牌");
-                                // 迅雷 pan_token 为空但手里有 refresh_token：同样交给自动续期换新，
-                                // 而不是直接判"未登录"。
-                                else if (kind == PanKind.Xunlei)
-                                    TryAutoRenewXunleiCredential("缺少可用的令牌");
-                                continue;
-                            }
-                            try
-                            {
-                                var r = await p.ValidateAsync().ConfigureAwait(true);
-                                ok = r.Item1;
-                                nick = r.Item2;
-                            }
-                            catch
-                            {
-                                try { p.Dispose(); } catch { /* provider 校验抛异常时先释放再 rethrow；Dispose 失败不能盖掉真正的网络或解析异常，该 provider 也没有被缓存。 */ }
-                                throw;
-                            }
-                            if (ok)
-                                PrewarmProvider(kind, p);
-                            else
-                                try { p.Dispose(); } catch { /* 校验失败的 provider 不入预热缓存，这里释放；即使 Dispose 抛错，_panAccount.PanLive[kind] 仍会被下面置 false 并记 Detail。 */ }
-                        }
-                        if (ok)
-                        {
-                            _panAccount.PanLive[kind] = true;
-                            // 实测通过 ⇒ 登录态是好的，撤掉「已过期」红字（见 ShowLoginExpired）。
-                            if (kind == _panAccount.ActiveKind)
-                                _panAccount.LoginExpired = false;
-                            _panAccount.PanNick[kind] = nick ?? "";
-                            // 拿接口返回的真实昵称回写档案 —— 修掉早期「昵称只有一个全局
-                            // 槽位」留下的脏数据（实测 UC 档案里存着夸克账号的昵称）。
-                            //
-                            // 🚨🚨 夸克**不能**走这条路：account/info 挂在 pan.quark.cn，
-                            //    .NET 的 SChannel 必然被 WAF RST，所以 ValidateAsync 给的是
-                            //    兜底的「已登录用户」（见 MainWindow.Misc.cs:592 那段注释）。
-                            //    拿它回写会把好名字覆盖掉 —— 用户实测过「刷新之后我的名字没了」，
-                            //    2026-10-25 我又踩了一次（雨过晴 → 已登录用户）。
-                            //    夸克真名只能靠 ResolveAccountInfoAsync 走 OpenSSL 桥，
-                            //    那条路在 ApplyLoginAsync 里已经 Save 过，不需要这里补。
-                            try
-                            {
-                                if (kind != PanKind.Quark
-                                    && !string.IsNullOrEmpty(nick)
-                                    && !string.Equals(nick, FallbackNick, StringComparison.Ordinal))
-                                {
-                                    string plain = kind == PanKind.Uc ? _settings.UcCookie
-                                                 : kind == PanKind.Aliyun
-                                                    ? (!string.IsNullOrEmpty(_settings.AliyunRefreshToken)
-                                                        ? _settings.AliyunRefreshToken : _settings.AliyunAccessToken)
-                                                    : _settings.XunleiPanToken;
-                                    AccountStore.UpdateNickByCookie((int)kind, plain, nick);
-                                }
-                            }
-                            catch
-                            {
-                                // UpdateNickByCookie 内部已有 catch（昵称修正失败不影响登录），界面昵称早在上一行写入 _panAccount.PanNick；这里只是冗余防御，档案下次校验还会再写。
-                            }
-                            // 顺手把这家的容量也查回来 —— 用户要的是四行都显示容量，
-                            // 而不是只有当前激活那一家有。
-                            await FillPanCapacityAsync(kind).ConfigureAwait(true);
-                        }
-                        else
-                        {
-                            // 🚨 2026-10-28：验证失败必须**撤掉在线标记**。
-                            //    原来这里只写日志，_panAccount.PanLive[kind] 保持上次的 true，
-                            //    于是凭证真的过期了，页签上还一直显示「已登录」——
-                            //    用户点进去才发现什么都列不出来。
-                            _panAccount.PanLive[kind] = false;
-                            LogDetail(PanUrlParser.DisplayNameOf(kind)
-                                + " 登录态实测未通过（凭证可能已过期，解析时会用保存的凭证现建客户端）。");
-
-                            // 阿里令牌约两小时就过期，而且没有 refresh 接口可换 —— 唯一可靠的
-                            // 续期手段是重开一次内嵌登录（profile 里的会话还活着，页面自己就登好了）。
-                            // 用户要求做成全自动：察觉失效就续期，不需要点任何按钮。
-                            if (kind == PanKind.Aliyun)
-                                TryAutoRenewAliyunCredential("校验未通过");
-                            // 迅雷 pan_token 约两小时寿命，手里有 refresh_token 就能静默换新。
-                            // 2026-11-14 之前这里只有阿里有自动续期，迅雷失效就永远失效，
-                            // 用户只能手动重新登录（"迅雷账号在但不可用"的根因）。
-                            else if (kind == PanKind.Xunlei)
-                                TryAutoRenewXunleiCredential("校验未通过");
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        // 出错同样不能算「在线」：抛异常说明这次根本没验证成功。
-                        _panAccount.PanLive[kind] = false;
-                        LogDetail(PanUrlParser.DisplayNameOf(kind)
-                            + " 登录态实测出错：" + ex.Message);
-                    }
-                }
+                    tasks.Add(ValidateOnePanAsync(kind));
+                await Task.WhenAll(tasks);
             }
             finally
             {
@@ -2594,6 +2591,149 @@ namespace GeZi
             RefreshPanCards();
             // 四卡实测结束 = 登录态已确定，这一帧必须重建，不能被节流吞掉。
             RefreshPanStateList(force: true);
+        }
+
+        /// <summary>
+        /// 验证**一家**网盘的登录态（由 <see cref="ValidatePanSessionsAsync"/> 并发调用）。
+        /// <para>
+        /// ⚠️ 方法体里的界面/字典写入都在 await 之后执行 —— WPF 的同步上下文保证
+        /// 多个并发任务恢复时串行回到 UI 线程，不会同时改 _panAccount。
+        /// </para>
+        /// </summary>
+        private async Task ValidateOnePanAsync(PanKind kind)
+        {
+                try
+                {
+                    if (!HasPanCredential(kind))
+                        return;
+                    bool ok = false;
+                    string nick = "";
+                    if (LinkRoutePolicy.ChannelOf(kind) == LinkChannel.QuarkLike)
+                    {
+                        string cookie = kind == PanKind.Quark ? _settings.Cookie : _settings.UcCookie;
+                        // 🚨 刻意不用 using：验证通过的实例要留下来做「启动预热」，
+                        //    之后切到这家就是零网络激活（见 PrewarmQuarkClient）。
+                        var c = new QuarkClient(cookie ?? "", kind);
+                        try
+                        {
+                            var r = await c.ValidateAsync().ConfigureAwait(true);
+                            ok = r.Item1;
+                            nick = r.Item2;
+                        }
+                        catch
+                        {
+                            try { c.Dispose(); } catch { /* 校验抛异常时先释放临时建的 QuarkClient 再原样 rethrow；Dispose 自身失败不能掩盖原始校验异常，该实例也没有进缓存。 */ }
+                            throw;
+                        }
+                        if (ok)
+                            PrewarmQuarkClient(kind, c);
+                        else
+                            try { c.Dispose(); } catch { /* 校验未通过的临时实例不会进预热缓存，必须在这里释放；Dispose 失败最多留下一个无引用客户端，不影响其它三家的结果。 */ }
+                    }
+                    else
+                    {
+                        // 同样不用 using —— 理由见上。
+                        var p = CreateProviderFor(kind);
+                        if (p == null || !p.IsLoggedIn)
+                        {
+                            // ⚠️ AliyunClient.IsLoggedIn 只判 refresh_token（见其 :187），
+                            //    而阿里新版网页只给两小时就过期的 access_token —— 这种
+                            //    情况下这里为 false 但凭证其实是"需要换一张新的"，
+                            //    不是"没登录"。交给自动续期去重开内嵌登录抓新令牌。
+                            if (p != null)
+                                try { p.Dispose(); } catch { /* provider 为 null 或未登录时本来就不会入缓存，先释放再走自动续期；Dispose 失败不影响续期流程。 */ }
+                            if (kind == PanKind.Aliyun)
+                                TryAutoRenewAliyunCredential("缺少可续期的令牌");
+                            // 迅雷 pan_token 为空但手里有 refresh_token：同样交给自动续期换新，
+                            // 而不是直接判"未登录"。
+                            else if (kind == PanKind.Xunlei)
+                                TryAutoRenewXunleiCredential("缺少可用的令牌");
+                            return;
+                        }
+                        try
+                        {
+                            var r = await p.ValidateAsync().ConfigureAwait(true);
+                            ok = r.Item1;
+                            nick = r.Item2;
+                        }
+                        catch
+                        {
+                            try { p.Dispose(); } catch { /* provider 校验抛异常时先释放再 rethrow；Dispose 失败不能盖掉真正的网络或解析异常，该 provider 也没有被缓存。 */ }
+                            throw;
+                        }
+                        if (ok)
+                            PrewarmProvider(kind, p);
+                        else
+                            try { p.Dispose(); } catch { /* 校验失败的 provider 不入预热缓存，这里释放；即使 Dispose 抛错，_panAccount.PanLive[kind] 仍会被下面置 false 并记 Detail。 */ }
+                    }
+                    if (ok)
+                    {
+                        _panAccount.PanLive[kind] = true;
+                        // 实测通过 ⇒ 登录态是好的，撤掉「已过期」红字（见 ShowLoginExpired）。
+                        if (kind == _panAccount.ActiveKind)
+                            _panAccount.LoginExpired = false;
+                        _panAccount.PanNick[kind] = nick ?? "";
+                        // 拿接口返回的真实昵称回写档案 —— 修掉早期「昵称只有一个全局
+                        // 槽位」留下的脏数据（实测 UC 档案里存着夸克账号的昵称）。
+                        //
+                        // 🚨🚨 夸克**不能**走这条路：account/info 挂在 pan.quark.cn，
+                        //    .NET 的 SChannel 必然被 WAF RST，所以 ValidateAsync 给的是
+                        //    兜底的「已登录用户」（见 MainWindow.Misc.cs:592 那段注释）。
+                        //    拿它回写会把好名字覆盖掉 —— 用户实测过「刷新之后我的名字没了」，
+                        //    2026-10-25 我又踩了一次（雨过晴 → 已登录用户）。
+                        //    夸克真名只能靠 ResolveAccountInfoAsync 走 OpenSSL 桥，
+                        //    那条路在 ApplyLoginAsync 里已经 Save 过，不需要这里补。
+                        try
+                        {
+                            if (kind != PanKind.Quark
+                                && !string.IsNullOrEmpty(nick)
+                                && !string.Equals(nick, FallbackNick, StringComparison.Ordinal))
+                            {
+                                string plain = kind == PanKind.Uc ? _settings.UcCookie
+                                             : kind == PanKind.Aliyun
+                                                ? (!string.IsNullOrEmpty(_settings.AliyunRefreshToken)
+                                                    ? _settings.AliyunRefreshToken : _settings.AliyunAccessToken)
+                                                : _settings.XunleiPanToken;
+                                AccountStore.UpdateNickByCookie((int)kind, plain, nick);
+                            }
+                        }
+                        catch
+                        {
+                            // UpdateNickByCookie 内部已有 catch（昵称修正失败不影响登录），界面昵称早在上一行写入 _panAccount.PanNick；这里只是冗余防御，档案下次校验还会再写。
+                        }
+                        // 顺手把这家的容量也查回来 —— 用户要的是四行都显示容量，
+                        // 而不是只有当前激活那一家有。
+                        await FillPanCapacityAsync(kind).ConfigureAwait(true);
+                    }
+                    else
+                    {
+                        // 🚨 2026-10-28：验证失败必须**撤掉在线标记**。
+                        //    原来这里只写日志，_panAccount.PanLive[kind] 保持上次的 true，
+                        //    于是凭证真的过期了，页签上还一直显示「已登录」——
+                        //    用户点进去才发现什么都列不出来。
+                        _panAccount.PanLive[kind] = false;
+                        LogDetail(PanUrlParser.DisplayNameOf(kind)
+                            + " 登录态实测未通过（凭证可能已过期，解析时会用保存的凭证现建客户端）。");
+
+                        // 🚨 2026-12-06：**启动阶段不再自动开内嵌登录去续期**。
+                        //    这里原来直接调 TryAutoRenewAliyunCredential / TryAutoRenewXunleiCredential
+                        //    而阿里的续期要起一个 WebView2 内嵌登录（代码注释自己写着
+                        //    「白开一次 WebView2（50 秒）」）—— 用户看到的就是「打开软件卡半分钟」。
+                        //    现在只标记状态并留日志：续期交给用户主动点「登录账号」，
+                        //    或运行中保活心跳发现失效时（那条路径保留，见 ShowLoginExpired）。
+                        if (kind == PanKind.Aliyun)
+                            LogDetail("阿里云盘凭证失效，需要续期（启动阶段不自动开内嵌登录；点「登录账号」即可续）");
+                        else if (kind == PanKind.Xunlei)
+                            LogDetail("迅雷凭证失效，需要续期（启动阶段不自动续；点「登录账号」即可续）");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    // 出错同样不能算「在线」：抛异常说明这次根本没验证成功。
+                    _panAccount.PanLive[kind] = false;
+                    LogDetail(PanUrlParser.DisplayNameOf(kind)
+                        + " 登录态实测出错：" + ex.Message);
+                }
         }
 
 
