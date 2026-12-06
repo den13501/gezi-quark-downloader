@@ -129,6 +129,16 @@ namespace GeZi
         public Dictionary<PanKind, long> PanUsed { get; } = new Dictionary<PanKind, long>();
 
         public Dictionary<PanKind, long> PanTotal { get; } = new Dictionary<PanKind, long>();
+
+        /// <summary>
+        /// 这家网盘的凭证**过期了、但可以自动续**（阿里/迅雷）。
+        /// <para>
+        /// 2026-12-06（用户要求）：启动验证失败不再偷偷开 WebView2 续期，
+        /// 改成在「当前状态」里标「需续期」+ 右侧给一个「续期」按钮，由用户点。
+        /// 这里就是那个标记；验证成功、或手动续期成功后清掉。
+        /// </para>
+        /// </summary>
+        public HashSet<PanKind> PanNeedRenew { get; } = new HashSet<PanKind>();
         public bool PanLiveValidating { get; set; }
 
         public bool PanLiveDone { get; set; }

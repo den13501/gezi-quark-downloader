@@ -1921,6 +1921,10 @@ namespace GeZi
             // 另外三家明明登录着却降级成「凭证已保存」—— 与上方四卡自相矛盾。
             bool live = PanSignedIn(kind);
             bool expired = active && _panAccount.LoginExpired;
+            // 凭证过期但能自动续（阿里/迅雷）：显示「需续期」+ 右侧「续期」按钮。
+            // 用户明确要求「在阿里云盘位置加一个新的状态，叫做需续期，并且在切换的左边增加一个续期按钮」。
+            bool needRenew = _panAccount.PanNeedRenew.Contains(kind);
+            bool canRenew = kind == PanKind.Aliyun || kind == PanKind.Xunlei;
             // 🚨 昵称必须**按网盘各自取**，不能用全局的 _loginNick。
             //    用户实测的串位 bug：第一行是「夸克网盘」，副标题却是「迅雷用户」——
             //    因为 _loginNick 只有一个槽，被最近一次登录/刷新容量的那家覆盖。
@@ -1983,6 +1987,11 @@ namespace GeZi
                 pillText = "登录已过期";
                 pillColorKey = "DangerBrush";
             }
+            else if (needRenew)
+            {
+                pillText = "需续期";
+                pillColorKey = "CapacityMidBrush";
+            }
             else if (active)
             {
                 // 四家都是「已登录」时，只标绿字分不出谁在生效 —— 当前那家单独标「使用中」（主色）。
@@ -2029,6 +2038,10 @@ namespace GeZi
             if (expired)
             {
                 sub = "请到上方卡片重新登录";
+            }
+            else if (needRenew)
+            {
+                sub = "登录已过期，点右侧「续期」自动重新登录";
             }
             else if (live)
             {
@@ -2092,6 +2105,29 @@ namespace GeZi
             //   现在四行结构恒定：网盘名 + 状态胶囊 + 副标题 + 切换，任何时候都饱满。
             //   没有凭证时点「切换」会打开该网盘的账号列表（空列表里有引导，不困惑）。
             {
+                var actions = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+
+                if (needRenew && canRenew)
+                {
+                    var renewStyle = TryFindResource("GhostButton") as Style;
+                    var renewBtn = new Button
+                    {
+                        Content = "续期",
+                        Padding = new Thickness(10, 3, 10, 3),
+                        MinWidth = 48,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Tag = kind.ToString(),
+                    };
+                    if (renewStyle != null)
+                        renewBtn.Style = renewStyle;
+                    renewBtn.Click += OnPanRenewClick;
+                    actions.Children.Add(renewBtn);
+                }
+
                 var switchBtn = new Button
                 {
                     Content = "切换",
@@ -2117,7 +2153,9 @@ namespace GeZi
                 //   → 胶囊右边缺一截。这里给按钮留 4px 呼吸位，焦点环就完整了。
                 //   ⚠️ 不能删 FocusRing —— 那是键盘无障碍的焦点指示。
                 switchBtn.Margin = new Thickness(0, 0, 4, 0);
-                grid.Children.Add(switchBtn);
+                actions.Children.Add(switchBtn);
+                Grid.SetColumn(actions, 2);
+                grid.Children.Add(actions);
             }
 
             return new Border
@@ -2136,6 +2174,33 @@ namespace GeZi
             };
         }
 
+
+        /// <summary>
+        /// 「当前状态」里那家网盘的「续期」按钮。
+        /// <para>
+        /// 2026-12-06（用户要求）：续期不再在启动时偷偷跑（那会开一个 WebView2 内嵌登录、
+        /// 最长 50 秒），改成用户点这里显式触发。阿里走内嵌登录、迅雷走 refresh_token 换新，
+        /// 成功后由各自的续期实现清掉「需续期」标记并重新验证这一家。
+        /// </para>
+        /// </summary>
+        private void OnPanRenewClick(object sender, RoutedEventArgs e)
+        {
+            var fe = sender as FrameworkElement;
+            PanKind kind;
+            if (fe == null || !Enum.TryParse(fe.Tag as string, true, out kind))
+                return;
+
+            LogDetail("用户手动点了「续期」：" + PanUrlParser.DisplayNameOf(kind));
+            if (kind == PanKind.Aliyun)
+                TryAutoRenewAliyunCredential("用户点了续期");
+            else if (kind == PanKind.Xunlei)
+                TryAutoRenewXunleiCredential("用户点了续期");
+            else
+                return;
+
+            // 立刻给一次反馈：续期要开内嵌登录，几十秒里界面没有任何变化会很茫然。
+            try { ShowIslandNotice("正在为 " + PanUrlParser.DisplayNameOf(kind) + " 续期，请稍候…"); } catch { }
+        }
 
         /// <summary>把资源画刷换成同色的半透明版本（状态胶囊底色用），主题切换后自动跟随。</summary>
         private static SolidColorBrush WithAlpha(Brush src, byte alpha)
@@ -2669,6 +2734,7 @@ namespace GeZi
                     if (ok)
                     {
                         _panAccount.PanLive[kind] = true;
+                        _panAccount.PanNeedRenew.Remove(kind);
                         // 实测通过 ⇒ 登录态是好的，撤掉「已过期」红字（见 ShowLoginExpired）。
                         if (kind == _panAccount.ActiveKind)
                             _panAccount.LoginExpired = false;
@@ -2721,10 +2787,13 @@ namespace GeZi
                         //    「白开一次 WebView2（50 秒）」）—— 用户看到的就是「打开软件卡半分钟」。
                         //    现在只标记状态并留日志：续期交给用户主动点「登录账号」，
                         //    或运行中保活心跳发现失效时（那条路径保留，见 ShowLoginExpired）。
-                        if (kind == PanKind.Aliyun)
-                            LogDetail("阿里云盘凭证失效，需要续期（启动阶段不自动开内嵌登录；点「登录账号」即可续）");
-                        else if (kind == PanKind.Xunlei)
-                            LogDetail("迅雷凭证失效，需要续期（启动阶段不自动续；点「登录账号」即可续）");
+                        // 标成「需续期」→「当前状态」那一行显示琥珀胶囊 + 右侧「续期」按钮。
+                        if (kind == PanKind.Aliyun || kind == PanKind.Xunlei)
+                        {
+                            _panAccount.PanNeedRenew.Add(kind);
+                            LogDetail(PanUrlParser.DisplayNameOf(kind)
+                                + " 凭证失效，已在「当前状态」标为需续期（点右侧「续期」即可）");
+                        }
                     }
                 }
                 catch (Exception ex)
@@ -2750,6 +2819,7 @@ namespace GeZi
             {
                 _panAccount.PanLive.Remove(onlyKind.Value);
                 _panAccount.PanNick.Remove(onlyKind.Value);
+                _panAccount.PanNeedRenew.Remove(onlyKind.Value);
                 // 容量也跟着作废：换了账号，旧账号的容量不能留在界面上。
                 _panAccount.PanUsed.Remove(onlyKind.Value);
                 _panAccount.PanTotal.Remove(onlyKind.Value);

@@ -77,6 +77,11 @@ namespace GeZi
         public string Remark { get; set; } = "";
 
         /// <summary>
+        /// 账号头像 URL（登录时接口给的；取不到为空）。账号列表用它显示头像，空则回退网盘缩写块。
+        /// </summary>
+        public string AvatarUrl { get; set; } = "";
+
+        /// <summary>
         /// 接口给的**真实账号 id**（阿里 <c>user_id</c> / 迅雷 <c>sub</c>）。
         /// <para>
         /// 🚨 2026-12-06 修「同一个阿里账号冒出两份档案」：查重原来只比
@@ -224,6 +229,42 @@ namespace GeZi
         /// 保存/更新一个账号档案。close 时把同一标识的旧档案覆盖（不递增），
         /// 不同账号标识不同 → 各自独立，同名也不冲突。
         /// </summary>
+        /// <summary>
+        /// 更新已有档案的头像 URL（登录时顺手写；找不到档案就忽略）。
+        /// <para>
+        /// 单独一个方法而不是给 <c>Save</c> 加参数：头像可能来自登录之后的第二次接口
+        /// （夸克要过 OpenSSL 桥、PRovider 要等 <c>/v2/user/get</c>），
+        /// 不想为了一个展示字段把 4 个调用点的签名全改一遍。
+        /// </para>
+        /// </summary>
+        public static void UpdateAvatar(int panKind, string key, string avatarUrl)
+        {
+            if (string.IsNullOrEmpty(key) || string.IsNullOrEmpty(avatarUrl))
+                return;
+            lock (Locker)
+            {
+                try
+                {
+                    string path = ProfilePath(panKind, key);
+                    if (!File.Exists(path))
+                        return;
+                    var p = LoadRaw(path);
+                    if (p == null || string.Equals(p.AvatarUrl, avatarUrl, StringComparison.Ordinal))
+                        return;
+                    p.AvatarUrl = avatarUrl;
+
+                    string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                    using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    {
+                        Ser.Serialize(fs, p);
+                        fs.Flush(true);
+                    }
+                    File.Replace(tmp, path, null);
+                }
+                catch (Exception ex) { WriteAccountErrorLog(panKind, key, "更新头像", ex); }
+            }
+        }
+
         public static void Save(string key, string nick, string cookie)
         {
             Save(key, nick, cookie, 0);

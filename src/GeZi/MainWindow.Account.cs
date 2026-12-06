@@ -1020,6 +1020,66 @@ namespace GeZi
         /// <summary>账号列表里的一行：网盘色块 + 昵称/副标题 + 「切换」「删除」。</summary>
         /// <param name="curKey">当前登录账号的 Key（来自 <see cref="AppSettings.CurrentAccountKey"/>）。</param>
         /// <param name="showPan">是否在副标题里带上网盘名（「全部账号」视图才需要）。</param>
+        /// <summary>
+        /// 账号行左边的头像：有 <see cref="AccountProfile.AvatarUrl"/> 就显示圆形头像，
+        /// 没有、或图片加载失败（网络/URL 失效）就回退成网盘色块 + 缩写 —— 列表永远有东西可看。
+        /// <para>
+        /// 用 <see cref="BitmapImage.UriSource"/> 的默认按需解码（异步下载），
+        /// 不在 UI 线程同步拉图；失败走 <see cref="Image.ImageFailed"/> 静默回退。
+        /// </para>
+        /// </summary>
+        private Border BuildAccountAvatar(PanKind kind, AccountProfile acc)
+        {
+            var shortName = new TextBlock
+            {
+                Text = PanShortName(kind),
+                FontSize = 11,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(Colors.White),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+
+            var inner = new Grid();
+            inner.Children.Add(shortName);
+
+            if (acc != null && !string.IsNullOrEmpty(acc.AvatarUrl))
+            {
+                try
+                {
+                    var bmp = new System.Windows.Media.Imaging.BitmapImage();
+                    bmp.BeginInit();
+                    bmp.UriSource = new Uri(acc.AvatarUrl, UriKind.Absolute);
+                    bmp.EndInit();
+
+                    var img = new Image { Stretch = Stretch.UniformToFill, Source = bmp };
+                    img.ImageFailed += (s2, e2) =>
+                    {
+                        img.Visibility = Visibility.Collapsed;
+                        shortName.Visibility = Visibility.Visible;
+                    };
+                    shortName.Visibility = Visibility.Collapsed;
+                    inner.Children.Add(img);
+                }
+                catch
+                {
+                    // URL 不合法等：保持色块 + 缩写
+                }
+            }
+
+            return new Border
+            {
+                Width = 28,
+                Height = 28,
+                CornerRadius = new CornerRadius(14),
+                Background = PanTintBrush(kind),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(2, 0, 11, 0),
+                Clip = new EllipseGeometry(new Point(14, 14), 14, 14),
+                Child = inner,
+            };
+        }
+
         private Border BuildAccountRow(AccountProfile acc, string curKey,
             Window owner, Action rebuild, bool showPan)
         {
@@ -1068,25 +1128,9 @@ namespace GeZi
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            // 网盘色块：同一列表里混着不同网盘时也能一眼分清
-            var badge = new Border
-            {
-                Width = 28,
-                Height = 28,
-                CornerRadius = new CornerRadius(9),
-                Background = PanTintBrush(kind),
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(2, 0, 11, 0),
-                Child = new TextBlock
-                {
-                    Text = PanShortName(kind),
-                    FontSize = 11,
-                    FontWeight = FontWeights.SemiBold,
-                    Foreground = new SolidColorBrush(Colors.White),
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center,
-                },
-            };
+            // 账号头像：有就显示圆形头像，没有（或加载失败）回退成网盘色块 + 缩写。
+            // 2026-12-06（用户要求）：头像/名称应该在「账号列表」里看得到 —— 这里就是那个位置。
+            var badge = BuildAccountAvatar(kind, acc);
             Grid.SetColumn(badge, 0);
             grid.Children.Add(badge);
 
@@ -1925,6 +1969,8 @@ namespace GeZi
                     if (!string.IsNullOrEmpty(acctKey))
                     {
                         AccountStore.Save(acctKey, nick, client.CookieStr, (int)kind);
+                    // 账号列表要显示头像：顺手把这次拿到的头像 URL 写进档案（取不到就保持原值）。
+                    AccountStore.UpdateAvatar((int)kind, acctKey, realAvatar ?? client.AvatarUrl ?? "");
                         // 这次登录用的账号 = 这家网盘的主账号（同家其余档案自动取消标记）
                         AccountStore.SetPrimary((int)kind, acctKey);
                     }
@@ -2428,6 +2474,8 @@ namespace GeZi
                 if (!string.IsNullOrEmpty(acctKey))
                 {
                     AccountStore.Save(acctKey, _settings.Who, credentialForArchive ?? "", (int)kind, accountId);
+                    // 同上：阿里/迅雷的头像来自 /v2/user/get、/drive/v1/about，登录时顺便写进档案。
+                    AccountStore.UpdateAvatar((int)kind, acctKey, provider.AvatarUrl ?? "");
                     // 同上：这次登录的账号即这家网盘的主账号
                     AccountStore.SetPrimary((int)kind, acctKey);
                 }

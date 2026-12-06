@@ -205,6 +205,7 @@ namespace GeZi
                         }
 
                         _panAccount.PanLive[PanKind.Xunlei] = true;
+                        _panAccount.PanNeedRenew.Remove(PanKind.Xunlei);
                         _panAccount.PanNick[PanKind.Xunlei] = newNick;
                         // 续期成功 → 清掉跨重启冷却标记。
                         try { _settings.XunleiRenewFailedTicks = 0; SettingsStore.Save(_settings); } catch { }
