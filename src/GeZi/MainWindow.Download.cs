@@ -614,6 +614,11 @@ namespace GeZi
             // 大窗，收到 560，高度固定 460（列表吃剩余空间并自己滚动）。
             win.ResizeMode = ResizeMode.NoResize;
             DialogChrome.StyleWindow(win, 560, 460);
+            // 2026-12-06（用户要求）：去掉「外面一层灰包着里面一层白」。
+            // 弹窗底色改成和内容同一层 Surface，列表不再套卡片 ——
+            // 整窗一色，分区靠行的悬停/勾选反馈、隔线和间距，而不靠两层色块。
+            win.SetResourceReference(Window.BackgroundProperty, "SurfaceBrush");
+            DialogChrome.SetWindowSurface(win, "SurfaceBrush", "SurfaceBrush");
 
             var root = DialogChrome.DialogRoot();
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });   // 标题
@@ -642,9 +647,15 @@ namespace GeZi
             // 2026-12-06（用户要求）：这里原来用红字标「后三者自带 UA 与 Cookie」，
             // 但红色在这个位置只表示“确认危险”，用来提醒信息只会像报错。
             // 现在一律用二级灰，重点靠句子结构而不是颜色：能做什么 → 怎么用 → 有什么前提。
-            head.Inlines.Add(new Run(string.Format("共 {0} 个文件 · ", items.Count)) { FontWeight = FontWeights.SemiBold });
-            head.Inlines.Add(new Run("纯直链一行一条，可直接批量导入下载器；curl / aria2c 是标准命令行；Motrix 界面是逐项粘贴的分段文本。"));
-            head.Inlines.Add(new Run("纯直链可直接粘进浏览器或下载器；若对方拿不到文件，补上 UA / Cookie（后三种格式自带）。"));
+            // 2026-12-06（用户要求）：上方文字太多。
+            // 一眼需要的只有三件：几个文件、选中的格式怎么用、链接多久过期。
+            // 其余（哪种格式带 UA/Cookie、Motrix 怎么填）放进 ToolTip，想看的人才看。
+            head.Inlines.Add(new Run(string.Format("共 {0} 个文件", items.Count)) { FontWeight = FontWeights.SemiBold });
+            head.Inlines.Add(new Run(" · 选中格式后点右下角导出"));
+            head.Inlines.Add(new Run(string.Format(" · 链接约 {0} 分钟内有效",
+                GeZi.Core.Support.LinkLifetime.ServerSeconds / 60)));
+            head.ToolTip = "纯直链一行一条，可直接粘进浏览器或下载器，若对方拿不到文件补上 UA / Cookie；"
+                + "curl / aria2c 是标准命令行；Motrix 界面是逐项粘贴的分段文本。后三种都带 UA 与 Cookie。";
             // 🚨 必须告诉用户链接会过期（2026-10-30）。
             //    导出之后我们就不再管这些链接了，用户若过一阵才粘进 aria2，拿到的就是死链，
             //    只会以为「这软件导出的链接是坏的」。服务端有效期取全局唯一来源。
@@ -823,11 +834,11 @@ namespace GeZi
             Grid.SetRow(segHost, 0);
             contentArea.Children.Add(segHost);
 
-            var listCard = DialogChrome.Card(list);
-            // 列表自带内边距（Padding 4,5），卡片不再重复缩进，保持贴边观感
-            listCard.Padding = new Thickness(0);
-            Grid.SetRow(listCard, 1);
-            contentArea.Children.Add(listCard);
+            // 2026-12-06（用户要求）：列表不再套在白卡里。
+            // 整窗一色之后，卡片的圆角与边框只会在底色上再画一层轮廓，反而显脏。
+            list.Background = Brushes.Transparent;
+            Grid.SetRow(list, 1);
+            contentArea.Children.Add(list);
 
             Grid.SetRow(contentArea, 2);
             root.Children.Add(contentArea);
