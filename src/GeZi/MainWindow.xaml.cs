@@ -823,6 +823,9 @@ namespace GeZi
 
             _settings = SettingsStore.Load();
 
+            // 2026-12-06：左下角小贴士（一行轮换 + 可关闭）。
+            InitTips();
+
             // 转存清理的记账/清扫都在这个服务里，它只通过 IStoredCleanupHost 回宿主取客户端与日志。
             // 必须晚于 _settings：AutoClean 判据与 LoadStoredJournal 都依赖设置已就绪。
             // T21：分享详情要确认「分享者」字段名，只能靠真机响应 —— 把键名探测接到详细日志。

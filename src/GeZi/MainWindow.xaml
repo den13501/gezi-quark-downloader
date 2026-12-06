@@ -214,54 +214,39 @@
                              现在改成：**两种状态结构完全一致、高度恒定**，
                              未登录时容量条显示为 0 值的灰色空槽 + 一句占位文案。
                         -->
-                        <!-- 提示区（用户要求「在账号卡片的上方用好看不突兀的方式
-                                 加一句『按住 Shift 可多选文件』」，随后又要求
-                                 「在这个的上方用同样的方式写出文件右键可选择免转存下载」，
-                                 再后来要求「将上方的话放到下面因为它更长一些」，
-                                 并纠正为「我要的是文件右键不是右键文件」）。
+                        <!-- 2026-12-06（用户要求）：原来这里固定两行「键帽 + 说明」，
+                             现在换成**小贴士**：一行、可轮换、可关闭。
+                             为什么这样做（大厂通行规则）：提示要低频、短、可关，
+                             不能每次打开都读同一句话；轮换内容才有信息量。
+                             左侧「小贴士」是标签（二级色），正文三级灰 —— 与账号区同一层级，
+                             不抢视线；右侧 ✕ 关闭后写入配置，重启不再出现。 -->
+                        <Grid x:Name="TipHost" Grid.Row="2" Margin="15,0,10,7"
+                              Background="Transparent">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
 
-                                 → 现在是**两行**提示，都在账号卡上方（短句在上、长句在下）：
-                                   第一行（原有）：按住 Shift → 可多选文件
-                                   第二行（新增）：文件 → 右键 → 可免转存下载（夸克 / UC）
-                                   ⚠️ 2026-11-01：必须限定「夸克 / UC」—— 阿里与迅雷在平台层面
-                                      做不到免转存，写成通用会误导用户。
-                                 两行共用同一套「键帽 + 说明」语言，字号 11、三级色，
-                                 比账号卡的昵称弱一档 → 是"提示"而不是"告示"，不抢视线。 -->
-                        <StackPanel Grid.Row="2" Margin="15,0,0,7">
-                            <!-- 第一行：按住 Shift 可多选文件（原有，较短句放上面） -->
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="按住" FontSize="11" VerticalAlignment="Center"
-                                           Foreground="{DynamicResource TextTertiaryBrush}"/>
-                                <Border Background="{DynamicResource SurfaceSunkenBrush}"
-                                        BorderBrush="{DynamicResource BorderBrushStrong}"
-                                        BorderThickness="1" CornerRadius="6"
-                                        Padding="5,0" Margin="4,0" MinWidth="34"
+                            <StackPanel x:Name="TipContentPanel" Orientation="Horizontal"
                                         VerticalAlignment="Center">
-                                    <TextBlock Text="Shift" FontSize="11" FontWeight="SemiBold"
-                                               HorizontalAlignment="Center"
-                                               Foreground="{DynamicResource TextSecondaryBrush}"/>
-                                </Border>
-                                <TextBlock Text="可多选文件" FontSize="11" VerticalAlignment="Center"
+                                <TextBlock Text="小贴士" FontSize="11" FontWeight="SemiBold"
+                                           VerticalAlignment="Center"
+                                           Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                <TextBlock x:Name="TipText" FontSize="11" VerticalAlignment="Center"
+                                           Margin="8,0,0,0"
+                                           TextTrimming="CharacterEllipsis"
                                            Foreground="{DynamicResource TextTertiaryBrush}"/>
                             </StackPanel>
 
-                            <!-- 第二行：文件 右键 可选择免转存下载（较长句放下面；读作「文件 · 右键 · …」） -->
-                            <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
-                                <TextBlock Text="文件" FontSize="11" VerticalAlignment="Center"
-                                           Foreground="{DynamicResource TextTertiaryBrush}"/>
-                                <Border Background="{DynamicResource SurfaceSunkenBrush}"
-                                        BorderBrush="{DynamicResource BorderBrushStrong}"
-                                        BorderThickness="1" CornerRadius="6"
-                                        Padding="5,0" Margin="4,0" MinWidth="34"
-                                        VerticalAlignment="Center">
-                                    <TextBlock Text="右键" FontSize="11" FontWeight="SemiBold"
-                                               HorizontalAlignment="Center"
-                                               Foreground="{DynamicResource TextSecondaryBrush}"/>
-                                </Border>
-                                <TextBlock Text="可免转存下载（夸克 / UC）" FontSize="11" VerticalAlignment="Center"
-                                           Foreground="{DynamicResource TextTertiaryBrush}"/>
-                            </StackPanel>
-                        </StackPanel>
+                            <Button x:Name="TipCloseBtn" Grid.Column="1"
+                                    Content="✕" FontSize="10"
+                                    Width="18" Height="18" Padding="0"
+                                    VerticalAlignment="Center"
+                                    Background="Transparent" BorderThickness="0"
+                                    Foreground="{DynamicResource TextTertiaryBrush}"
+                                    Cursor="Hand"
+                                    ToolTip="不再显示小贴士"/>
+                        </Grid>
 
                         <!-- 2026-11-01（用户反馈「左下角的登录框不是早已经删除了吗为什么又出现了」）：
                              侧栏账号卡 AccountCard 整块删除。

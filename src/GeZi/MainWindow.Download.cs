@@ -811,13 +811,20 @@ namespace GeZi
             // 一整行同色同字重的「路径 \ 文件名」太朴素，是用户说"不符合 UI"的那处。
             var pathBrush = TryFindResource("TextTertiaryBrush") as Brush;
             var nameBrush = TryFindResource("TextPrimaryBrush") as Brush;
+            int seq = 0;
             foreach (var it in items)
             {
+                seq++;
                 var row = new TextBlock
                 {
                     TextTrimming = TextTrimming.CharacterEllipsis,
                     Margin = new Thickness(4, 6, 4, 6),
                 };
+                // 2026-12-06（用户要求）：左侧加序号 —— 导出后是多行文本，
+                // 有编号才能和界面上的清单一条条对上。
+                var seqRun = new Run(seq.ToString() + ". ");
+                if (pathBrush != null) seqRun.Foreground = pathBrush;
+                row.Inlines.Add(seqRun);
                 if (!string.IsNullOrEmpty(it.RelDir) && pathBrush != null)
                 {
                     row.Inlines.Add(new Run(it.RelDir + " \\ ") { Foreground = pathBrush });
