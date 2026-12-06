@@ -170,33 +170,17 @@ namespace GeZi
                         wp.UpdateLayout();
                         Stage("WheelPicker=建好 selected=" + wp.SelectedIndex);
 
-                        // 选择音效是合成的 WAV：确认 RIFF/WAVE 头正确、
-                        // 并且 SoundPlayer 能真正 Load 它（Load 失败就意味着没声音）。
+                        // 选择音效直接走 winmm PlaySound：同步播一声，拿底层返回值。
+                        // 这能区分「代码根本没调播放」与「调了但系统播不出声」。
                         try
                         {
-                            var mi = typeof(GeZi.Controls.HorizontalWheelPicker).GetMethod(
-                                "BuildTickWav",
-                                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
-                            var wav = mi != null ? mi.Invoke(null, null) as Stream : null;
-                            if (wav == null)
-                            {
-                                Stage("TickWav=生成失败");
-                            }
-                            else
-                            {
-                                var hdr = new byte[12];
-                                wav.Read(hdr, 0, 12);
-                                string tag = System.Text.Encoding.ASCII.GetString(hdr, 0, 4)
-                                    + "/" + System.Text.Encoding.ASCII.GetString(hdr, 8, 4);
-                                bool loadOk = true;
-                                try { using (var sp = new System.Media.SoundPlayer(wav)) { sp.Load(); } }
-                                catch { loadOk = false; }
-                                Stage("TickWav=" + tag + " bytes=" + wav.Length + " load=" + (loadOk ? "ok" : "fail"));
-                            }
+                            int sndErr;
+                            bool sndOk = GeZi.Controls.HorizontalWheelPicker.SelfTestSound(out sndErr);
+                            Stage("TickSoundPlay=" + (sndOk ? "ok" : "fail err=" + sndErr));
                         }
                         catch (Exception ex)
                         {
-                            Stage("TickWav=检查失败 " + ex.GetType().Name);
+                            Stage("TickSoundPlay=检查失败 " + ex.GetType().Name);
                         }
                     }
                     catch (Exception ex)

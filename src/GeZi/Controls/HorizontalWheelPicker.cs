@@ -18,7 +18,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.IO;
-using System.Media;
+using System.Runtime.InteropServices;
 using System.Windows.Media;
 using System.Windows.Threading;
 
@@ -87,6 +87,7 @@ namespace GeZi.Controls
 
         private int _lastTickedIndex = -1;
         private DateTime _lastTickAt = DateTime.MinValue;
+        private static bool _soundErrorLogged;
 
         private double _snapFrom;
         private double _snapTo;
@@ -605,16 +606,52 @@ namespace GeZi.Controls
 
         // ────────────────────────── 选择音效 ──────────────────────────
 
-        private static readonly Lazy<SoundPlayer> TickSound = new Lazy<SoundPlayer>(() =>
+        private const uint SndAsync = 0x0001;
+        private const uint SndNoDefault = 0x0002;
+        private const uint SndMemory = 0x0004;
+
+        /// <summary>
+        /// 直接用 winmm 的 PlaySound 播内存 WAV。
+        /// <para>
+        /// 2026-12-06（用户反馈「根本没声音」）：原来用 <c>System.Media.SoundPlayer</c>，
+        /// 它把异常全吞了，失败也没人知道。PlaySound 会返回 bool，
+        /// 失败能拿到 Win32 错误码，至少能在日志里看到为什么没声。
+        /// </para>
+        /// </summary>
+        [DllImport("winmm.dll", EntryPoint = "PlaySoundW", SetLastError = true)]
+        private static extern bool PlaySound(IntPtr data, IntPtr hmod, uint flags);
+
+        /// <summary>
+        /// 音频字节必须放在**固定的非托管内存**里。
+        /// <para>
+        /// ⚠️ 这就是「代码没报错但完全没声音」的真因：PlaySound 南传 <c>byte[]</c> 时，
+        /// 默认 marshaler 会临时分配非托管内存、**调用返回后立即释放**。
+        /// 而 <c>SND_ASYNC | SND_MEMORY</c> 要求内存在整个播放期间一直有效 ——
+        /// 等声卡真正开始读时，块已经被释放了，于是静默失败（返回值还是 true）。
+        /// 同步播放（无 SND_ASYNC）不会露这个问题，所以自检里「能播」与真实滚动时「没声」并存。
+        /// </para>
+        /// </summary>
+        private static readonly IntPtr TickWavPtr = AllocTickWav();
+
+        private static IntPtr AllocTickWav()
         {
-            var player = new SoundPlayer(BuildTickWav());
-            try { player.Load(); }
+            try
+            {
+                // ⚠️ 不能用另一个静态字段：C# 静态字段按**声明顺序**初始化，
+                // 本字段在文件前面、TickWavBytes 在后面 ——
+                // 这里取它会拿到 null，于是每次都提前 return（这就是刚才自检
+                // 从 ok 变成 fail、err=0 的原因）。直接现生成一份最干净。
+                var bytes = BuildTickWav();
+                if (bytes == null || bytes.Length == 0) return IntPtr.Zero;
+                var ptr = Marshal.AllocHGlobal(bytes.Length);
+                Marshal.Copy(bytes, 0, ptr, bytes.Length);
+                return ptr;   // 1KB，跟进程同生命，不释放
+            }
             catch
             {
-                // 预加载失败不影响后续 Play —— Play 会自己再读一次流。
+                return IntPtr.Zero;
             }
-            return player;
-        });
+        }
 
         private void PlayTick()
         {
@@ -626,10 +663,55 @@ namespace GeZi.Controls
             if ((now - _lastTickAt).TotalMilliseconds < 45) return;
             _lastTickAt = now;
 
-            try { TickSound.Value.Play(); }
+            if (TickWavPtr == IntPtr.Zero) return;
+
+            try
+            {
+                if (!PlaySound(TickWavPtr, IntPtr.Zero, SndMemory | SndAsync | SndNoDefault))
+                {
+                    int err = Marshal.GetLastWin32Error();
+                    if (!_soundErrorLogged)
+                    {
+                        _soundErrorLogged = true;
+                        try
+                        {
+                            GeZi.FileLog.Write(GeZi.Core.Support.LogLevel.Detail,
+                                "[picker] 选择音效播放失败 win32=" + err);
+                        }
+                        catch
+                        {
+                            // 日志写不进就算了；声音是装饰，不能因它影响选择器。
+                        }
+                    }
+                }
+            }
             catch
             {
-                // 没有声卡 / 系统禁用声音时 Play 会抛；选择器本身不能因为播不出声就不能用。
+                // 没有声卡 / 系统禁用声音时调用会抛；选择器本身不能因为播不出声就不能用。
+            }
+        }
+
+        /// <summary>
+        /// 诊断用：**同步**播放一次选择音，返回底层 PlaySound 的结果。
+        /// 存取器里它会输出 TickSoundPlay=ok/错误码，用来区分「没调用」与「调用了但播不出声」。
+        /// </summary>
+        public static bool SelfTestSound(out int error)
+        {
+            error = 0;
+            try
+            {
+                if (TickWavPtr == IntPtr.Zero) return false;
+                if (!PlaySound(TickWavPtr, IntPtr.Zero, SndMemory | SndNoDefault))
+                {
+                    error = Marshal.GetLastWin32Error();
+                    return false;
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.HResult;
+                return false;
             }
         }
 
@@ -638,7 +720,7 @@ namespace GeZi.Controls
         /// 12ms、两个高频分量叠加、指数衰减 —— 听起来像纽扣「嗒」一下，不是提示音；
         /// 峰值只有量化范围的四分之一，深夜也不刺耳。
         /// </summary>
-        private static Stream BuildTickWav()
+        private static byte[] BuildTickWav()
         {
             const int rate = 44100;
             const int ms = 12;
@@ -648,10 +730,13 @@ namespace GeZi.Controls
             for (int i = 0; i < count; i++)
             {
                 double t = (double)i / rate;
-                double env = Math.Exp(-t * 260.0);
+                double env = Math.Exp(-t * 220.0);
                 double v = Math.Sin(2 * Math.PI * 1650 * t) * 0.42
                          + Math.Sin(2 * Math.PI * 820 * t) * 0.16;
-                samples[i] = (short)(v * env * 7800);
+                // 2026-12-06：峰值从 7800 提到 14000（约 -6dBFS）。
+                // 之前那个电平在很多笔记本的小扬声器上几乎听不见，
+                // 用户以为“根本没声音”。它仍然是短促轻音，不刺耳。
+                samples[i] = (short)(v * env * 14000);
             }
 
             var stream = new MemoryStream();
@@ -674,8 +759,7 @@ namespace GeZi.Controls
             foreach (short sm in samples) w.Write(sm);
             w.Flush();
 
-            stream.Position = 0;
-            return stream;
+            return stream.ToArray();
         }
     }
 }
