@@ -1,0 +1,536 @@
+// GeZi —— 多网盘下载器 (Multi-cloud downloader)
+// Copyright (C) 2026  Yi Yuan
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/agpl-3.0>.
+
+using System;
+using System.Collections.Generic;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+
+namespace GeZi.Controls
+{
+    /// <summary>
+    /// 横向滚轮选择器（Horizontal Wheel Picker）。
+    /// <para>
+    /// 2026-12-06（用户要求）：把「单家网盘连接数」弹窗里的下拉框换成这个 ——
+    /// 选中项固定在视口正中、两侧做滚筒透视（越远越淡越小）、松手吸附到最近一项。
+    /// 它**不是**横向轮播图：轮播一次一项、选中在侧边；这里选中永远在中心，
+    /// 滚动轴从纵向换成横向，其余手感与 iOS 的 wheel picker 一致。
+    /// </para>
+    /// <para>
+    /// 为什么不用 ComboBox：连接数是**离散档位**（16…4096，十来个值），
+    /// 下拉要点两下才看到全部、还要在一列文字里找；横向滚轮一眼看到前后几档，
+    /// 左右拨一格就是相邻档位，适合这种「短数字 + 有顺序」的选择。
+    /// </para>
+    /// <para>
+    /// 交互规则（与用户商定）：
+    /// <list type="bullet">
+    /// <item>中心判定＝「选项中心离视口中心最近」，不是第一个可见项；</item>
+    /// <item>鼠标拖动跟手、松手吸附；触摸走 WPF 原生 Panning，惯性停下后同样吸附；</item>
+    /// <item>点击左右项平滑滚到中心；← / → 键移动一项；滚轮一格一项；</item>
+    /// <item>只有**吸附完成**才算选中（拖动过程中不写配置），避免拖一下就把档位写十次。</item>
+    /// </list>
+    /// </para>
+    /// </summary>
+    public sealed class HorizontalWheelPicker : Grid
+    {
+        // ── 尺寸：改这几个数就能整体放大缩小 ──
+        private const double ItemWidth = 76;
+        private const double ItemGap = 8;
+        private const double Step = ItemWidth + ItemGap;
+        private const double ItemHeight = 44;
+        private const double ViewHeight = 56;
+
+        private const double CenterFontSize = 22;
+        private const double EdgeFontSize = 12.5;
+        private const double SnapDurationMs = 220;
+        private const double DragThreshold = 4;
+        private const int IdleSnapDelayMs = 120;
+
+        private readonly ScrollViewer _scroll;
+        private readonly StackPanel _panel;
+        private readonly Border _headSpacer;
+        private readonly Border _tailSpacer;
+        private readonly List<Border> _itemBorders = new List<Border>();
+        private readonly List<TextBlock> _itemTexts = new List<TextBlock>();
+
+        private readonly DispatcherTimer _idleTimer;
+        private readonly DispatcherTimer _snapTimer;
+
+        private Brush _primaryBrush;
+        private Brush _secondaryBrush;
+        private Brush _indicatorBrush;
+
+        private int _selected = -1;
+        private bool _dragging;
+        private bool _programScroll;
+        private double _dragStartX;
+        private double _dragStartOffset;
+
+        private double _snapFrom;
+        private double _snapTo;
+        private DateTime _snapStart;
+        private Action _snapDone;
+
+        /// <summary>吸附完成后触发（点击、键盘、滚轮、拖动松手、设置默认值都走它）。</summary>
+        public event EventHandler SelectedIndexChanged;
+
+        public HorizontalWheelPicker()
+        {
+            ClipToBounds = true;
+            Height = ViewHeight;
+            Focusable = true;
+            FocusVisualStyle = null;
+            AutomationProperties.SetName(this, "连接数选择器");
+
+            _scroll = new ScrollViewer
+            {
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                CanContentScroll = false,
+                PanningMode = PanningMode.HorizontalOnly,
+                Focusable = false,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                VerticalAlignment = VerticalAlignment.Stretch,
+            };
+
+            _panel = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            _headSpacer = new Border();
+            _tailSpacer = new Border();
+            _scroll.Content = _panel;
+            Children.Add(_scroll);
+
+            Children.Add(BuildIndicatorLayer());
+
+            _idleTimer = new DispatcherTimer(DispatcherPriority.Background)
+            {
+                Interval = TimeSpan.FromMilliseconds(IdleSnapDelayMs),
+            };
+            _idleTimer.Tick += (s, e) =>
+            {
+                _idleTimer.Stop();
+                if (_dragging) return;
+                SnapToNearest();
+            };
+
+            _snapTimer = new DispatcherTimer(DispatcherPriority.Render)
+            {
+                Interval = TimeSpan.FromMilliseconds(16),
+            };
+            _snapTimer.Tick += OnSnapTick;
+
+            _scroll.ScrollChanged += OnScrollChanged;
+            _scroll.PreviewMouseLeftButtonDown += OnMouseDown;
+            _scroll.PreviewMouseMove += OnMouseMove;
+            _scroll.PreviewMouseLeftButtonUp += OnMouseUp;
+            _scroll.PreviewMouseWheel += OnWheel;
+            _scroll.PreviewKeyDown += OnKeyDown;
+            SizeChanged += (s, e) => { UpdateSpacers(); };
+            Loaded += (s, e) =>
+            {
+                RefreshBrushes();
+                UpdateSpacers();
+                UpdateVisuals();
+                Focus();
+            };
+        }
+
+        /// <summary>当前选中项（吸附完成后才更新）。</summary>
+        public int SelectedIndex
+        {
+            get { return _selected; }
+            set
+            {
+                if (_itemBorders.Count == 0) { _selected = value; return; }
+                int v = Math.Max(0, Math.Min(_itemBorders.Count - 1, value));
+                if (v == _selected) return;
+                AnimateTo(v * Step, () => SetSelected(v, true));
+            }
+        }
+
+        /// <summary>填充选项并定位到 <paramref name="selectedIndex"/>（不做动画）。</summary>
+        public void SetItems(IList<string> labels, int selectedIndex)
+        {
+            if (labels == null) labels = new string[0];
+
+            _panel.Children.Clear();
+            _itemBorders.Clear();
+            _itemTexts.Clear();
+
+            _panel.Children.Add(_headSpacer);
+
+            for (int i = 0; i < labels.Count; i++)
+            {
+                var text = new TextBlock
+                {
+                    Text = labels[i] ?? "",
+                    TextAlignment = TextAlignment.Center,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    FontSize = CenterFontSize,
+                    SnapsToDevicePixels = true,
+                };
+
+                var border = new Border
+                {
+                    Width = ItemWidth,
+                    Height = ItemHeight,
+                    Margin = new Thickness(ItemGap / 2, 0, ItemGap / 2, 0),
+                    Background = Brushes.Transparent,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    RenderTransformOrigin = new Point(0.5, 0.5),
+                    RenderTransform = new ScaleTransform(1, 1),
+                    Child = text,
+                };
+
+                _panel.Children.Add(border);
+                _itemBorders.Add(border);
+                _itemTexts.Add(text);
+            }
+
+            _panel.Children.Add(_tailSpacer);
+
+            _selected = Math.Max(0, Math.Min(_itemBorders.Count - 1, selectedIndex));
+            RefreshBrushes();
+            UpdateSpacers();
+
+            // 首次定位要等内容 measure 完才有 ViewportWidth / ScrollableWidth。
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                UpdateSpacers();
+                _programScroll = true;
+                try { _scroll.ScrollToHorizontalOffset(_selected * Step); }
+                finally { _programScroll = false; }
+                UpdateVisuals();
+                UpdateAutomationValue();
+            }), DispatcherPriority.Loaded);
+        }
+
+        // ────────────────────────── 布局 ──────────────────────────
+
+        private Grid BuildIndicatorLayer()
+        {
+            var overlay = new Grid { IsHitTestVisible = false };
+            overlay.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            overlay.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ItemWidth + 12) });
+            overlay.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            var slot = new Grid();
+            slot.Children.Add(new Border
+            {
+                Width = 1.5,
+                Height = 28,
+                CornerRadius = new CornerRadius(1),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Center,
+            });
+            slot.Children.Add(new Border
+            {
+                Width = 1.5,
+                Height = 28,
+                CornerRadius = new CornerRadius(1),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center,
+            });
+
+            // 两条竖线的颜色与主题一致（Load 后取资源）。
+            foreach (var b in slot.Children)
+            {
+                var line = b as Border;
+                if (line == null) continue;
+                line.Loaded += (s, e) =>
+                {
+                    if (_indicatorBrush != null) line.Background = _indicatorBrush;
+                };
+            }
+
+            Grid.SetColumn(slot, 1);
+            overlay.Children.Add(slot);
+            return overlay;
+        }
+
+        private void RefreshBrushes()
+        {
+            _primaryBrush = TryFindResource("TextPrimaryBrush") as Brush ?? Brushes.Black;
+            _secondaryBrush = TryFindResource("TextSecondaryBrush") as Brush ?? Brushes.Gray;
+            _indicatorBrush = TryFindResource("BorderBrush") as Brush
+                ?? TryFindResource("TextTertiaryBrush") as Brush
+                ?? Brushes.LightGray;
+
+            // 指示线不是普通 child（在 slot 里），遍历一次给它上色即可。
+            foreach (var overlay in Children)
+            {
+                var g = overlay as Grid;
+                if (g == null || ReferenceEquals(g, _scroll)) continue;
+                foreach (var child in g.Children)
+                {
+                    var slot = child as Grid;
+                    if (slot == null) continue;
+                    foreach (var lineObj in slot.Children)
+                    {
+                        var line = lineObj as Border;
+                        if (line != null) line.Background = _indicatorBrush;
+                    }
+                }
+            }
+        }
+
+        private void UpdateSpacers()
+        {
+            double vw = _scroll.ViewportWidth;
+            if (vw <= 0) vw = ActualWidth;
+            if (vw <= 0) return;
+
+            double w = Math.Max(0, (vw - Step) / 2);
+            if (Math.Abs(_headSpacer.Width - w) < 0.5) return;
+
+            _headSpacer.Width = w;
+            _tailSpacer.Width = w;
+
+            // 宽度变了，保持当前选中项仍在中心。
+            if (_selected >= 0)
+            {
+                _programScroll = true;
+                try { _scroll.ScrollToHorizontalOffset(_selected * Step); }
+                finally { _programScroll = false; }
+                UpdateVisuals();
+            }
+        }
+
+        // ────────────────────────── 视觉 ──────────────────────────
+
+        private void UpdateVisuals()
+        {
+            if (_itemTexts.Count == 0) return;
+
+            double vw = _scroll.ViewportWidth;
+            if (vw <= 0) vw = ActualWidth;
+            if (vw <= 0) return;
+
+            double center = vw / 2;
+            double spacer = _headSpacer.Width > 0 ? _headSpacer.Width : Math.Max(0, (vw - Step) / 2);
+            double offset = _scroll.HorizontalOffset;
+
+            for (int i = 0; i < _itemTexts.Count; i++)
+            {
+                double itemCenter = spacer + i * Step + Step / 2 - offset;
+                double d = Math.Abs(itemCenter - center) / Step;
+
+                double opacity = d >= 2.5 ? 0 : Math.Max(0, 1 - 0.40 * d);
+                double scale = d >= 2 ? 0.80 : 1 - 0.10 * d;
+                double fontSize = d >= 2 ? EdgeFontSize : CenterFontSize - 4.75 * d;
+
+                var border = _itemBorders[i];
+                var text = _itemTexts[i];
+
+                border.Opacity = opacity;
+
+                var st = border.RenderTransform as ScaleTransform;
+                if (st != null)
+                {
+                    st.ScaleX = scale;
+                    st.ScaleY = scale;
+                }
+
+                text.FontSize = Math.Max(11, fontSize);
+                text.FontWeight = d < 0.5 ? FontWeights.SemiBold : FontWeights.Normal;
+                text.Foreground = d < 0.5 ? _primaryBrush : _secondaryBrush;
+            }
+        }
+
+        private void UpdateAutomationValue()
+        {
+            string v = _selected >= 0 && _selected < _itemTexts.Count
+                ? _itemTexts[_selected].Text
+                : "";
+            AutomationProperties.SetHelpText(this, string.IsNullOrEmpty(v) ? "" : v + " 条");
+        }
+
+        // ────────────────────────── 滚动与吸附 ──────────────────────────
+
+        private int NearestIndex()
+        {
+            if (_itemBorders.Count == 0) return 0;
+            int idx = (int)Math.Round(_scroll.HorizontalOffset / Step);
+            return Math.Max(0, Math.Min(_itemBorders.Count - 1, idx));
+        }
+
+        private void SnapToNearest()
+        {
+            if (_itemBorders.Count == 0) return;
+            int idx = NearestIndex();
+            AnimateTo(idx * Step, () => SetSelected(idx, true));
+        }
+
+        private void SetSelected(int index, bool raise)
+        {
+            bool changed = index != _selected;
+            _selected = index;
+            UpdateVisuals();
+            UpdateAutomationValue();
+            if (raise && changed)
+                SelectedIndexChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        private void AnimateTo(double target, Action done)
+        {
+            if (double.IsNaN(target) || double.IsInfinity(target)) { done?.Invoke(); return; }
+
+            _snapTimer.Stop();
+            _snapFrom = _scroll.HorizontalOffset;
+            _snapTo = target;
+            _snapStart = DateTime.UtcNow;
+            _snapDone = done;
+
+            if (Math.Abs(_snapTo - _snapFrom) < 0.5)
+            {
+                _programScroll = true;
+                try { _scroll.ScrollToHorizontalOffset(_snapTo); }
+                finally { _programScroll = false; }
+                var d0 = _snapDone;
+                _snapDone = null;
+                d0?.Invoke();
+                UpdateVisuals();
+                return;
+            }
+
+            _snapTimer.Start();
+        }
+
+        private void OnSnapTick(object sender, EventArgs e)
+        {
+            double t = (DateTime.UtcNow - _snapStart).TotalMilliseconds / SnapDurationMs;
+            if (t >= 1) t = 1;
+
+            double ease = 1 - Math.Pow(1 - t, 3);   // OutCubic
+            double v = _snapFrom + (_snapTo - _snapFrom) * ease;
+
+            _programScroll = true;
+            try { _scroll.ScrollToHorizontalOffset(v); }
+            finally { _programScroll = false; }
+
+            UpdateVisuals();
+
+            if (t >= 1)
+            {
+                _snapTimer.Stop();
+                var done = _snapDone;
+                _snapDone = null;
+                done?.Invoke();
+            }
+        }
+
+        private void OnScrollChanged(object sender, ScrollChangedEventArgs e)
+        {
+            UpdateVisuals();
+
+            // 程序滚动 / 正在拖动时不排吸附；其余（触摸惯性、滚轮、代码滚动）停下后吸附。
+            if (_programScroll || _dragging) return;
+            _idleTimer.Stop();
+            _idleTimer.Start();
+        }
+
+        // ────────────────────────── 输入 ──────────────────────────
+
+        private void OnMouseDown(object sender, MouseButtonEventArgs e)
+        {
+            if (e.ChangedButton != MouseButton.Left) return;
+            // 触摸不走自己的拖拽：WPF 把触摸提升成鼠标事件时，
+            // 一旦这里 CaptureMouse，ScrollViewer 的 Panning（惯性滑动）就失效了。
+            if (e.StylusDevice != null) return;
+            _snapTimer.Stop();
+            _idleTimer.Stop();
+            _dragStartX = e.GetPosition(_scroll).X;
+            _dragStartOffset = _scroll.HorizontalOffset;
+            _dragging = false;
+            _scroll.CaptureMouse();
+            Focus();
+        }
+
+        private void OnMouseMove(object sender, MouseEventArgs e)
+        {
+            if (!_scroll.IsMouseCaptured || e.LeftButton != MouseButtonState.Pressed) return;
+
+            double dx = e.GetPosition(_scroll).X - _dragStartX;
+            if (!_dragging && Math.Abs(dx) > DragThreshold)
+            {
+                _dragging = true;
+                _snapTimer.Stop();
+            }
+            if (!_dragging) return;
+
+            _programScroll = true;
+            try { _scroll.ScrollToHorizontalOffset(_dragStartOffset - dx); }
+            finally { _programScroll = false; }
+
+            e.Handled = true;
+        }
+
+        private void OnMouseUp(object sender, MouseButtonEventArgs e)
+        {
+            if (!_scroll.IsMouseCaptured) return;
+            _scroll.ReleaseMouseCapture();
+
+            if (_dragging)
+            {
+                _dragging = false;
+                SnapToNearest();
+                return;
+            }
+
+            // 没拖动 = 点击：点哪一项就滚到哪一项。
+            int idx = HitTestIndex(e.GetPosition(_panel).X);
+            if (idx >= 0) AnimateTo(idx * Step, () => SetSelected(idx, true));
+        }
+
+        private int HitTestIndex(double contentX)
+        {
+            if (_itemBorders.Count == 0) return -1;
+            double spacer = _headSpacer.Width;
+            int idx = (int)Math.Round((contentX - spacer - Step / 2) / Step);
+            if (idx < 0 || idx >= _itemBorders.Count) return -1;
+            return idx;
+        }
+
+        private void OnWheel(object sender, MouseWheelEventArgs e)
+        {
+            if (_itemBorders.Count == 0) return;
+            e.Handled = true;
+
+            int dir = e.Delta > 0 ? -1 : 1;
+            int target = Math.Max(0, Math.Min(_itemBorders.Count - 1, NearestIndex() + dir));
+            AnimateTo(target * Step, () => SetSelected(target, true));
+        }
+
+        private void OnKeyDown(object sender, KeyEventArgs e)
+        {
+            if (_itemBorders.Count == 0) return;
+
+            int dir;
+            if (e.Key == Key.Left) dir = -1;
+            else if (e.Key == Key.Right) dir = 1;
+            else return;
+
+            e.Handled = true;
+            int target = Math.Max(0, Math.Min(_itemBorders.Count - 1, NearestIndex() + dir));
+            AnimateTo(target * Step, () => SetSelected(target, true));
+        }
+    }
+}

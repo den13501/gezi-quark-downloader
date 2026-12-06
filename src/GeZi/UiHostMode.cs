@@ -159,6 +159,22 @@ namespace GeZi
                         if (code == 0) code = 1;
                     }
 
+                    // 2026-12-06：横向滚轮选择器是弹窗里动态创建的，不在主窗口树里。
+                    // 这里单独建一个并 SetItems，确认构造 / 布局 / 定位不会抛异常。
+                    try
+                    {
+                        var wp = new GeZi.Controls.HorizontalWheelPicker();
+                        wp.SetItems(new[] { "16", "32", "64", "128", "256", "512", "1024", "2048", "3000", "4096" }, 5);
+                        wp.Measure(new Size(380, 56));
+                        wp.Arrange(new Rect(0, 0, 380, 56));
+                        wp.UpdateLayout();
+                        Stage("WheelPicker=建好 selected=" + wp.SelectedIndex);
+                    }
+                    catch (Exception ex)
+                    {
+                        Stage("WheelPicker=失败 " + ex.GetType().Name + " " + ex.Message);
+                    }
+
                     // ⚠️ 这里**不调 win.Close()**：实测在「从未 Show 过」的窗口上 Close() 会卡死
                     //    （宿主进程带着 159MB 常驻、日志停在「泵第 3 轮完成」之后），
                     //    大概率是托盘/WebView2 之类的销毁等待在没人 Show 的窗口上没有完成条件。

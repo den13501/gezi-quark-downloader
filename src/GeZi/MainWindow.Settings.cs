@@ -556,7 +556,7 @@ namespace GeZi
             };
             // 216 → 240：下拉框下面多了一行辅助说明（helper text），
             // 不加高度的话会把按钮行顶出窗口底部。
-            DialogChrome.StyleWindow(dlg, 420, 240);
+            DialogChrome.StyleWindow(dlg, 420, 268);
             // 白底：现代 modal 的内容区是「一张纸」，不是灰底上再摆一张白卡。
             var surface = TryFindResource("SurfaceBrush") as Brush;
             if (surface != null) dlg.Background = surface;
@@ -582,24 +582,48 @@ namespace GeZi
 
             var form = new StackPanel { Margin = new Thickness(0, 20, 0, 0) };
 
-            var label = new TextBlock { Text = "连接数", FontSize = 12 };
-            label.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
-            form.Children.Add(label);
+            // 2026-12-06（用户要求）：标签行右侧显示当前值与「默认」标记 ——
+            // 横向滚轮里选项只放数字，单位与默认标记得有地方说清楚，
+            // 否则「512」与「512 条（默认）」的信息就丢了。
+            var labelRow = new Grid();
+            labelRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            labelRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            var box = new ComboBox
+            var label = new TextBlock
             {
-                Height = 34,
-                Margin = new Thickness(0, 6, 0, 0),
-                Style = TryFindResource("AppComboBox") as Style,
-                ItemContainerStyle = TryFindResource("AppComboBoxItem") as Style,
+                Text = "连接数",
+                FontSize = 12,
+                VerticalAlignment = VerticalAlignment.Center,
             };
+            label.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+            labelRow.Children.Add(label);
+
+            var valueText = new TextBlock
+            {
+                FontSize = 12,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            valueText.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+            Grid.SetColumn(valueText, 1);
+            labelRow.Children.Add(valueText);
+
+            form.Children.Add(labelRow);
+
             int def = DefaultThreadsFor(kind);
-            foreach (int v in presets)
-                box.Items.Add(new ComboBoxItem
-                {
-                    Content = v == def ? v.ToString() + " 条（默认）" : v.ToString() + " 条"
-                });
-            form.Children.Add(box);
+            var labels = new List<string>(presets.Length);
+            foreach (int v in presets) labels.Add(v.ToString());
+
+            var picker = new GeZi.Controls.HorizontalWheelPicker { Margin = new Thickness(0, 6, 0, 0) };
+            picker.SetItems(labels, PresetIndexIn(presets, ThreadsFor(kind)));
+            form.Children.Add(picker);
+
+            Action syncValueText = () =>
+            {
+                int i = picker.SelectedIndex;
+                if (i < 0 || i >= presets.Length) { valueText.Text = ""; return; }
+                valueText.Text = presets[i] + " 条" + (presets[i] == def ? "  ·  默认" : "");
+            };
+            syncValueText();
 
             // 2026-12-05 用户要求：把那句话放成下拉框的辅助说明（helper text）。
             // 不是塞在按钮行左边的空白里 —— 那是“没地方放了”的样子。
@@ -617,11 +641,11 @@ namespace GeZi
             Grid.SetRow(form, 1);
             root.Children.Add(form);
 
-            box.SelectedIndex = PresetIndexIn(presets, ThreadsFor(kind));
-            box.SelectionChanged += (s2, e2) =>
+            picker.SelectedIndexChanged += (s2, e2) =>
             {
-                if (box.SelectedIndex < 0 || box.SelectedIndex >= presets.Length) return;
-                WritePerPanThreads(kind, presets[box.SelectedIndex]);
+                syncValueText();
+                if (picker.SelectedIndex < 0 || picker.SelectedIndex >= presets.Length) return;
+                WritePerPanThreads(kind, presets[picker.SelectedIndex]);
             };
 
             // 分隔线 + 右对齐按钮：完成是实心主按钮，恢复默认是文字按钮。
@@ -639,7 +663,7 @@ namespace GeZi
 
             resetBtn.Click += (s2, e2) =>
             {
-                box.SelectedIndex = PresetIndexIn(presets, DefaultThreadsFor(kind));
+                picker.SelectedIndex = PresetIndexIn(presets, DefaultThreadsFor(kind));
             };
 
             var btns = DialogChrome.ButtonRow(resetBtn, okBtn);
