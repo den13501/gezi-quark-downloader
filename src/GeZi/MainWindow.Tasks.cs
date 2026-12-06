@@ -1506,6 +1506,11 @@ namespace GeZi
                         entry.Label.SetResourceReference(TextBlock.ForegroundProperty,
                             act ? "TextPrimaryBrush" : "TextSecondaryBrush");
                         entry.Button.Opacity = (!cred && !act) ? 0.45 : 1.0;
+                        // 🚨 2026-12-06（用户：「四个网盘都无法使用无法点击，明明全登录了」）：
+                        //    点击页签时 OnDrivePanTabClick 会把 btn.IsEnabled 置 false，
+                        //    旧版靠「切换结束重建按钮」把它冲掉；页签改成复用后这里必须显式复位，
+                        //    否则点过一次的那家会永久停在禁用态（系统灰、不响应点击）。
+                        entry.Button.IsEnabled = true;
                         entry.Button.ToolTip = (!cred && !act) ? "还没登录这家网盘，点了会引导去登录" : null;
                     }
                     PlaceDrivePanThumb(_panThumbAnimate);
@@ -1725,7 +1730,11 @@ namespace GeZi
                 // ⚠️ 先把按钮/标签恢复再弹窗：AppDialog.Show 是模态的，
                 //    放在 try 里会让「切换中…」和禁用态一直挂着，直到用户关掉弹窗
                 //    （实测截图里那三个字就卡在标签上）。
-                // 只有仍是最后一次点击时才重建（重建会把后面那次的禁用态抹掉）。
+                // 🚨 2026-12-06：**无条件**恢复这一颗按钮的启用态。
+                //    原来只有「仍是最后一次点击」时才 RefreshDrivePanTabs（重建按钮顺便复位），
+                //    快速连点别家时前一颗按钮的 IsEnabled=false 会永久留下 —— 页签就灰了。
+                if (btn != null)
+                    btn.IsEnabled = true;
                 if (seq == _panSwitchSeq)
                     RefreshDrivePanTabs();
             }
