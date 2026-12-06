@@ -13,6 +13,7 @@
 
 using System;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
 
@@ -60,12 +61,6 @@ namespace GeZi
         {
             if (TipHost == null || TipText == null) return;
 
-            if (_settings != null && _settings.TipsHidden)
-            {
-                TipHost.Visibility = Visibility.Collapsed;
-                return;
-            }
-
             if (TipDots != null)
             {
                 // 进度点：12 条提示在轮换，当前那条用主色，其余淡下去。
@@ -73,10 +68,11 @@ namespace GeZi
                 TipDots.Children.Clear();
                 for (int i = 0; i < Tips.Length; i++)
                 {
-                    TipDots.Children.Add(new System.Windows.Shapes.Ellipse
+                    TipDots.Children.Add(new Border
                     {
                         Width = 4,
                         Height = 4,
+                        CornerRadius = new CornerRadius(2),
                         Margin = new Thickness(0, 0, 4, 0),
                         VerticalAlignment = VerticalAlignment.Center,
                     });
@@ -90,23 +86,18 @@ namespace GeZi
                 UpdateTipDots();
             }
 
-            if (TipCloseBtn != null)
+            // 右下角箭头：立刻换下一条，并把 45 秒的自动轮换重新起算
+            // （否则刚点完就又被定时器抢着换一次）。
+            if (TipNextBtn != null)
             {
-                TipCloseBtn.Click += (s, e) =>
+                TipNextBtn.Click += (s, e) =>
                 {
-                    try
+                    ShowNextTip();
+                    if (_tipTimer != null)
                     {
-                        if (_settings != null)
-                        {
-                            _settings.TipsHidden = true;
-                            SettingsStore.Save(_settings);
-                        }
+                        _tipTimer.Stop();
+                        _tipTimer.Start();
                     }
-                    catch
-                    {
-                        // 存不进配置就只是下次启动又出现一次，不影响本次关闭。
-                    }
-                    TipHost.Visibility = Visibility.Collapsed;
                 };
             }
 
@@ -132,24 +123,28 @@ namespace GeZi
             UpdateTipDots();
         }
 
-        /// <summary>刷新进度点：当前条用主色实心，其余三级色半透明。</summary>
+        /// <summary>刷新进度点：当前条拉成一段主色胶囊，其余是半透明小圆点。</summary>
         private void UpdateTipDots()
         {
             if (TipDots == null) return;
 
             for (int i = 0; i < TipDots.Children.Count; i++)
             {
-                if (!(TipDots.Children[i] is System.Windows.Shapes.Ellipse dot)) continue;
+                if (!(TipDots.Children[i] is Border dot)) continue;
 
-                dot.Opacity = 1.0;
                 if (i == _tipIndex)
                 {
-                    dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "PrimaryBrush");
+                    // 一段 14×4 的胶囊，比「一串同样大小的圆点里有一个变蓝」克制得多，
+                    // 也让人一眼看出进度在一格格走。
+                    dot.Width = 14;
+                    dot.Opacity = 1.0;
+                    dot.SetResourceReference(Border.BackgroundProperty, "PrimaryBrush");
                 }
                 else
                 {
+                    dot.Width = 4;
                     dot.Opacity = 0.45;
-                    dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "TextTertiaryBrush");
+                    dot.SetResourceReference(Border.BackgroundProperty, "TextTertiaryBrush");
                 }
             }
         }

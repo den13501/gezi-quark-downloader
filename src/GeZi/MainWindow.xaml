@@ -234,32 +234,19 @@
                                     <RowDefinition Height="Auto"/>   <!-- 进度点 -->
                                 </Grid.RowDefinitions>
 
-                                <!-- 标题行：图标 + 「小贴士」+ 关闭 -->
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto"/>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="Auto"/>
-                                    </Grid.ColumnDefinitions>
-
-                                    <Path Data="{StaticResource IconInfo}" Stretch="Uniform"
-                                          Width="11" Height="11" VerticalAlignment="Center"
-                                          Stroke="{DynamicResource TextTertiaryBrush}" StrokeThickness="1.6"/>
-
-                                    <TextBlock Grid.Column="1" Text="小贴士"
+                                <!-- 标题行：实心的小星星 + 「小贴士」
+                                     （2026-12-06 用户反馈「这几个字左边的图标看不清、很挤」：
+                                      原来用的是 11px 线宽 1.6 的 IconInfo 圆圈字形，
+                                      在线宽下糊成一团。换成实心 IconSparkle 12px，同色、干净不挤。） -->
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Path Data="{StaticResource IconSparkle}" Stretch="Uniform"
+                                          Width="12" Height="12" VerticalAlignment="Center"
+                                          Fill="{DynamicResource TextTertiaryBrush}"/>
+                                    <TextBlock Text="小贴士" Margin="5,0,0,0"
                                                FontSize="11" FontWeight="SemiBold"
-                                               VerticalAlignment="Center" Margin="6,0,0,0"
+                                               VerticalAlignment="Center"
                                                Foreground="{DynamicResource TextTertiaryBrush}"/>
-
-                                    <Button x:Name="TipCloseBtn" Grid.Column="2"
-                                            Content="✕" FontSize="9"
-                                            Width="16" Height="16" Padding="0"
-                                            VerticalAlignment="Center"
-                                            Background="Transparent" BorderThickness="0"
-                                            Foreground="{DynamicResource TextTertiaryBrush}"
-                                            Cursor="Hand"
-                                            ToolTip="不再显示小贴士"/>
-                                </Grid>
+                                </StackPanel>
 
                                 <!-- 正文：固定三行高度（54px），内容长短不同也不会让卡片跳动 -->
                                 <TextBlock x:Name="TipText" Grid.Row="1"
@@ -269,9 +256,46 @@
                                            TextTrimming="CharacterEllipsis"
                                            Foreground="{DynamicResource TextSecondaryBrush}"/>
 
-                                <!-- 底部进度点：告诉人这里还有别的提示在轮换（当前条高亮） -->
-                                <StackPanel x:Name="TipDots" Grid.Row="2"
-                                            Orientation="Horizontal" Margin="0,9,0,0"/>
+                                <!-- 底行：左边进度点（当前条是一段胶囊）、右下角「下一条」箭头。
+                                     用户要求「小贴士应无法关闭」→ 这里不再有关闭按钮，
+                                     想换一条就点箭头；45 秒也会自己轮换。 -->
+                                <Grid Grid.Row="2" Margin="0,9,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+
+                                    <StackPanel x:Name="TipDots" Orientation="Horizontal"
+                                                VerticalAlignment="Center"/>
+
+                                    <Button x:Name="TipNextBtn" Grid.Column="1"
+                                            Width="20" Height="20" Padding="0"
+                                            VerticalAlignment="Center" HorizontalAlignment="Right"
+                                            Background="Transparent" BorderThickness="0"
+                                            Cursor="Hand" Focusable="False">
+                                        <Button.Template>
+                                            <ControlTemplate TargetType="Button">
+                                                <Border x:Name="TipNextBg" CornerRadius="6" Background="Transparent">
+                                                    <Path x:Name="TipNextIcon" Data="{StaticResource IconChevronRight}"
+                                                          Stretch="Uniform" Width="7" Height="12"
+                                                          HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                          Stroke="{DynamicResource TextTertiaryBrush}"
+                                                          StrokeThickness="1.8"
+                                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                                          StrokeLineJoin="Round"/>
+                                                </Border>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="TipNextBg" Property="Background"
+                                                                Value="{DynamicResource SurfaceSunkenBrush}"/>
+                                                        <Setter TargetName="TipNextIcon" Property="Stroke"
+                                                                Value="{DynamicResource TextSecondaryBrush}"/>
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Button.Template>
+                                    </Button>
+                                </Grid>
                             </Grid>
                         </Border>
 

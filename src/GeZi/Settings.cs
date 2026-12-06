@@ -138,11 +138,6 @@ namespace GeZi
         public string OutDirFallbackFrom { get; set; } = "";
         public bool AutoClean { get; set; } = true;
 
-        /// <summary>
-        /// 是否隐藏左下角的小贴士（2026-12-06）。
-        /// 用户在贴士右侧点 ✕ 后置 true 并落盘 —— 提示可以一次性关掉，不再打扰。
-        /// </summary>
-        public bool TipsHidden { get; set; }
 
         /// <summary>
         /// 全场总速上限（KB/s）。0 = 不限速。

@@ -195,6 +195,8 @@
     <Geometry x:Key="IconArrowUp">M12,19 V5 M6,11 L12,5 L18,11</Geometry>
 
     <!-- 关闭 -->
+    <!-- 右箭头（Lucide chevron-right）：小贴士卡片右下角「下一条」按钮用。 -->
+    <Geometry x:Key="IconChevronRight">M9,5 L16,12 L9,19</Geometry>
     <Geometry x:Key="IconClose">M6,6 L18,18 M18,6 L6,18</Geometry>
 
     <!-- 最小化 -->
