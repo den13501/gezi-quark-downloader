@@ -57,6 +57,7 @@ namespace GeZi
         //    不能直接写 Image —— 会跟 System.Drawing.Image 撞名（CS0104）。
         private WpfImage _imgPreviewBox;
         private StackPanel _emptyPanel;   // 空态（图标+提示），出图后隐藏
+        private Border _emptyFrame;       // 空态那圈 1px 极淡虚线框（出图后隐藏）
         private TextBlock _statusText;
         private Button _decodeBtn;
 
@@ -77,7 +78,9 @@ namespace GeZi
             //   460×620 是竖长方形，预览卡 300×300 正方形浮在中间，上下留了 200px 死白，
             //   视觉重心（二维码）被冲淡。改成 460×470 近正方形：
             //   内容 = 上边距 20 + 预览 300 + 按钮区约 48 + 下边距 18 ≈ 386，470 留够状态行展开。
-            DialogChrome.StyleWindow(this, 460, 470);
+            // 2026-12-06（重构）：520×520 方形窗口，内容区约 476×440 ——
+            // 预览不再套 300×300 的固定卡片，图片按内容占满宽度（最大高 340）。
+            DialogChrome.StyleWindow(this, 520, 520);
             // 圆角与标题栏深浅在 OnSourceInitialized 里设 —— 构造函数里窗口句柄还是
             // IntPtr.Zero，那里调是静默无效的（曾经因为这一行以为"圆角已经加过了"）。
         }
@@ -105,8 +108,7 @@ namespace GeZi
 
         private void BuildUi()
         {
-            var root = new Grid { Margin = new Thickness(22, 20, 22, 18) };
-            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });   // 标题
+            var root = new Grid { Margin = new Thickness(22, 18, 22, 16) };
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });   // 说明
             root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // 预览
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });   // 状态
@@ -161,32 +163,47 @@ namespace GeZi
             _emptyPanel.Children.Add(qrIcon);
             _emptyPanel.Children.Add(dropHint);
 
+            // 🎨 2026-12-06（用户：「识别二维码窗口也太丑了」「我讨厌灰包白」）：
+            //   原来是「灰底卡片 + 白底卡片 + 图片」两层块套块，图片在 300×300 的白卡里
+            //   上下各留一大截空白。现在：
+            //   · 图片**直接浮在窗口底色上**，没有任何卡片；
+            //   · 空态才画一个 1px 极淡的圆角框（提示"这里可以拖图进来"），出图即隐藏；
+            //   · 预览高度由窗口给（最大 340），宽度占满，图片按比例缩放。
             var preview = new WpfImage
             {
                 Stretch = System.Windows.Media.Stretch.Uniform,
-                Margin = new Thickness(6),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                VerticalAlignment = VerticalAlignment.Stretch,
+                MaxHeight = 340,
             };
             System.Windows.Media.RenderOptions.SetBitmapScalingMode(
                 preview, System.Windows.Media.BitmapScalingMode.HighQuality);
 
-            var previewHost = new Grid();
-            previewHost.Children.Add(_emptyPanel);
-            previewHost.Children.Add(preview);
             _imgPreviewBox = preview;
 
-            var previewCard = DialogChrome.Card(previewHost);
-            // 🚨 2026-11-01 重做（用户：「二维码区域应为方形，但界面看起来不方」）：
-            //   根因是这里 Height=220 而窗口宽 440、内边距后可用宽约 380 ——
-            //   卡片被拉成 380×220 的**扁长方形**，视觉上完全不方。
-            //   现在改成**严格正方形**：宽高都取 300，居中。
-            //   300 的理由：窗口内容区约 380 宽，留 40 边距；
-            //   同时 300×300 对二维码来说足够大（识别框本身只有 ~200）。
-            previewCard.Width = 300;
-            previewCard.Height = 300;
-            previewCard.HorizontalAlignment = HorizontalAlignment.Center;
-            previewCard.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetRow(previewCard, 2);
-            root.Children.Add(previewCard);
+            _emptyFrame = new Border
+            {
+                CornerRadius = new CornerRadius(12),
+                BorderThickness = new Thickness(1),
+                BorderBrush = (TryFindResource("BorderBrushSoft") as System.Windows.Media.Brush)
+                              ?? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xEE, 0xEE, 0xF0)),
+                Child = _emptyPanel,
+            };
+
+            var previewArea = new Grid();
+            previewArea.Children.Add(_emptyFrame);
+            previewArea.Children.Add(preview);
+            Grid.SetRow(previewArea, 1);
+            root.Children.Add(previewArea);
+
+            // 说明：一行小字，左对齐（原来是空行 + 三行说明已被删除）
+            var hint = DialogChrome.Hint("拖入图片、Ctrl+V 粘贴，或点下方「选择图片…」", 0, 10);
+            Grid.SetRow(hint, 0);
+            root.Children.Add(hint);
+
+            var previewCard = previewArea;
+            // （预览区已经在上面加进 root 了，这里不再设置固定 300×300 的正方形 ——
+            //   图片按内容比例占满宽度，空态框自然撑满，两种状态都不留死白。）
 
             _statusText = new TextBlock
             {
@@ -195,7 +212,7 @@ namespace GeZi
                 Margin = new Thickness(2, 10, 2, 0),
                 Visibility = Visibility.Collapsed,
             };
-            Grid.SetRow(_statusText, 3);
+            Grid.SetRow(_statusText, 2);
             root.Children.Add(_statusText);
 
             // 🚨 2026-11-01 重做按钮区（用户：「下方按键也很丑」）：
@@ -225,7 +242,7 @@ namespace GeZi
             btns.Children.Add(cancelBtn);
             btns.Children.Add(pickBtn);
             btns.Children.Add(_decodeBtn);
-            Grid.SetRow(btns, 4);
+            Grid.SetRow(btns, 3);
             root.Children.Add(btns);
 
             Content = root;
@@ -381,11 +398,13 @@ namespace GeZi
                 _imgPreviewBox.Source = bi;
                 // 图出来了 → 收起空态提示（图标+文字），只留图片
                 if (_emptyPanel != null) _emptyPanel.Visibility = Visibility.Collapsed;
+                if (_emptyFrame != null) _emptyFrame.Visibility = Visibility.Collapsed;
             }
             catch
             {
                 // 预览失败不影响解码；图没出来 → 空态提示保持可见
                 if (_emptyPanel != null) _emptyPanel.Visibility = Visibility.Visible;
+                if (_emptyFrame != null) _emptyFrame.Visibility = Visibility.Visible;
             }
         }
 
