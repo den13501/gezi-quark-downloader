@@ -2355,22 +2355,13 @@
                                     <StackPanel x:Name="PlayerHddHint" Visibility="Collapsed"
                                                 VerticalAlignment="Center" HorizontalAlignment="Center"
                                                 IsHitTestVisible="False">
-                                        <!-- 2026-12-06（用户要求，第三版）：要「粗圆环 + 粗感叹号」的实心观感。
-                                             IconInfo 是 info 形状（竖线在下、点在上），且 1.4px 描边拉到 56px
-                                             后圆里只剩一条细线，非常瘦。这里按 Phosphor warning-circle /
-                                             Lucide circle-alert 的构成拆成三个元素：粗圆环 + 粗竖条 + 圆点，
-                                             尺寸收到 42、线宽 2.8 —— 圆环与感叹号同宽，视觉才立得住。 -->
-                                        <Grid Width="42" Height="42" HorizontalAlignment="Center">
-                                            <Ellipse Stroke="{DynamicResource TextSecondaryBrush}" StrokeThickness="2.8"/>
-                                            <Rectangle Width="3.6" Height="10.5" RadiusX="1.8" RadiusY="1.8"
-                                                       Fill="{DynamicResource TextSecondaryBrush}"
-                                                       HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                       Margin="0,-6,0,0"/>
-                                            <Ellipse Width="3.8" Height="3.8"
-                                                     Fill="{DynamicResource TextSecondaryBrush}"
-                                                     HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                     Margin="0,7,0,0"/>
-                                        </Grid>
+                                        <!-- 2026-12-06（用户要求）：直接用 Lucide 图标库的 circle-alert，不拆、不自画。
+                                             单条 Path + 描边，圆环与感叹号天然同宽；端点圆头，“点”就是一个正圆。 -->
+                                        <Path Data="{StaticResource IconAlertCircle}" Stretch="Uniform"
+                                              Width="40" Height="40" HorizontalAlignment="Center"
+                                              Stroke="{DynamicResource TextSecondaryBrush}" StrokeThickness="2.4"
+                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                              StrokeLineJoin="Round"/>
                                         <TextBlock Text="机械硬盘无法支持边下边看"
                                                    FontSize="13" FontWeight="SemiBold"
                                                    Foreground="{DynamicResource TextSecondaryBrush}"
