@@ -1781,6 +1781,9 @@ namespace GeZi
             /// <summary>副文本：文件大小。</summary>
             public string SubText { get; }
 
+            /// <summary>纯文件大小（行模板右侧用；工具提示里仍用 SubText 的完整说明）。</summary>
+            public string SizeText { get; }
+
             /// <summary>右侧状态标记：不可续传时显示 ResumePolicy 给的徽章文字，否则空串。</summary>
             public string BadgeText { get; }
 
@@ -1808,6 +1811,7 @@ namespace GeZi
                 // 现在前缀去掉：能不能续传看**复选框是否可用**（不可续传的复选框置灰），
                 // 以及后面那句说明；勾选与否完全由用户点复选框决定。
                 string size = (t != null && t.Size > 0) ? "   " + Util.FormatSize(t.Size) : "";
+                SizeText = (t != null && t.Size > 0) ? Util.FormatSize(t.Size) : "";
                 // 上次为什么没下完：落盘在 PendingTask.ResumeHint（见 SyncPending）。
                 // 行内只放一句短的（会被省略号截断），完整原因在 ToolTip 里。
                 string lastFail = t?.ResumeHint;

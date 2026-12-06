@@ -686,18 +686,18 @@ namespace GeZi
             {
                 Owner = this,
                 Title = "未完成的任务",
-                ResizeMode = ResizeMode.CanResize,
+                // 2026-12-06（用户要求彻底重构）：固定尺寸，高度按内容算。
+                // 原来 660×560 可缩放：一两条任务时下面空出四百像素的白，
+                // 窗口本身又比软件里所有弹窗都大，看着像另一个软件。
+                ResizeMode = ResizeMode.NoResize,
             };
-            // 2026-11-01 大改：窗口从 600×480 放大到 660×560。
-            // 原因：原来列表区只有 ~300px，6 条就要滚动；而底部四个文字按钮挤在一行，
-            // 视觉上完全没有主次。放大后列表能舒服放 8~9 行，按钮也有了呼吸空间。
-            DialogChrome.StyleWindow(dlg, 660, 560);
+            DialogChrome.StyleWindow(dlg, 520, 420);
 
             var root = DialogChrome.DialogRoot();
-            // 四行：说明 / 统计条 / 列表(*) / 按钮区
+            // 四行：说明 / 统计条 / 列表(自适应，封顶可滚动) / 按钮区
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
             // 标题已画在自绘标题栏里（2026-10-26），内容区不再重复。
@@ -712,16 +712,25 @@ namespace GeZi
             // 原来这些数字散落在说明文字里，用户勾选时看不出"我到底选了几个"。
             var statText = new TextBlock
             {
-                FontSize = 11,
-                Margin = new Thickness(0, 0, 0, 10),
+                FontSize = 11.5,
                 VerticalAlignment = VerticalAlignment.Center,
             };
             statText.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush");
-            var statRow = new DockPanel { Margin = new Thickness(0, 0, 0, 2) };
-            var selAllTop = DialogChrome.SecondaryButton("全选可续传");
-            selAllTop.Padding = new Thickness(10, 4, 10, 4);
-            selAllTop.FontSize = 11;
+
+            // 全选改成无边框文字按钮：它是辅助操作，不该和主按钮抢重量，
+            // 也不该在一个已经很紧的统计行里多一个描边盒子。
+            var selAllTop = new Button
+            {
+                Content = "全选",
+                FontSize = 11.5,
+                Padding = new Thickness(8, 2, 8, 2),
+                ToolTip = "勾上所有可续传的任务",
+            };
+            var ghostStyle = TryFindResource("GhostButton") as Style;
+            if (ghostStyle != null) selAllTop.Style = ghostStyle;
             DockPanel.SetDock(selAllTop, Dock.Right);
+
+            var statRow = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
             statRow.Children.Add(selAllTop);
             statRow.Children.Add(statText);
             Grid.SetRow(statRow, 1);
@@ -776,6 +785,9 @@ namespace GeZi
             if (rowStyle != null) box.ItemContainerStyle = rowStyle;
             box.Padding = new Thickness(2);
             box.Background = Brushes.Transparent;
+            // 2026-12-06：列表高度封顶（约 6 行），超出自己滚动；
+            // 配合窗口按内容取高，一条任务就是一个小弹窗，十条也不会撑成全屏。
+            box.MaxHeight = 320;
             // ⚠️ **必须**给 ItemTemplate：ListBox 的项没有模板时会调 ToString()，
             //    而 PendingRow 没重写它 → 用户看到一列
             //    「GeZi.MainWindow+PendingRow」（用户反馈：「续传的时候为什么都
@@ -792,9 +804,8 @@ namespace GeZi
             var headerTemplate = new DataTemplate();
             var nameFactory = new FrameworkElementFactory(typeof(TextBlock));
             nameFactory.SetBinding(TextBlock.TextProperty, new Binding("Name"));
-            nameFactory.SetValue(TextBlock.FontSizeProperty, 12.0);
-            nameFactory.SetValue(TextBlock.FontWeightProperty, FontWeights.SemiBold);
-            nameFactory.SetValue(TextBlock.MarginProperty, new Thickness(6, 10, 6, 4));
+            nameFactory.SetValue(TextBlock.FontSizeProperty, 11.5);
+            nameFactory.SetValue(TextBlock.MarginProperty, new Thickness(8, 10, 8, 4));
             nameFactory.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
             headerTemplate.VisualTree = nameFactory;
             groupStyle.HeaderTemplate = headerTemplate;
@@ -835,12 +846,39 @@ namespace GeZi
             //   否则抛「指定的元素已经是另一个元素的逻辑子元素」→ 整个弹窗建不出来，
             //   用户看到的就是「续传框根本不弹」。
             //   底部只放三个：稍后再说 / 丢弃 / 继续下载（主操作在最右）。
-            var btns = DialogChrome.ButtonRow(closeBtn, discardBtn, resumeBtn);
-            btns.Margin = new Thickness(0, 16, 0, 0);
-            Grid.SetRow(btns, 3);
-            root.Children.Add(btns);
+            // 2026-12-06（用户要求）：按材料规范重排底部。
+            //   Material 3 对话框的动作规则：确认按钮贴着尾侧（LTR = 最右）、
+            //   cancel 在它左边，且不能把取消类放到确认右侧。
+            //   破坏性操作（丢弃）单独靠左、红色文字，与主操作隔开 ——
+            //   原来三个按钮等距挤在右下角，看不出哪个是主动作。
+            var btns = new Grid();
+            btns.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            btns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            btns.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            btns.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            Grid.SetColumn(discardBtn, 0);
+            btns.Children.Add(discardBtn);
+
+            closeBtn.Margin = new Thickness(0, 0, 8, 0);
+            Grid.SetColumn(closeBtn, 2);
+            btns.Children.Add(closeBtn);
+
+            Grid.SetColumn(resumeBtn, 3);
+            btns.Children.Add(resumeBtn);
+
+            var footer = new StackPanel { Margin = new Thickness(0, 16, 0, 0) };
+            var divider = new Border { Height = 1, Margin = new Thickness(0, 0, 0, 14) };
+            divider.SetResourceReference(Border.BackgroundProperty, "BorderBrushSoft");
+            footer.Children.Add(divider);
+            footer.Children.Add(btns);
+            Grid.SetRow(footer, 3);
+            root.Children.Add(footer);
 
             dlg.Content = root;
+
+            // 2026-12-06：窗口高度按内容算（一条任务就是一个小弹窗）。
+            DialogChrome.FitToContent(dlg, root, 520);
 
             // 「没勾任何文件时『继续下载』是灰的，用不了」。
             // 这个禁用态本身是对的（一个都没勾时点它没有任何意义），
@@ -1099,22 +1137,14 @@ namespace GeZi
             var root = new FrameworkElementFactory(typeof(Grid));
             root.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 1, 0, 1));
 
-            // 三列：复选框(24) | 文本(*) | 状态(Auto)
-            var c0 = new FrameworkElementFactory(typeof(ColumnDefinition));
-            c0.SetValue(ColumnDefinition.WidthProperty, new GridLength(24));
-            var c1 = new FrameworkElementFactory(typeof(ColumnDefinition));
-            c1.SetValue(ColumnDefinition.WidthProperty, new GridLength(1, GridUnitType.Star));
-            var c2 = new FrameworkElementFactory(typeof(ColumnDefinition));
-            c2.SetValue(ColumnDefinition.WidthProperty, GridLength.Auto);
-            var cols = new FrameworkElementFactory(typeof(Grid));
-            // Grid.ColumnDefinitions 不能直接塞 FrameworkElementFactory，用附加属性挂不上，
-            // 所以这里走「先建 Grid，再在 ApplyTemplate 后补列」的替代方案：
-            // 直接用一个横向 StackPanel 更简单可靠。
-            root = new FrameworkElementFactory(typeof(StackPanel));
-            root.SetValue(StackPanel.OrientationProperty, Orientation.Horizontal);
-            root.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 1, 0, 1));
+            // 2026-12-06（重构）：横向 StackPanel → DockPanel。
+            // 原来文件名与大小上下两行叠在 44px 的行里，一半高度是空的；
+            // 现在文件名一行、大小右对齐 —— 「名字 ……… 258.32 MB」，
+            // 与下载列表、文件列表的扫读方式一致。
+            root = new FrameworkElementFactory(typeof(DockPanel));
+            root.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 2, 0, 2));
 
-            // ① 自绘复选框（圆角方框 + 主色勾），替换原生方框
+            // ① 复选框（自绘圆角方框 + 主色勾）
             var cb = new FrameworkElementFactory(typeof(CheckBox));
             var st = TryFindResource("PendingCheckBox") as Style;
             if (st != null) cb.SetValue(FrameworkElement.StyleProperty, st);
@@ -1124,7 +1154,7 @@ namespace GeZi
                 if (fallback != null) cb.SetValue(FrameworkElement.StyleProperty, fallback);
             }
             cb.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
-            cb.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 0, 10, 0));
+            cb.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 0, 12, 0));
             cb.SetBinding(UIElement.IsEnabledProperty,
                 new Binding("CanResume") { Mode = BindingMode.OneWay });
             cb.SetBinding(ToggleButton.IsCheckedProperty,
@@ -1133,45 +1163,44 @@ namespace GeZi
                     Mode = BindingMode.TwoWay,
                     UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged,
                 });
+            cb.SetValue(DockPanel.DockProperty, Dock.Left);
             root.AppendChild(cb);
 
-            // ② 文本区：文件名(主) + 大小(次) 上下两行
-            var textCol = new FrameworkElementFactory(typeof(StackPanel));
-            textCol.SetValue(StackPanel.OrientationProperty, Orientation.Vertical);
-            textCol.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+            // ② 文件大小（右侧，二年级信息）
+            var sizeTb = new FrameworkElementFactory(typeof(TextBlock));
+            sizeTb.SetValue(TextBlock.FontSizeProperty, 11.5);
+            sizeTb.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+            sizeTb.SetValue(FrameworkElement.MarginProperty, new Thickness(10, 0, 0, 0));
+            sizeTb.SetValue(TextBlock.TextWrappingProperty, TextWrapping.NoWrap);
+            sizeTb.SetBinding(TextBlock.TextProperty, new Binding("SizeText"));
+            sizeTb.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush");
 
-            var nameTb = new FrameworkElementFactory(typeof(TextBlock));
-            nameTb.SetValue(TextBlock.FontSizeProperty, 13.0);
-            nameTb.SetValue(TextBlock.FontWeightProperty, FontWeights.Medium);
-            nameTb.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis);
-            nameTb.SetBinding(TextBlock.TextProperty, new Binding("FileName"));
-            nameTb.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
-            textCol.AppendChild(nameTb);
+            sizeTb.SetValue(DockPanel.DockProperty, Dock.Right);
+            root.AppendChild(sizeTb);
 
-            var subTb = new FrameworkElementFactory(typeof(TextBlock));
-            subTb.SetValue(TextBlock.FontSizeProperty, 11.0);
-            subTb.SetValue(TextBlock.MarginProperty, new Thickness(0, 3, 0, 0));
-            subTb.SetValue(TextBlock.TextWrappingProperty, TextWrapping.NoWrap);
-            subTb.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis);
-            subTb.SetBinding(TextBlock.TextProperty, new Binding("SubText"));
-            subTb.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush");
-            textCol.AppendChild(subTb);
-
-            // 🚨 2026-11-03：整行挂 ToolTip，鼠标停上去就能看到**完整原因 + 下一步**。
-            //   原来只有一句「需重新解析」，用户根本不知道到底缺什么、该做什么。
-            //   行内放不下长文案，用 ToolTip 是唯一不破坏布局的做法。
-            root.SetBinding(FrameworkElement.ToolTipProperty, new Binding("TipText"));
-
-            root.AppendChild(textCol);
-
-            // ③ 右侧状态标记（不可续传时显示「需重新解析」）
+            // ③ 状态徽章（不可续传时才显示文字）
             var badge = new FrameworkElementFactory(typeof(TextBlock));
             badge.SetValue(TextBlock.FontSizeProperty, 11.0);
             badge.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
             badge.SetValue(FrameworkElement.MarginProperty, new Thickness(10, 0, 0, 0));
             badge.SetBinding(TextBlock.TextProperty, new Binding("BadgeText"));
             badge.SetResourceReference(TextBlock.ForegroundProperty, "WarningBrush");
+            badge.SetValue(DockPanel.DockProperty, Dock.Right);
             root.AppendChild(badge);
+
+            // ④ 文件名（填充剩余空间，超长省略）
+            var nameTb = new FrameworkElementFactory(typeof(TextBlock));
+            nameTb.SetValue(TextBlock.FontSizeProperty, 13.0);
+            nameTb.SetValue(TextBlock.FontWeightProperty, FontWeights.Medium);
+            nameTb.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+            nameTb.SetValue(TextBlock.TextWrappingProperty, TextWrapping.NoWrap);
+            nameTb.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis);
+            nameTb.SetBinding(TextBlock.TextProperty, new Binding("FileName"));
+            nameTb.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+            root.AppendChild(nameTb);
+
+            // 整行挂 ToolTip：完整原因 + 下一步（行内放不下长文案）
+            root.SetBinding(FrameworkElement.ToolTipProperty, new Binding("TipText"));
 
             return new DataTemplate { VisualTree = root };
         }
