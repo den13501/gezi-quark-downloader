@@ -37,6 +37,10 @@
     <Color x:Key="SolidBtnBgColor">#FFE8EAF0</Color>
     <Color x:Key="SolidBtnFgColor">#FF1A1D23</Color>
 
+    <!-- 2026-12-06：标准档滑块底色。比凹槽（SurfaceSunken #15181D）亮一档的深灰蓝，
+         与浅色主题的白对应；不能用白 —— 选中文字在深色下是浅色，白底会看不清。 -->
+    <Color x:Key="SpeedStandardThumbColor">#FF333A47</Color>
+
     <!-- ────────── 主色（靛蓝，全应用唯一强调色；深底上提亮约 6%） -->
     <Color x:Key="PrimaryColor">#FF5B74F0</Color>
     <!-- ⚠️ 浅色底 → 深色底（语义反转）：亮色版是淡蓝色块，这里必须是深蓝色块 -->

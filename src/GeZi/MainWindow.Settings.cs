@@ -753,11 +753,8 @@ namespace GeZi
         // 🚨 颜色绝不能直接拿主题画刷：主题画刷是共享实例，可能已被 Freeze，
         //    对冻结画刷做 ColorAnimation 会抛 InvalidOperationException。
         //    所以这里一律 new SolidColorBrush，并对它做动画。
-        private static readonly Color SpeedStandardColor = Color.FromRgb(0xFF, 0xFF, 0xFF);   // 浅色主题：白
-        // 2026-12-06（用户反馈）：深色主题下标准档的滑块不能是白色 ——
-        // 白底 + 浅色选中文字（TextPrimary 在深色主题下是接近白的 #E8EAF0）几乎看不清，
-        // 而且整个深色界面里一块纯白非常跳。改成比容器（sunken #15181D）亮一档的深灰蓝。
-        private static readonly Color SpeedStandardColorDark = Color.FromRgb(0x33, 0x3A, 0x47);
+        // 2026-12-06：标准档的底色已抽成主题资源 SpeedStandardThumbColor（见 Colors.*.xaml），
+        // 不再在这里写死 —— 写死就得等代码回调才能跟换肤，换肤动画中间会露旧色。
         private static readonly Color SpeedBoostColor = Color.FromRgb(0xD4, 0xA0, 0x17);      // 金
         private static readonly Color SpeedOverloadColor = Color.FromRgb(0xD9, 0x3F, 0x3F);   // 红
 
@@ -802,51 +799,88 @@ namespace GeZi
                     SpeedTier.Name(tier), ceiling));
         }
 
-        /// <summary>把当前档位画到滑块上（首次赋值不做动画）。</summary>
+        /// <summary>
+        /// 把当前档位画到滑块上（首次赋值不做动画）。
+        /// <para>
+        /// 2026-12-06（用户反馈）：“标准”档不再由代码赋固定颜色，而是**绑主题资源**
+        /// <c>SpeedStandardThumbBrush</c>。原来颜色在代码里算，换肤要等
+        /// <c>PlayThemeReveal</c> 的回调才重计 —— 扩散动画那 400ms 里还是旧颜色，
+        /// 深色界面中间一块白就是这么来的（链接池开关直接绑 SurfaceBrush，
+        /// 所以它丝滑）。现在两者机制一致：主题字典一换，滑块立刻跟上。
+        /// </para>
+        /// </summary>
         private void ApplySpeedTierVisual(bool animate)
         {
             if (SpeedThumb == null) return;
 
-            Color target;
-            switch (SpeedTier.Normalize(_settings.SpeedTier))
-            {
-                case SpeedTier.Boost: target = SpeedBoostColor; break;
-                case SpeedTier.Overload: target = SpeedOverloadColor; break;
-                default:
-                    target = ThemeManager.IsDarkEffective ? SpeedStandardColorDark : SpeedStandardColor;
-                    break;
-            }
+            int tier = SpeedTier.Normalize(_settings.SpeedTier);
 
-            SolidColorBrush brush = SpeedThumb.Background as SolidColorBrush;
-            if (brush == null || brush.IsFrozen)
+            if (tier != SpeedTier.Boost && tier != SpeedTier.Overload)
             {
-                SpeedThumb.Background = new SolidColorBrush(target);
-                return;   // 还没有可动画的画刷 → 直接落定
-            }
-
-            if (!animate || brush.Color == target)
-            {
-                brush.BeginAnimation(SolidColorBrush.ColorProperty, null);
-                brush.Color = target;
+                // 标准档：从金/红切回来时先走一次 200ms 过渡，
+                // 结束后把 Background 交还给 DynamicResource（之后换肤无需任何回调）。
+                Color std = SpeedStandardThumbColor();
+                var cur = SpeedThumb.Background as SolidColorBrush;
+                if (animate && cur != null && !cur.IsFrozen && cur.Color != std)
+                {
+                    cur.BeginAnimation(SolidColorBrush.ColorProperty, null);
+                    var fade = new ColorAnimation
+                    {
+                        From = cur.Color,
+                        To = std,
+                        Duration = new Duration(TimeSpan.FromMilliseconds(200)),
+                        FillBehavior = FillBehavior.Stop,
+                    };
+                    fade.Completed += (s, e) =>
+                    {
+                        SpeedThumb.BeginAnimation(Border.BackgroundProperty, null);
+                        SpeedThumb.SetResourceReference(Border.BackgroundProperty, "SpeedStandardThumbBrush");
+                    };
+                    cur.BeginAnimation(SolidColorBrush.ColorProperty, fade);
+                    return;
+                }
+                SpeedThumb.BeginAnimation(Border.BackgroundProperty, null);
+                SpeedThumb.SetResourceReference(Border.BackgroundProperty, "SpeedStandardThumbBrush");
                 return;
             }
 
+            Color target = tier == SpeedTier.Boost ? SpeedBoostColor : SpeedOverloadColor;
+            Color from = SpeedStandardThumbColor();
+            var brush = SpeedThumb.Background as SolidColorBrush;
+            if (brush != null && !brush.IsFrozen) from = brush.Color;
+
+            if (!animate || from == target)
+            {
+                SpeedThumb.BeginAnimation(Border.BackgroundProperty, null);
+                SpeedThumb.Background = new SolidColorBrush(target);
+                return;
+            }
+
+            // 金/红是与主题无关的强调色：自己持有一个可动画的画刷，
+            // 动画结束后回写 base value（与原来 FillBehavior=Stop 的理由相同）。
+            var own = new SolidColorBrush(from);
+            SpeedThumb.BeginAnimation(Border.BackgroundProperty, null);
+            SpeedThumb.Background = own;
             var anim = new ColorAnimation
             {
-                From = brush.Color,
+                From = from,
                 To = target,
                 Duration = new Duration(TimeSpan.FromMilliseconds(200)),
-                // 🚨 用 Stop + Completed 回写，而不是 HoldEnd：
-                //    动画对象会保留在属性上并持有 base value，下次切档会从"旧基础值"开始，
-                //    出现"金→红→再切标准时先闪一下白"的跳变。
                 FillBehavior = FillBehavior.Stop,
             };
             anim.Completed += (s, e) =>
             {
-                brush.BeginAnimation(SolidColorBrush.ColorProperty, null);
-                brush.Color = target;
+                own.BeginAnimation(SolidColorBrush.ColorProperty, null);
+                own.Color = target;
             };
-            brush.BeginAnimation(SolidColorBrush.ColorProperty, anim);
+            own.BeginAnimation(SolidColorBrush.ColorProperty, anim);
+        }
+
+        /// <summary>从主题资源里取“标准”档滑块当前主题的底色（不保留引用）。</summary>
+        private Color SpeedStandardThumbColor()
+        {
+            var b = TryFindResource("SpeedStandardThumbBrush") as SolidColorBrush;
+            return b != null ? b.Color : Color.FromRgb(0xFF, 0xFF, 0xFF);
         }
 
         /// <summary>把配置里的档位回填到三个单选上（不触发 OnSpeedTierChanged）。</summary>

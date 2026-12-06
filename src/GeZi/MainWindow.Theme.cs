@@ -162,9 +162,6 @@ namespace GeZi
                     // 换肤后必须重建一次，否则会停留在旧主题的配色上。
                     try { RefreshPanStateList(); } catch { }
                     try { RefreshPanCards(); } catch { /* 四张网盘卡的颜色是构建时从资源取的；这次没重建只是停留旧主题配色，下次换肤或登录刷新会重建。 */ }
-                    // 2026-12-06：速度档位的滑块颜色是代码里赋值的（不走主题资源），换肤后必须重算；
-                    // 否则深色主题下会停在浅色的白块。
-                    try { ApplySpeedTierVisual(false); } catch { }
                     Log(ThemeLogText(want));
                 };
 

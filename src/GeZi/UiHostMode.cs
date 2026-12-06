@@ -18,6 +18,7 @@ using System;
 using System.IO;
 using System.Text;
 using System.Windows;
+using System.Windows.Media;
 using System.Windows.Threading;
 
 namespace GeZi
@@ -131,6 +132,12 @@ namespace GeZi
                             ? "missing"
                             : (win.PlayerHddHint.Visibility == Visibility.Visible ? "visible" : "hidden");
                         Stage("PlayerHddMask=" + veil + " hint=" + text + " blur=" + blur);
+
+                        // 速度档位滑块的底色：2026-12-06 起它绑的是主题资源
+                        // SpeedStandardThumbBrush，不再是代码里写死的白。
+                        // 打出实际颜色就能确认链路没断（none = 绑定失败）。
+                        var thumbBrush = win.SpeedThumb != null ? win.SpeedThumb.Background as SolidColorBrush : null;
+                        Stage("SpeedThumb=" + (thumbBrush != null ? thumbBrush.Color.ToString() : "none"));
                     }
                     catch (Exception ex)
                     {

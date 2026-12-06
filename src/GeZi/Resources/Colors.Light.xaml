@@ -42,6 +42,11 @@
     <Color x:Key="SolidBtnBgColor">#FF1F2430</Color>
     <Color x:Key="SolidBtnFgColor">#FFFFFFFF</Color>
 
+    <!-- 2026-12-06：速度档位「标准」的滑块底色。
+         抽成主题令牌是为了让它像链接池开关一样**瞬时跟随换肤**，
+         而不是等代码回调再赋值（那会在主题扩散动画中间露出旧颜色）。 -->
+    <Color x:Key="SpeedStandardThumbColor">#FFFFFFFF</Color>
+
     <!-- ────────── 主色（靛蓝，全应用唯一强调色） -->
     <Color x:Key="PrimaryColor">#FF4F6BED</Color>
     <Color x:Key="PrimaryLightColor">#FFEEF1FE</Color>
