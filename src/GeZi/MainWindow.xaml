@@ -214,39 +214,66 @@
                              现在改成：**两种状态结构完全一致、高度恒定**，
                              未登录时容量条显示为 0 值的灰色空槽 + 一句占位文案。
                         -->
-                        <!-- 2026-12-06（用户要求）：原来这里固定两行「键帽 + 说明」，
-                             现在换成**小贴士**：一行、可轮换、可关闭。
-                             为什么这样做（大厂通行规则）：提示要低频、短、可关，
-                             不能每次打开都读同一句话；轮换内容才有信息量。
-                             左侧「小贴士」是标签（二级色），正文三级灰 —— 与账号区同一层级，
-                             不抢视线；右侧 ✕ 关闭后写入配置，重启不再出现。 -->
-                        <Grid x:Name="TipHost" Grid.Row="2" Margin="15,0,10,7"
-                              Background="Transparent">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
+                        <!-- 2026-12-06（用户要求）：左下角做成「小贴士」卡片。
+                             一行灰字占不住这块地方（用户：「为什么就占这么点儿空间」），
+                             所以按软件里其它卡的同一套语言做成一张小卡：
+                             · SurfaceAlt 底 + 1px 细边 + 圆角 10，占满侧栏可用宽度（193px）
+                             · 标题行「✦ 小贴士」+ 右侧 ✕（关闭并记住，不再打扰）
+                             · 正文 12px / 行高 18 / 最多三行，MinHeight 固定两行 ——
+                               内容长短不一也不会让卡片忽高忽低
+                             · 45 秒轮换一条，切换淡入；鼠标悬停时暂停轮换 -->
+                        <Border x:Name="TipHost" Grid.Row="2" Margin="15,0,12,12"
+                                CornerRadius="10" Padding="12,10,10,12"
+                                Background="{DynamicResource SurfaceAltBrush}"
+                                BorderBrush="{DynamicResource BorderBrushSoft}"
+                                BorderThickness="1">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>   <!-- 标题 -->
+                                    <RowDefinition Height="Auto"/>   <!-- 正文 -->
+                                    <RowDefinition Height="Auto"/>   <!-- 进度点 -->
+                                </Grid.RowDefinitions>
 
-                            <StackPanel x:Name="TipContentPanel" Orientation="Horizontal"
-                                        VerticalAlignment="Center">
-                                <TextBlock Text="小贴士" FontSize="11" FontWeight="SemiBold"
-                                           VerticalAlignment="Center"
-                                           Foreground="{DynamicResource TextSecondaryBrush}"/>
-                                <TextBlock x:Name="TipText" FontSize="11" VerticalAlignment="Center"
-                                           Margin="8,0,0,0"
+                                <!-- 标题行：图标 + 「小贴士」+ 关闭 -->
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+
+                                    <Path Data="{StaticResource IconInfo}" Stretch="Uniform"
+                                          Width="11" Height="11" VerticalAlignment="Center"
+                                          Stroke="{DynamicResource TextTertiaryBrush}" StrokeThickness="1.6"/>
+
+                                    <TextBlock Grid.Column="1" Text="小贴士"
+                                               FontSize="11" FontWeight="SemiBold"
+                                               VerticalAlignment="Center" Margin="6,0,0,0"
+                                               Foreground="{DynamicResource TextTertiaryBrush}"/>
+
+                                    <Button x:Name="TipCloseBtn" Grid.Column="2"
+                                            Content="✕" FontSize="9"
+                                            Width="16" Height="16" Padding="0"
+                                            VerticalAlignment="Center"
+                                            Background="Transparent" BorderThickness="0"
+                                            Foreground="{DynamicResource TextTertiaryBrush}"
+                                            Cursor="Hand"
+                                            ToolTip="不再显示小贴士"/>
+                                </Grid>
+
+                                <!-- 正文：固定三行高度（54px），内容长短不同也不会让卡片跳动 -->
+                                <TextBlock x:Name="TipText" Grid.Row="1"
+                                           FontSize="12" LineHeight="18" Height="54"
+                                           Margin="0,7,0,0"
+                                           TextWrapping="Wrap"
                                            TextTrimming="CharacterEllipsis"
-                                           Foreground="{DynamicResource TextTertiaryBrush}"/>
-                            </StackPanel>
+                                           Foreground="{DynamicResource TextSecondaryBrush}"/>
 
-                            <Button x:Name="TipCloseBtn" Grid.Column="1"
-                                    Content="✕" FontSize="10"
-                                    Width="18" Height="18" Padding="0"
-                                    VerticalAlignment="Center"
-                                    Background="Transparent" BorderThickness="0"
-                                    Foreground="{DynamicResource TextTertiaryBrush}"
-                                    Cursor="Hand"
-                                    ToolTip="不再显示小贴士"/>
-                        </Grid>
+                                <!-- 底部进度点：告诉人这里还有别的提示在轮换（当前条高亮） -->
+                                <StackPanel x:Name="TipDots" Grid.Row="2"
+                                            Orientation="Horizontal" Margin="0,9,0,0"/>
+                            </Grid>
+                        </Border>
 
                         <!-- 2026-11-01（用户反馈「左下角的登录框不是早已经删除了吗为什么又出现了」）：
                              侧栏账号卡 AccountCard 整块删除。

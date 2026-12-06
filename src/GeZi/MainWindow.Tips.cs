@@ -66,10 +66,28 @@ namespace GeZi
                 return;
             }
 
+            if (TipDots != null)
+            {
+                // 进度点：12 条提示在轮换，当前那条用主色，其余淡下去。
+                // 没有它的话，人只看到一句话就关掉了，永远不知道后面还有内容。
+                TipDots.Children.Clear();
+                for (int i = 0; i < Tips.Length; i++)
+                {
+                    TipDots.Children.Add(new System.Windows.Shapes.Ellipse
+                    {
+                        Width = 4,
+                        Height = 4,
+                        Margin = new Thickness(0, 0, 4, 0),
+                        VerticalAlignment = VerticalAlignment.Center,
+                    });
+                }
+            }
+
             if (Tips.Length > 0)
             {
                 _tipIndex = new Random().Next(Tips.Length);
                 TipText.Text = Tips[_tipIndex];
+                UpdateTipDots();
             }
 
             if (TipCloseBtn != null)
@@ -111,6 +129,29 @@ namespace GeZi
             TipText.BeginAnimation(OpacityProperty, null);
             TipText.BeginAnimation(OpacityProperty,
                 new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(220)));
+            UpdateTipDots();
+        }
+
+        /// <summary>刷新进度点：当前条用主色实心，其余三级色半透明。</summary>
+        private void UpdateTipDots()
+        {
+            if (TipDots == null) return;
+
+            for (int i = 0; i < TipDots.Children.Count; i++)
+            {
+                if (!(TipDots.Children[i] is System.Windows.Shapes.Ellipse dot)) continue;
+
+                dot.Opacity = 1.0;
+                if (i == _tipIndex)
+                {
+                    dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "PrimaryBrush");
+                }
+                else
+                {
+                    dot.Opacity = 0.45;
+                    dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "TextTertiaryBrush");
+                }
+            }
         }
     }
 }
