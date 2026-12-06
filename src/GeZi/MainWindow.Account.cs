@@ -787,14 +787,6 @@ namespace GeZi
             if (filter.HasValue && filter.Value != _panAccount.ActiveKind)
                 curKey = "";
 
-            // 🚨 2026-11-14 修「阿里/迅雷的账号列表里，当前账号不高亮」：
-            //   原来这里写死 `_panAccount.Client?.CookieStr ?? _settings.Cookie` —— **只取夸克 Cookie**。
-            //   而 `_panAccount.Client` 在阿里/迅雷下是 null（那两家走 _panAccount.OwnProvider），
-            //   于是 curCookie 退回夸克 Cookie，与阿里/迅雷档案里的 Cookie 永远对不上，
-            //   当前行只能靠 curKey 命中；一旦 key 与实际档案不一致（阿里/迅雷的 key
-            //   是"昵称-设备号前8位"生成的，容易与 CurrentAccountKey 错位），就不高亮了。
-            //   ⇒ 现在由 BuildAccountRow 按**每一行自己的网盘**取凭证，这里不再传 Cookie。
-
             bool allPans = !filter.HasValue;
             string panName = allPans ? "" : PanUrlParser.DisplayNameOf(filter.Value);
             string titleText = allPans ? "账号列表" : panName + " 账号";
@@ -803,40 +795,47 @@ namespace GeZi
             {
                 Owner = this,
                 Title = titleText,
-                ResizeMode = ResizeMode.CanResize,
+                ResizeMode = ResizeMode.NoResize,
             };
-            DialogChrome.StyleWindow(win, 520, 520);
+            DialogChrome.StyleWindow(win, 520, 420);
 
             var root = DialogChrome.DialogRoot();
-            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });   // 标题
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });   // 说明
             root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // 列表
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });   // 按钮
 
-            // 标题已画在自绘标题栏里（2026-10-26），内容区不再重复。
-            var hint = DialogChrome.Tip(
+            // 2026-12-06（用户要求「完全重构、讨厌灰包白」）：
+            //   原来这里是「灰底说明条 + 灰色卡片包着一条条白底行卡片」= 三层块套块。
+            //   现在改成：**一行纯文字说明 + 直接铺在窗口底色上的行**，
+            //   行与行之间只用一条 1px 极淡分隔线（和「当前状态」同一套语言）。
+            var hint = DialogChrome.Hint(
                 allPans
-                    ? "点一行即可切换，不用重新登录；删除会同时清掉本机保存的登录信息。"
-                    : "这里只列出" + panName + "的账号。点一行即可切换；删除会清掉本机保存的这份登录信息。",
-                8, 12);
-            Grid.SetRow(hint, 1);
+                    ? "点一行即可切换，不用重新登录。删除会同时清掉本机保存的登录信息。"
+                    : "点一行即可切换；删除会清掉本机保存的这份登录信息。",
+                0, 12);
+            Grid.SetRow(hint, 0);
             root.Children.Add(hint);
 
-            var listBox = DialogChrome.StyledList();
-            listBox.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-            listBox.BorderThickness = new Thickness(0);
-            listBox.Background = Brushes.Transparent;
-            var listCard = DialogChrome.Card(listBox);
-            listCard.Padding = new Thickness(10);
-            Grid.SetRow(listCard, 2);
-            root.Children.Add(listCard);
+            var listPanel = new StackPanel { Margin = new Thickness(0) };
+            var scroll = new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                BorderThickness = new Thickness(0),
+                Background = Brushes.Transparent,
+                Content = listPanel,
+                MaxHeight = 420,
+                Padding = new Thickness(0, 0, 2, 0),
+            };
+            Grid.SetRow(scroll, 1);
+            root.Children.Add(scroll);
 
             Action rebuild = null;
             // 折叠状态记在弹窗这一层：rebuild 会清空列表重画，状态不能丢。
             var collapsed = new System.Collections.Generic.HashSet<PanKind>();
             rebuild = () =>
             {
-                listBox.Items.Clear();
+                listPanel.Children.Clear();
                 var accounts = new List<AccountProfile>();
                 try
                 {
@@ -850,75 +849,50 @@ namespace GeZi
 
                 if (accounts.Count == 0)
                 {
-                    var empty = new StackPanel { Margin = new Thickness(16, 28, 16, 28) };
-                    empty.Children.Add(new TextBlock
-                    {
-                        Text = "还没有保存的" + (allPans ? "" : panName) + "账号",
-                        FontSize = 13,
-                        FontWeight = FontWeights.SemiBold,
-                        HorizontalAlignment = HorizontalAlignment.Center,
-                        Foreground = (Brush)(TryFindResource("TextSecondaryBrush")
-                                             ?? new SolidColorBrush(Color.FromRgb(0x55, 0x55, 0x55))),
-                    });
-                    empty.Children.Add(new TextBlock
-                    {
-                        Text = "登录成功后会自动保存一份，下次可直接切换。",
-                        FontSize = 11,
-                        Margin = new Thickness(0, 6, 0, 0),
-                        HorizontalAlignment = HorizontalAlignment.Center,
-                        TextWrapping = TextWrapping.Wrap,
-                        TextAlignment = TextAlignment.Center,
-                        Foreground = (Brush)(TryFindResource("TextTertiaryBrush")
-                                             ?? new SolidColorBrush(Color.FromRgb(0x88, 0x88, 0x88))),
-                    });
-                    listBox.Items.Add(empty);
+                    listPanel.Children.Add(BuildAccountEmpty(allPans ? "" : panName));
                     return;
                 }
+
                 if (allPans)
                 {
-                    // 「全部账号」按网盘分节（夸克 → UC → 阿里 → 迅雷）。
-                    // 混在一起时色块能区分，但账号一多还是得靠标题才扫得清。
                     foreach (var kind in new[] { PanKind.Quark, PanKind.Uc, PanKind.Aliyun, PanKind.Xunlei })
                     {
                         var group = accounts.FindAll(x => x.PanKind == (int)kind);
                         if (group.Count == 0) continue;
-                        // 用户要求（2026-10-26）：每家网盘的分组可点标题折叠/展开，
-                        // 账号多的时候能先把不关心的收起来。
                         bool folded = collapsed.Contains(kind);
                         var k = kind;
-                        listBox.Items.Add(BuildAccountGroupHeader(kind, group.Count, folded, () =>
+                        listPanel.Children.Add(BuildAccountGroupHeader(kind, group.Count, folded, () =>
                         {
                             if (!collapsed.Remove(k)) collapsed.Add(k);
                             rebuild();
                         }));
                         if (!folded)
                         {
-                            // 已经有分节标题了，行内副标题不用再重复网盘名
-                            foreach (var a in group)
-                                listBox.Items.Add(BuildAccountRow(a, curKey, win, rebuild, false));
+                            for (int i = 0; i < group.Count; i++)
+                                listPanel.Children.Add(BuildAccountRow(
+                                    group[i], curKey, win, rebuild, false, i == group.Count - 1));
                         }
                     }
                 }
                 else
                 {
-                    foreach (var a in accounts)
-                        listBox.Items.Add(BuildAccountRow(a, curKey, win, rebuild, false));
+                    for (int i = 0; i < accounts.Count; i++)
+                        listPanel.Children.Add(BuildAccountRow(
+                            accounts[i], curKey, win, rebuild, false, i == accounts.Count - 1));
                 }
             };
             rebuild();
 
-            // 底部：登录新账号（夸克能扫码，其余三家只能内嵌登录）+ 关闭
-            var loginBtn = DialogChrome.PrimaryButton(
-                (filter == PanKind.Quark || allPans) ? "扫码登录新账号" : "去登录新账号");
+            var loginBtn = DialogChrome.PrimaryButton("登录新账号");
             var closeBtn = DialogChrome.SecondaryButton("关闭");
             var btns = DialogChrome.ButtonRow(loginBtn, closeBtn);
             btns.Margin = new Thickness(0, 16, 0, 0);
-            Grid.SetRow(btns, 3);
+            Grid.SetRow(btns, 2);
             root.Children.Add(btns);
 
             loginBtn.Click += (s, ev) =>
             {
-                // 收起本弹窗，回到登录页；夸克直接拉起扫码弹窗，其余三家提示点「内嵌登录」。
+                // 收起本弹窗，回到登录页；夸克直接拉起扫码弹窗，其余三家打开该家的内嵌登录。
                 win.Close();
                 Tabs.SelectedIndex = 3;
                 if (filter == PanKind.Quark || allPans)
@@ -927,18 +901,41 @@ namespace GeZi
                 }
                 else
                 {
-                    // 🚨🚨 2026-11-03 修「去登录新账号只弹一句提示，没真打开登录」：
-                    //   原来这里只 AppDialog.Show 一句话，让用户自己去找卡片按钮 ——
-                    //   用户报「点了去登录新账号，却提示我去找内嵌登录」。
-                    //   现在直接打开该家的内嵌登录窗口（新账号模式：先清 Cookie）。
-                    // filter 是 PanKind?（单家视图时非空），allPans 时回落到当前账号那家。
                     OpenWebLoginForNewAccount(filter ?? _panAccount.ActiveKind);
                 }
             };
             closeBtn.Click += (s, ev) => win.Close();
 
             win.Content = root;
+            DialogChrome.FitToContent(win, root, 520);
             win.ShowDialog();
+        }
+
+        /// <summary>账号列表的空态：居中两行小字，不用灰底块。</summary>
+        private StackPanel BuildAccountEmpty(string panName)
+        {
+            var empty = new StackPanel { Margin = new Thickness(16, 32, 16, 32) };
+            empty.Children.Add(new TextBlock
+            {
+                Text = "还没有保存的" + (string.IsNullOrEmpty(panName) ? "" : panName) + "账号",
+                FontSize = 13,
+                FontWeight = FontWeights.SemiBold,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Foreground = (Brush)(TryFindResource("TextSecondaryBrush")
+                                     ?? new SolidColorBrush(Color.FromRgb(0x55, 0x55, 0x55))),
+            });
+            empty.Children.Add(new TextBlock
+            {
+                Text = "登录成功后会自动保存一份，下次可直接切换。",
+                FontSize = 11,
+                Margin = new Thickness(0, 6, 0, 0),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                TextWrapping = TextWrapping.Wrap,
+                TextAlignment = TextAlignment.Center,
+                Foreground = (Brush)(TryFindResource("TextTertiaryBrush")
+                                     ?? new SolidColorBrush(Color.FromRgb(0x88, 0x88, 0x88))),
+            });
+            return empty;
         }
 
 
@@ -971,17 +968,9 @@ namespace GeZi
             };
             row.Children.Add(chevron);
 
-            // 一条 3px 竖色条，和下面账号行的色块同色，扫一眼就知道这节是哪家
-            row.Children.Add(new Border
-            {
-                Width = 3,
-                Height = 13,
-                CornerRadius = new CornerRadius(2),
-                Background = PanTintBrush(kind),
-                Margin = new Thickness(4, 0, 8, 0),
-                VerticalAlignment = VerticalAlignment.Center,
-            });
-
+            // 2026-12-06：去掉了原来的 3px 竖色条 —— 下面每一行都有头像/色块，
+            // 分节标题再来一条竖条就是两处重复的彩色块；列表改成无卡片之后，
+            // 标题只需要「小一号的灰字 + 数量」就够了。
             row.Children.Add(new TextBlock
             {
                 Text = PanUrlParser.DisplayNameOf(kind),
@@ -1004,7 +993,7 @@ namespace GeZi
             var header = new Border
             {
                 Child = row,
-                Padding = new Thickness(0, 10, 0, 6),
+                Padding = new Thickness(6, 12, 6, 6),
                 Background = Brushes.Transparent,
                 Cursor = System.Windows.Input.Cursors.Hand,
                 ToolTip = folded ? "点击展开该网盘的账号" : "点击收起该网盘的账号",
@@ -1081,7 +1070,7 @@ namespace GeZi
         }
 
         private Border BuildAccountRow(AccountProfile acc, string curKey,
-            Window owner, Action rebuild, bool showPan)
+            Window owner, Action rebuild, bool showPan, bool isLast)
         {
             // 原来只拿整串 Cookie 比字符串，而运行时 Cookie 会被
             // 重建/刷新（顺序、条目都会变）→ 永远比不中 → 当前账号的「切换」按钮
@@ -1122,30 +1111,72 @@ namespace GeZi
 
 
             var grid = new Grid();
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });   // 当前账号竖条
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });   // 头像
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) }); // 昵称/副标题
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });   // 动作
 
             // 账号头像：有就显示圆形头像，没有（或加载失败）回退成网盘色块 + 缩写。
             // 2026-12-06（用户要求）：头像/名称应该在「账号列表」里看得到 —— 这里就是那个位置。
+            // 当前账号：左侧 2px 主色竖条。
+            // 2026-12-06（用户：「蓝框很丑」「讨厌灰包白」）：不再用「1px 蓝框 + 浅蓝底」的
+            // 选中框 —— 那是系统选中样式；改成一条细竖条，靠位置而不是轮廓表达"在用哪个"。
+            var accentBar = new Border
+            {
+                Width = 2,
+                Height = 30,
+                CornerRadius = new CornerRadius(1),
+                Background = (Brush)(TryFindResource("PrimaryBrush")
+                                     ?? new SolidColorBrush(Color.FromRgb(0x4F, 0x6B, 0xED))),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 10, 0),
+                Visibility = isCurrent ? Visibility.Visible : Visibility.Hidden,
+            };
+            Grid.SetColumn(accentBar, 0);
+            grid.Children.Add(accentBar);
+
             var badge = BuildAccountAvatar(kind, acc);
-            Grid.SetColumn(badge, 0);
+            badge.Margin = new Thickness(0, 0, 11, 0);
+            Grid.SetColumn(badge, 1);
             grid.Children.Add(badge);
 
             var texts = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            texts.Children.Add(new TextBlock
+
+            var nameLine = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            nameLine.Children.Add(new TextBlock
             {
                 // 有备注显示备注，没有就显示昵称（备注是用户自己起的，优先级最高）
                 Text = acc.Caption,
                 FontWeight = FontWeights.SemiBold,
-                FontSize = 13,
+                FontSize = 13.5,
                 TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center,
             });
+            if (isCurrent)
+            {
+                // 「使用中」用主色淡底小胶囊，和「当前状态」里那套胶囊是同一个语言
+                var primary = (Brush)(TryFindResource("PrimaryBrush")
+                                     ?? new SolidColorBrush(Color.FromRgb(0x4F, 0x6B, 0xED)));
+                nameLine.Children.Add(new Border
+                {
+                    Background = WithAlpha(primary, 0x1C),
+                    CornerRadius = new CornerRadius(4),
+                    Padding = new Thickness(5, 0, 5, 1),
+                    Margin = new Thickness(7, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = new TextBlock
+                    {
+                        Text = "使用中",
+                        FontSize = 9.5,
+                        FontWeight = FontWeights.SemiBold,
+                        Foreground = primary,
+                    },
+                });
+            }
+            texts.Children.Add(nameLine);
             string sub;
             if (acc.CredentialUnreadable) sub = "凭据已失效 · 请重新登录";
-            else if (isCurrent) sub = "主账号 · 正在使用";
+            else if (isCurrent) sub = "主账号";   // 「使用中」已经在名字旁边了，这里不重复
             else if (isPrimary) sub = "主账号";   // 这家网盘下次切过去就用它
             else if (acc.LastUsedUtc > DateTime.MinValue)
                 sub = "最近使用 " + acc.LastUsedUtc.ToLocalTime().ToString("MM-dd HH:mm");
@@ -1160,21 +1191,29 @@ namespace GeZi
                 Text = sub,
                 FontSize = 11,
                 Margin = new Thickness(0, 2, 0, 0),
-                // 跟随主题：暗色下 #2E7D32 那种暗绿在深底上几乎看不清，
-                // 统一走 Success/TextTertiary 令牌，两套主题都达标。
-                Foreground = (Brush)(TryFindResource(isCurrent
-                    ? "SuccessBrush" : "TextTertiaryBrush")
+                // 统一三级灰：当前状态由左边的竖条和名字旁的胶囊表达，
+                // 副标题再染绿色会和那两处重复，也不符合「一行只用一种强调色」。
+                Foreground = (Brush)(TryFindResource("TextTertiaryBrush")
                     ?? new SolidColorBrush(Color.FromRgb(0x88, 0x88, 0x88))),
             });
-            Grid.SetColumn(texts, 1);
+            Grid.SetColumn(texts, 2);
             grid.Children.Add(texts);
+
+            // 三个动作收进一行。平时淡（0.55），鼠标停在这一行才提亮 ——
+            // 原来三个按钮常显全亮，一行里三个深色文字块，看着比内容还重。
+            var actions = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center,
+                Opacity = 0.55,
+            };
 
             // 「改名」：同家网盘两个账号昵称一样时靠它区分（备注只影响显示，不动登录信息）
             var ghostStyle = TryFindResource("GhostButton") as Style;
             var renameBtn = new Button
             {
                 Content = "改名",
-                Padding = new Thickness(10, 4, 10, 4),
+                Padding = new Thickness(9, 3, 9, 3),
                 Margin = new Thickness(0, 0, 2, 0),
                 VerticalAlignment = VerticalAlignment.Center,
             };
@@ -1197,16 +1236,16 @@ namespace GeZi
                 }
                 rebuild();
             };
-            Grid.SetColumn(renameBtn, 2);
-            grid.Children.Add(renameBtn);
+            actions.Children.Add(renameBtn);
 
             var switchBtn = new Button
             {
-                Content = isCurrent ? "使用中" : "切换",
-                Padding = new Thickness(12, 4, 12, 4),
-                Margin = new Thickness(6, 0, 6, 0),
+                Content = "切换",
+                Padding = new Thickness(9, 3, 9, 3),
+                Margin = new Thickness(0, 0, 2, 0),
                 IsEnabled = !isCurrent,
                 VerticalAlignment = VerticalAlignment.Center,
+                Visibility = isCurrent ? Visibility.Collapsed : Visibility.Visible,
             };
             // 原来是白底描边的 SecondaryButton，而旁边的「改名」「删除」是透明幽灵按钮 ——
             // 同一行三个按钮两套语言，看着最乱的就是这里。统一成幽灵按钮。
@@ -1249,13 +1288,12 @@ namespace GeZi
                 }
                 owner.Close();
             };
-            Grid.SetColumn(switchBtn, 3);
-            grid.Children.Add(switchBtn);
+            actions.Children.Add(switchBtn);
 
             var delBtn = new Button
             {
                 Content = "删除",
-                Padding = new Thickness(12, 4, 12, 4),
+                Padding = new Thickness(9, 3, 9, 3),
                 VerticalAlignment = VerticalAlignment.Center,
             };
             if (ghostStyle != null) delBtn.Style = ghostStyle;
@@ -1332,34 +1370,41 @@ namespace GeZi
                         "删除账号", MessageBoxButton.OK, MessageBoxImage.Warning);
                 }
             };
-            Grid.SetColumn(delBtn, 4);
-            grid.Children.Add(delBtn);
+            actions.Children.Add(delBtn);
 
-            // 2026-10-26：右键菜单已按用户要求删除 —— 三个按钮就够，右键是多余的一层。
-            // （曾加过「切换/改名/删除」菜单，用 RaiseEvent 转发到按钮；现在整段移除。）
-            return new Border
+            Grid.SetColumn(actions, 3);
+            grid.Children.Add(actions);
+
+            // 2026-12-06（用户：「完全重构」「讨厌灰包白」）：
+            //   原来每行是一张 **白底 + 圆角 + 1px 边框** 的卡片，外面再套一层灰色 Card，
+            //   于是一个弹窗里出现「灰底包白卡、白卡再包白卡」三层块。现在：
+            //   · 行本身**没有背景、没有圆角、没有边框**，直接铺在窗口底色上；
+            //   · 行与行之间只留一条 1px 极淡分隔线（末行不画）；
+            //   · 当前账号靠左侧 2px 主色竖条 + 名字旁的「使用中」胶囊表达；
+            //   · 鼠标停在这一行时才浮一层极淡的墨色（0x0C 透明度），并让右侧动作用力常显。
+            var rowBorder = new Border
             {
                 Child = grid,
-                Padding = new Thickness(12, 9, 8, 9),
-                Margin = new Thickness(0, 0, 0, 8),
-                CornerRadius = new CornerRadius(11),
-                // 当前账号加一圈高亮边框，扫一眼就知道在用哪个
-                BorderThickness = new Thickness(1),
-                // 2026-12-05（用户：「蓝框很丑」）：不再用 1.5px 蓝边框套白底 ——
-                // 那是「系统选中框」的老样子。现在当前账号整行铺主色浅底，边框只留 1px 同色系，
-                // 靠**面积**而不是靠**轮廓**表达「这一行是正在用的」。
-                Background = (Brush)(TryFindResource(isCurrent ? "PrimaryLightBrush" : "SurfaceBrush")
-                                     ?? new SolidColorBrush(Color.FromRgb(0xF6, 0xF6, 0xF6))),
-                // 🚨 2026-11-14 修「当前账号那一行看不出高亮」：
-                //   这里原来写的是 "AccentBrush" —— 而**这个资源键在 Resources/*.xaml 里
-                //   根本不存在**（全仓 xaml 0 命中），TryFindResource 恒为 null，
-                //   于是每一行都回落到同一个灰边 #E6E6E6，当前账号与普通账号长得一模一样。
-                //   项目里真正存在的强调色键是 PrimaryBrush（Resources/Brushes.xaml:21）。
-                BorderBrush = (Brush)(TryFindResource(isCurrent ? "PrimaryBrush" : "BorderBrushSoft")
-                                     ?? new SolidColorBrush(isCurrent
-                                            ? Color.FromRgb(0x4F, 0x6B, 0xED)
-                                            : Color.FromRgb(0xE6, 0xE6, 0xE6))),
+                Padding = new Thickness(4, 9, 4, 9),
+                Background = Brushes.Transparent,
+                BorderBrush = (Brush)(TryFindResource("BorderBrushSoft")
+                                     ?? new SolidColorBrush(Color.FromRgb(0xEE, 0xEE, 0xF0))),
+                BorderThickness = new Thickness(0, 0, 0, isLast ? 0 : 1),
+                Cursor = System.Windows.Input.Cursors.Arrow,
             };
+
+            Brush hoverBg = WithAlpha((Brush)(TryFindResource("TextPrimaryBrush") ?? Brushes.Black), 0x0C);
+            rowBorder.MouseEnter += (s2, e2) =>
+            {
+                rowBorder.Background = hoverBg;
+                actions.Opacity = 1.0;
+            };
+            rowBorder.MouseLeave += (s2, e2) =>
+            {
+                rowBorder.Background = Brushes.Transparent;
+                actions.Opacity = 0.55;
+            };
+            return rowBorder;
         }
 
 
@@ -2598,25 +2643,34 @@ namespace GeZi
 
         private async Task RefreshCapacityAsync()
         {
+            // 2026-12-06（用户质疑「为什么容量只刷当前那家，不应该四家都有吗」）：
+            //   他说得对。原来这里只调 OwnCapacityAsync()，只查**当前激活**那一家，
+            //   另外三家的「已用 / 共」来自启动验证那一刻，几个小时后还是旧数字。
+            //   现在四家一起刷（并发，每家一个轻请求），单位成本很低。
             try
             {
-                var (total, used) = await OwnCapacityAsync();
-                if (total > 0)
+                var kinds = new[] { PanKind.Quark, PanKind.Uc, PanKind.Aliyun, PanKind.Xunlei };
+                var tasks = new List<Task>();
+                foreach (var kind in kinds)
                 {
-                    // 容量条已经显示了用量，这里只更新卡片（昵称保持当前值）。
-                    UpdateAccountCard(ActivePanNick(), used, total);
+                    if (!PanSignedIn(kind) && !HasPanCredential(kind))
+                        continue;
+                    tasks.Add(FillPanCapacityAsync(kind));
                 }
-                else
-                {
-                    UpdateAccountCard(ActivePanNick(), 0, 0);
-                }
+                await Task.WhenAll(tasks);
+
+                // 「登录」页顶部那张卡只显示当前账号的容量，从刚刷新的结果里取。
+                PanKind activeKind = _panAccount.ActiveKind;
+                long total = PanTotalOf(activeKind);
+                long used = PanUsedOf(activeKind);
+                UpdateAccountCard(ActivePanNick(), total > 0 ? used : 0, total > 0 ? total : 0);
+                RefreshPanStateList(force: true);
             }
             catch (Exception ex)
             {
                 // 容量查询是 5 分钟一次的轻量网络请求：失败就保留上一次「已用 / 总量」，
-                // 但留一条 Detail（带网盘名），用来区分整体掉线与单接口故障。
-                LogDetail("[账号] 容量刷新失败 kind=" + _panAccount.ActiveKind + ": "
-                    + ex.GetType().Name + " " + ex.Message);
+                // 但留一条 Detail，用来区分整体掉线与单接口故障。
+                LogDetail("[账号] 容量刷新失败: " + ex.GetType().Name + " " + ex.Message);
             }
         }
 
