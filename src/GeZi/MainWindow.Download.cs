@@ -610,7 +610,10 @@ namespace GeZi
                 Title = "获取直链",
             };
             // 统一弹窗外观（背景 / 字体 / 尺寸习惯），不再裸用系统默认样式
-            DialogChrome.StyleWindow(win, 700, 520);
+            // 2026-12-06（用户要求）：与续传弹窗同一套尺寸逻辑 —— 不再用 700×520 的
+            // 大窗，收到 560，高度固定 460（列表吃剩余空间并自己滚动）。
+            win.ResizeMode = ResizeMode.NoResize;
+            DialogChrome.StyleWindow(win, 560, 460);
 
             var root = DialogChrome.DialogRoot();
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });   // 标题
@@ -636,12 +639,12 @@ namespace GeZi
             // 与其他弹窗的 Hint 同一档灰（原来是三级灰，12px 在浅底上偏虚）
             var hintFg = TryFindResource("TextSecondaryBrush") as Brush;
             if (hintFg != null) head.Foreground = hintFg;
+            // 2026-12-06（用户要求）：这里原来用红字标「后三者自带 UA 与 Cookie」，
+            // 但红色在这个位置只表示“确认危险”，用来提醒信息只会像报错。
+            // 现在一律用二级灰，重点靠句子结构而不是颜色：能做什么 → 怎么用 → 有什么前提。
             head.Inlines.Add(new Run(string.Format("共 {0} 个文件 · ", items.Count)) { FontWeight = FontWeights.SemiBold });
-            head.Inlines.Add(new Run("获取直链后可导出为 纯直链 / curl 命令 / aria2c 命令 / Motrix 界面 "));
-            var hintWarn = new Run("（后三者自带 UA 与 Cookie）");
-            var hintWarnBrush = TryFindResource("DangerBrush") as Brush;
-            if (hintWarnBrush != null) hintWarn.Foreground = hintWarnBrush;
-            head.Inlines.Add(hintWarn);
+            head.Inlines.Add(new Run("纯直链一行一条，可直接批量导入下载器；curl / aria2c 是标准命令行；Motrix 界面是逐项粘贴的分段文本。"));
+            head.Inlines.Add(new Run("纯直链可直接粘进浏览器或下载器；若对方拿不到文件，补上 UA / Cookie（后三种格式自带）。"));
             // 🚨 必须告诉用户链接会过期（2026-10-30）。
             //    导出之后我们就不再管这些链接了，用户若过一阵才粘进 aria2，拿到的就是死链，
             //    只会以为「这软件导出的链接是坏的」。服务端有效期取全局唯一来源。
@@ -714,13 +717,9 @@ namespace GeZi
             // ⚠️ 这里用的是**本地值**：WPF 里本地值优先级高于样式触发器，
             //    所以 FileTabItem 那个「选中变主色」的触发器不会把红色覆盖掉 ——
             //    正是我们要的（这几个页签任何状态下都是红的）。
-            var warnBrush = TryFindResource("DangerBrush") as Brush;
-            if (warnBrush != null)
-            {
-                tabCurl.Foreground = warnBrush;
-                tabAria.Foreground = warnBrush;
-                tabMotrix.Foreground = warnBrush;
-            }
+            // 2026-12-06（用户要求）：两个分段标签不再染红。
+            // 红色在全站只用于破坏性操作；这里只是“这种格式会带凭证”，
+            // 属于提醒不是警告，上面那句灰字已经说清楚。
             // 分段控件容器：凹陷底 + 3px 内边距；滑块是容器内第一个子元素（垫底）
             var tabBar = new StackPanel { Orientation = Orientation.Horizontal };
             var segGrid = new Grid();
@@ -753,10 +752,10 @@ namespace GeZi
             tabBar.Children.Add(tabMotrix);
 
             // 互斥 + 默认选中「纯直链」（原首位按钮的位置）
-            LinkExporter.Format chosen = LinkExporter.Format.Labeled;
+            LinkExporter.Format chosen = LinkExporter.Format.PlainUrls;
             Action syncTabs = () =>
             {
-                tabPlain.IsChecked = chosen == LinkExporter.Format.Labeled;
+                tabPlain.IsChecked = chosen == LinkExporter.Format.PlainUrls;
                 tabCurl.IsChecked = chosen == LinkExporter.Format.Curl;
                 tabAria.IsChecked = chosen == LinkExporter.Format.Aria2;
                 tabMotrix.IsChecked = chosen == LinkExporter.Format.MotrixGui;
@@ -786,7 +785,7 @@ namespace GeZi
                 hintBusy.Visibility = Visibility.Collapsed;
                 head.Visibility = Visibility.Visible;
             };
-            tabPlain.Click += (s, e) => { _ = switchTo(LinkExporter.Format.Labeled, "纯直链"); };
+            tabPlain.Click += (s, e) => { _ = switchTo(LinkExporter.Format.PlainUrls, "纯直链"); };
             tabCurl.Click += (s, e) => { _ = switchTo(LinkExporter.Format.Curl, "curl 命令"); };
             tabAria.Click += (s, e) => { _ = switchTo(LinkExporter.Format.Aria2, "aria2c 命令"); };
             tabMotrix.Click += (s, e) => { _ = switchTo(LinkExporter.Format.MotrixGui, "Motrix 界面"); };
@@ -842,11 +841,32 @@ namespace GeZi
             copyAll.MinWidth = 126;
             dlBtn.MinWidth = 126;
             close.MinWidth = 90;
-            var btns = DialogChrome.ButtonRow(copyAll, dlBtn, close);
-            // 与列表卡留出明显的间距，避免"按钮压在列表上"（用户反馈「别和这些按钮重叠」）
-            btns.Margin = new Thickness(0, 16, 0, 0);
-            Grid.SetRow(btns, 3);
-            root.Children.Add(btns);
+            // 2026-12-06（用户要求）：与续传弹窗同一套底部排布。
+            //   「下载文件」是另一条主线任务，靠左；「关闭」是取消类，紧挨主按钮；
+            //   「导出直链」贴最右 —— 这是一个弹窗里唯一的实心主按钮。
+            var btns = new Grid();
+            btns.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            btns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            btns.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            btns.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            Grid.SetColumn(dlBtn, 0);
+            btns.Children.Add(dlBtn);
+
+            close.Margin = new Thickness(0, 0, 8, 0);
+            Grid.SetColumn(close, 2);
+            btns.Children.Add(close);
+
+            Grid.SetColumn(copyAll, 3);
+            btns.Children.Add(copyAll);
+
+            var footer = new StackPanel { Margin = new Thickness(0, 16, 0, 0) };
+            var footerDivider = new Border { Height = 1, Margin = new Thickness(0, 0, 0, 14) };
+            footerDivider.SetResourceReference(Border.BackgroundProperty, "BorderBrushSoft");
+            footer.Children.Add(footerDivider);
+            footer.Children.Add(btns);
+            Grid.SetRow(footer, 3);
+            root.Children.Add(footer);
 
             win.Content = root;
 
