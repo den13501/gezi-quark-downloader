@@ -2355,12 +2355,22 @@
                                     <StackPanel x:Name="PlayerHddHint" Visibility="Collapsed"
                                                 VerticalAlignment="Center" HorizontalAlignment="Center"
                                                 IsHitTestVisible="False">
-                                        <!-- 2026-12-06（用户要求）：用图标库里现成的 IconInfo（圆环 + 竖线 + 点），
-                                             不再拿 TextBlock 手写一个“!” —— 字体感叹号的重心与细节均不受控。
-                                             与全项目其它卡片同一套线性图标语言（Lucide 风格，24 视图框、描边不拉伸）。 -->
-                                        <Path Data="{StaticResource IconInfo}" Stretch="Uniform"
-                                              Width="56" Height="56" HorizontalAlignment="Center"
-                                              Stroke="{DynamicResource TextTertiaryBrush}" StrokeThickness="1.4"/>
+                                        <!-- 2026-12-06（用户要求，第三版）：要「粗圆环 + 粗感叹号」的实心观感。
+                                             IconInfo 是 info 形状（竖线在下、点在上），且 1.4px 描边拉到 56px
+                                             后圆里只剩一条细线，非常瘦。这里按 Phosphor warning-circle /
+                                             Lucide circle-alert 的构成拆成三个元素：粗圆环 + 粗竖条 + 圆点，
+                                             尺寸收到 42、线宽 2.8 —— 圆环与感叹号同宽，视觉才立得住。 -->
+                                        <Grid Width="42" Height="42" HorizontalAlignment="Center">
+                                            <Ellipse Stroke="{DynamicResource TextSecondaryBrush}" StrokeThickness="2.8"/>
+                                            <Rectangle Width="3.6" Height="10.5" RadiusX="1.8" RadiusY="1.8"
+                                                       Fill="{DynamicResource TextSecondaryBrush}"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                       Margin="0,-6,0,0"/>
+                                            <Ellipse Width="3.8" Height="3.8"
+                                                     Fill="{DynamicResource TextSecondaryBrush}"
+                                                     HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                     Margin="0,7,0,0"/>
+                                        </Grid>
                                         <TextBlock Text="机械硬盘无法支持边下边看"
                                                    FontSize="13" FontWeight="SemiBold"
                                                    Foreground="{DynamicResource TextSecondaryBrush}"
