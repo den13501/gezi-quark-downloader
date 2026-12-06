@@ -248,9 +248,12 @@
                                                Foreground="{DynamicResource TextTertiaryBrush}"/>
                                 </StackPanel>
 
-                                <!-- 正文：固定三行高度（54px），内容长短不同也不会让卡片跳动 -->
+                                <!-- 正文：最少两行高（36px）。原来写死三行，两行的话文案下面就空出一整行，
+                                     用户直接指出来「中间是不是留太多空隙了」。
+                                     现有 12 条文案在 169px 宽下都在两行以内 ⇒ 高度恒定 36，不跳动；
+                                     万一以后有人写了三行的，卡片长高而不是截断丢字。 -->
                                 <TextBlock x:Name="TipText" Grid.Row="1"
-                                           FontSize="12" LineHeight="18" Height="54"
+                                           FontSize="12" LineHeight="18" MinHeight="36"
                                            Margin="0,7,0,0"
                                            TextWrapping="Wrap"
                                            TextTrimming="CharacterEllipsis"
