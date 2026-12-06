@@ -3545,24 +3545,18 @@
                     <TranslateTransform x:Name="IslandShift" Y="0"/>
                 </Border.RenderTransform>
                 <StackPanel Orientation="Horizontal">
-                    <!-- 2026-12-06（用户要求渐变）：绿点改成「径向渐变 + 同色外发光」。
-                         原点偏左上（0.3,0.28）模拟受光面，外发光用 ShadowDepth=0 只晕染不投影；
-                         尺寸 7→8 给光晕留出像素。亮/暗两端是 emerald 300/600，
-                         中间走 DynamicResource，深色主题下不会变成一块死绿。 -->
-                    <Ellipse Width="8" Height="8" VerticalAlignment="Center">
-                        <Ellipse.Fill>
-                            <RadialGradientBrush GradientOrigin="0.3,0.28" Center="0.5,0.5"
-                                                 RadiusX="0.7" RadiusY="0.7">
-                                <GradientStop Color="#FF6EE7B7" Offset="0"/>
-                                <GradientStop Color="{DynamicResource CapacityLowColor}" Offset="0.55"/>
-                                <GradientStop Color="#FF059669" Offset="1"/>
-                            </RadialGradientBrush>
-                        </Ellipse.Fill>
-                        <Ellipse.Effect>
-                            <DropShadowEffect Color="#FF10B981" BlurRadius="8"
-                                              ShadowDepth="0" Opacity="0.5"/>
-                        </Ellipse.Effect>
-                    </Ellipse>
+                    <!-- 2026-12-06（用户：「我让你做平面光晕效果没让你做成 3D」）：
+                         上一版用了径向渐变 + 投影外发光 —— 明暗差直接变成"球体"，是 3D 不是平面。
+                         现在改成最标准的 flat halo：**外层一圈均匀低透明度同色圆 + 内层纯色圆点**，
+                         外层 15px 用一个 7px 的 Grid 居中溢出（不占布局宽度），
+                         所以圆点大小和文字间距都和原来一样，只是多了一圈柔和的光晕。 -->
+                    <Grid Width="7" Height="7" VerticalAlignment="Center">
+                        <Ellipse Width="15" Height="15"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center"
+                                 Fill="{DynamicResource CapacityLowBrush}" Opacity="0.18"/>
+                        <Ellipse Width="7" Height="7"
+                                 Fill="{DynamicResource CapacityLowBrush}"/>
+                    </Grid>
                     <TextBlock x:Name="IslandText" Text="" FontSize="12" Margin="8,0,0,0"
                                VerticalAlignment="Center"
                                Foreground="{DynamicResource TextPrimaryBrush}"/>
