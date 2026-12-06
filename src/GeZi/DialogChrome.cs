@@ -190,7 +190,10 @@ namespace GeZi
                 content.Measure(new Size(innerWidth, double.PositiveInfinity));
                 double h = content.DesiredSize.Height;
                 if (h <= 0) return;
-                double total = Math.Ceiling(h + CaptionHeight);
+                // 2026-12-06：再加 10px 余量。DesiredSize 是**布局**高度，
+                // 而按钮的默认样式带 1px 边框 + 阴影留白，实测按 DesiredSize 取高时
+                // 「完成」的下边缘会被窗口底边裁掉一条（用户截图指出）。
+                double total = Math.Ceiling(h + CaptionHeight) + 10;
 
                 // 测量值太小（字体 / 资源尚未应用）就不采用 —— 宁可保留
                 // StyleWindow 给的高度，也不要把弹窗压成一条缝。

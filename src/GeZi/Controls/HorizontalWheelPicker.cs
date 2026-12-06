@@ -88,6 +88,8 @@ namespace GeZi.Controls
         private int _lastTickedIndex = -1;
         private DateTime _lastTickAt = DateTime.MinValue;
         private static bool _soundErrorLogged;
+        private MediaPlayer _keepAlive;
+        private static string _silencePath;
 
         private double _snapFrom;
         private double _snapTo;
@@ -152,7 +154,9 @@ namespace GeZi.Controls
                 UpdateSpacers();
                 UpdateVisuals();
                 Focus();
+                StartAudioKeepAlive();
             };
+            Unloaded += (s, e) => StopAudioKeepAlive();
         }
 
         /// <summary>是否播放选择音效（默认开）。</summary>
@@ -684,6 +688,98 @@ namespace GeZi.Controls
                     LogSoundProblem("播放异常 " + ex.GetType().Name + " " + ex.Message);
                 }
             });
+        }
+
+        // ────────────────────────── 音频设备保活 ──────────────────────────
+
+        /// <summary>
+        /// 选择器显示期间保持音频设备处于「活动」状态。
+        /// <para>
+        /// 2026-12-06（用户实测）：“只有电脑正在播放另一个音频时才能听到” ——
+        /// 这是 Windows 音频端点闲置后休眠：设备休眠时，一段 10ms 的短音往往
+        /// 还没把硬件唤醒就已经放完了，于是“没声音”。别的音频在放时设备一直醒着，
+        /// 所以能听到。这里用一条极低音量的循环静音流把设备托住。
+        /// </para>
+        /// </summary>
+        private void StartAudioKeepAlive()
+        {
+            try
+            {
+                if (_keepAlive != null) return;
+
+                if (string.IsNullOrEmpty(_silencePath))
+                {
+                    _silencePath = Path.Combine(Path.GetTempPath(), "gezi-picker-silence.wav");
+                    if (!File.Exists(_silencePath) || new FileInfo(_silencePath).Length < 1024)
+                        File.WriteAllBytes(_silencePath, BuildSilenceWav());
+                }
+
+                var mp = new MediaPlayer { Volume = 0.01 };
+                mp.MediaEnded += (s2, e2) =>
+                {
+                    try { mp.Position = TimeSpan.Zero; mp.Play(); }
+                    catch
+                    {
+                        // 循环失败就到此为止：保活只是提高短音效的可闻率，失败不影响选择器本身。
+                    }
+                };
+                mp.MediaFailed += (s2, e2) =>
+                {
+                    // 打不开静音文件（临时目录被清、编码器缺失）时静默放弃，不打扰用户。
+                };
+                mp.Open(new Uri(_silencePath, UriKind.Absolute));
+                mp.Play();
+                _keepAlive = mp;
+            }
+            catch
+            {
+                // 保活失败不影响音效与选择器；最多回到「设备休眠时听不到」的原始表现。
+            }
+        }
+
+        private void StopAudioKeepAlive()
+        {
+            try
+            {
+                if (_keepAlive == null) return;
+                _keepAlive.Stop();
+                _keepAlive.Close();
+                _keepAlive = null;
+            }
+            catch
+            {
+                // 释放失败的播放器会被 GC 收掉，下一次 StartAudioKeepAlive 会新建一个。
+            }
+        }
+
+        /// <summary>1 秒静音 WAV（幅度给 1 而不是 0 —— 有些音频栈会把纯静音优化掉，那样就保不了活）。</summary>
+        private static byte[] BuildSilenceWav()
+        {
+            const int rate = 44100;
+            int count = rate;
+            var samples = new short[count];
+            for (int i = 0; i < count; i++) samples[i] = 1;
+
+            var stream = new MemoryStream();
+            var w = new BinaryWriter(stream);
+            int dataBytes = samples.Length * 2;
+
+            w.Write(new[] { (byte)'R', (byte)'I', (byte)'F', (byte)'F' });
+            w.Write(36 + dataBytes);
+            w.Write(new[] { (byte)'W', (byte)'A', (byte)'V', (byte)'E' });
+            w.Write(new[] { (byte)'f', (byte)'m', (byte)'t', (byte)' ' });
+            w.Write(16);
+            w.Write((short)1);
+            w.Write((short)1);
+            w.Write(rate);
+            w.Write(rate * 2);
+            w.Write((short)2);
+            w.Write((short)16);
+            w.Write(new[] { (byte)'d', (byte)'a', (byte)'t', (byte)'a' });
+            w.Write(dataBytes);
+            foreach (short sm in samples) w.Write(sm);
+            w.Flush();
+            return stream.ToArray();
         }
 
         private static void LogSoundProblem(string detail)
