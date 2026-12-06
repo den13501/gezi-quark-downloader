@@ -617,8 +617,8 @@ namespace GeZi
         /// 取**真实**的账号昵称与头像（登录时、手动刷新时共用这一份）。
         /// `ValidateAsync` 里的昵称**永远**是兜底的"已登录用户" ——
         /// account/info 挂在 `pan.quark.cn`，.NET 的 SChannel 必然被 WAF RST（见上面长注释）。
-        /// 真名和头像只能借 Python 桥（OpenSSL 3.5.7 能过）。
-        /// ⚠️ **踩过的坑**：手动刷新那一版只调了 `ValidateAsync`、没走 Python 桥，
+        /// 真名和头像只能借 OpenSSL 桥（OpenSSL 3.5.7 能过）。
+        /// ⚠️ **踩过的坑**：手动刷新那一版只调了 `ValidateAsync`、没走 OpenSSL 桥，
         /// 于是把好名字覆盖成了"已登录用户"（用户实测：「点了右上角刷新之后我的名字没了」）。
         /// 所以刷新与登录**必须走同一个方法**。
         /// </summary>
@@ -644,12 +644,12 @@ namespace GeZi
             if (!valid) return (false, null, null);
 
             // 启动自动登录时，「同一个账号 + 上次已拿到真名/头像」直接吃缓存，
-            // 不再启动 Python 桥进程（那是打开软件 5~6 秒的主要来源：进程启动 + TLS 握手）。
+            // 不再启动 OpenSSL 桥（那是打开软件 5~6 秒的主要来源：进程启动 + TLS 握手）。
             // 手动刷新（forceRefresh=true）必须真去拿，否则用户改了昵称/头像看不到变化。
             //
             // ⚠️ 判据必须按**账号 uid** 比，不能按整串 Cookie：
             //    __puus 约 3 小时刷新一次，刷新后整串都变 → 缓存永远对不上 →
-            //    每次切到夸克都要起一次 Python 桥（5~6 秒），就是「切夸克特别慢」。
+            //    每次切到夸克都要走一次 OpenSSL 桥（5~6 秒），就是「切夸克特别慢」。
             //    client.AccountSig 是夸克返回的稳定 uid，同一账号永远相同。
             string sig = client.AccountSig ?? "";
             bool sameAccount = !string.IsNullOrEmpty(sig)
@@ -667,10 +667,10 @@ namespace GeZi
                 return (true, _settings.Who, _settings.AvatarUrl);
             }
 
-            // 昵称是兜底值、或还没有头像 → 借 Python 桥补真实信息
+            // 昵称是兜底值、或还没有头像 → 借 OpenSSL 桥补真实信息
             // ⚠️ 只有夸克需要这条：account/info 挂在 pan.quark.cn 上，.NET 连不上
             // （WAF 按 TLS 指纹 RST）。UC 的 account/info 在 drive.uc.cn，.NET 直接可达，
-            // ValidateAsync 已经拿到真名了 —— 再走 Python 桥只会白起一个进程。
+            // ValidateAsync 已经拿到真名了 —— 再走 OpenSSL 桥只会白跑一次握手。
             if (client.Kind != PanKind.Uc
                 && (nick == FallbackNick || string.IsNullOrEmpty(client.AvatarUrl)))
             {

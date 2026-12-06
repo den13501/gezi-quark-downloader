@@ -1704,7 +1704,7 @@ namespace GeZi
             // ⓪ 这家网盘**已经登录过**（实例还在缓存里）→ 直接复用，不发任何校验请求。
             //    🚨 2026-10-25 用户反馈「我在我的网盘中切换网盘，在我的账号中又会重新登录，
             //    这也太浪费性能了」：原来这里不看缓存，每次都走下面的完整登录
-            //    （new client → ValidateAsync → ResolveAccountInfoAsync，夸克还要起 Python 桥，
+            //    （new client → ValidateAsync → ResolveAccountInfoAsync，夸克还要起 OpenSSL 桥，
             //    实测 5~6 秒）。账号没变、凭证没变，没有任何理由重新登录一遍。
             if (await ActivateCachedPanAsync(kind))
                 return IsLoggedInAny && _panAccount.ActiveKind == kind;
@@ -2359,7 +2359,7 @@ namespace GeZi
         /// 启动预热（夸克 / UC）：把刚验证通过的客户端实例直接放进切换缓存。
         /// <para>
         /// 🚨 为什么必须在这里做：<see cref="SwitchToPanAsync"/> 缓存未命中时会退回完整登录，
-        /// 夸克还要走 Python 桥取昵称（实测 5~6 秒）。启动时四家本来就各验一次，
+        /// 夸克还要走 OpenSSL 桥取昵称（实测 5~6 秒）。启动时四家本来就各验一次，
         /// 顺手把验证通过的实例留下来，之后任何一家第一次切换都是零网络。
         /// 用户原话：「为什么每次在我的网盘切换网盘，在我的账号中又会重新登录，这也太浪费性能了」。
         /// </para>
@@ -2529,7 +2529,7 @@ namespace GeZi
                             //    兜底的「已登录用户」（见 MainWindow.Misc.cs:592 那段注释）。
                             //    拿它回写会把好名字覆盖掉 —— 用户实测过「刷新之后我的名字没了」，
                             //    2026-10-25 我又踩了一次（雨过晴 → 已登录用户）。
-                            //    夸克真名只能靠 ResolveAccountInfoAsync 走 Python 桥，
+                            //    夸克真名只能靠 ResolveAccountInfoAsync 走 OpenSSL 桥，
                             //    那条路在 ApplyLoginAsync 里已经 Save 过，不需要这里补。
                             try
                             {

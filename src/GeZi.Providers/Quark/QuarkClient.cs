@@ -508,12 +508,12 @@ namespace GeZi.Providers.Quark
         public string AvatarUrl { get; private set; }
 
         /// <summary>
-        /// 外部（Python 桥）拿到头像地址后回填。
+        /// 外部（OpenSSL 桥）拿到头像地址后回填。
         /// </summary>
         /// <remarks>
         /// `account/info` 挂在 `pan.quark.cn`，**.NET 连不上**（WAF 按
         /// ClientHello 指纹过滤），所以 <see cref="ValidateAsync"/> 永远走不到解析分支，
-        /// 头像只能由 Python 桥取回后从外部塞进来。
+        /// 头像只能由 OpenSSL 桥取回后从外部塞进来。
         /// </remarks>
         public void SetAvatarUrl(string url)
         {

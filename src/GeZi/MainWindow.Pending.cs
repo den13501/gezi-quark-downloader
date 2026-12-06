@@ -1576,7 +1576,7 @@ namespace GeZi
             DownloadPolicy policy = UiPolicy;
             // 「弹出续传窗口时我点继续下载，但左下角的账号卡
             //  还没显示登录，这时会怎么样？」
-            // 查证：续传框是在 Idle 优先级弹的，而自动登录（ValidateAsync + 走 Python 桥
+            // 查证：续传框是在 Idle 优先级弹的，而自动登录（ValidateAsync + 走 OpenSSL 桥
             // 取昵称/头像）是**异步**的，很可能还没跑完 —— 此时客户端字段仍是 null，
             // 原来的代码会**直接 return**，只在任务页留一行日志，
             // 用户看到的就是"点了没反应"，而且完全不知道为什么。

@@ -1852,7 +1852,7 @@ namespace GeZi
                 // ClientHello 的曲线组扩展大小做指纹过滤，SChannel 必然被 RST），
                 // 所以 ValidateAsync 每次都走兜底 → 昵称是"已登录用户"、头像永远为空
                 // —— 这正是用户反馈「都没有名字和头像」的根因。
-                // 借 Python 桥（OpenSSL 3.5.7 的 ClientHello 能过）补一次真实账号信息。
+                // 借 OpenSSL 桥（OpenSSL 3.5.7 的 ClientHello 能过）补一次真实账号信息。
                 // 昵称/头像走**与手动刷新同一个方法**（这样两处的行为永远一致）
                 string realAvatar = null;
                 if (valid)
