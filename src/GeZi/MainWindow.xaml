@@ -221,7 +221,7 @@
                              · 标题行「✦ 小贴士」+ 右侧 ✕（关闭并记住，不再打扰）
                              · 正文 12px / 行高 18 / 最多三行，MinHeight 固定两行 ——
                                内容长短不一也不会让卡片忽高忽低
-                             · 45 秒轮换一条，切换淡入；鼠标悬停时暂停轮换 -->
+                             · 12 秒轮换一条，切换淡入；鼠标悬停时暂停轮换 -->
                         <Border x:Name="TipHost" Grid.Row="2" Margin="15,0,12,12"
                                 CornerRadius="10" Padding="12,10,10,12"
                                 Background="{DynamicResource SurfaceAltBrush}"

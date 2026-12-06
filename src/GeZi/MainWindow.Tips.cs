@@ -27,7 +27,7 @@ namespace GeZi
     /// </para>
     /// <para>
     /// 做法参照各家成熟产品的「Did you know / Tip」模式：
-    /// 低频（45 秒）、一行、可关闭并记住、hover 时暂停轮换、不用弹窗不抢焦点。
+    /// 低频（12 秒）、一行、可关闭并记住、hover 时暂停轮换、不用弹窗不抢焦点。
     /// 关掉之后写进配置，重启也不再出现 —— 提示只应帮到人，不该成为噪音。
     /// </para>
     /// </summary>
@@ -39,6 +39,7 @@ namespace GeZi
         /// </summary>
         private static readonly string[] Tips =
         {
+            "提取码左边有「识别二维码」，可把分享二维码图片转成链接",
             "按住 Shift 可多选文件",
             "文件上点右键可免转存下载（夸克 / UC）",
             "「获取直链」可导出 aria2c / curl 命令，交给别的下载器",
@@ -105,7 +106,9 @@ namespace GeZi
             TipHost.MouseEnter += (s, e) => { if (_tipTimer != null) _tipTimer.Stop(); };
             TipHost.MouseLeave += (s, e) => { if (_tipTimer != null) _tipTimer.Start(); };
 
-            _tipTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(45) };
+            // 2026-12-06（用户要求）：轮换间隔 45 秒 → 12 秒。
+            // 12 条内容 × 12 秒 = 两分半走完一轮，既能读到，也不至于等太久。
+            _tipTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(12) };
             _tipTimer.Tick += (s, e) => ShowNextTip();
             _tipTimer.Start();
         }
