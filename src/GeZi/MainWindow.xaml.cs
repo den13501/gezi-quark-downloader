@@ -692,6 +692,15 @@ namespace GeZi
             // 否则账号列表会出现「有账号但没一个在用」的中间态。
             // 失败不抛（档案属于锦上添花，不能挡住启动）。
             try { AccountStore.EnsurePrimaryFlags(); } catch { }
+            // 2026-12-06：收敛阿里/迅雷的历史重复档案（同一昵称只留一份）。
+            // 旧版每次续期都会把同一个账号建成新档案，用户实测阿里目录里堆了 6 份。
+            try
+            {
+                int dup = AccountStore.DedupeAllProviderAccounts();
+                if (dup > 0)
+                    LogDetail("[账号] 启动时收敛了 " + dup + " 份重复的阿里/迅雷档案");
+            }
+            catch { /* 收敛失败只是多留几份历史档案，不影响登录 */ }
             NavList.SelectedIndex = 0;
             Tabs.SelectedIndex = 0;
             Tabs.SelectionChanged += OnTabsSelectionChanged;

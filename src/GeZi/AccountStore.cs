@@ -230,6 +230,159 @@ namespace GeZi
         /// 不同账号标识不同 → 各自独立，同名也不冲突。
         /// </summary>
         /// <summary>
+        /// 阿里/迅雷：把本家目录里「同一个账号」的历史重复档案收敛成一份。
+        /// <para>
+        /// 🚨 2026-12-06（用户实测：阿里只有 1 个账号，account 列表里却排了三个、
+        /// 目录里实际堆了 6 份）：这两家的凭证**每次续期都会变**，而阿里凭证串里
+        /// 没有账号 id（迅雷有 sub，但网页登录早期版本也没解析出来），
+        /// 于是「指纹」只能退回整串凭证 → 每续期一次就被当成新账号 → 每次登录都
+        /// 走「同名不同号」分支加后缀、再建一份。删也删不干净：删完下一次心跳续期又长出来。
+        /// </para>
+        /// <para>
+        /// 清理规则（保守）：
+        /// <list type="bullet">
+        /// <item>AccountId 相同、key 不同 → 同一账号的重复，删；</item>
+        /// <item>AccountId 为空的**历史档案**、昵称与这次登录相同 → 视为同一账号的残留，删；</item>
+        /// <item>带用户备注的档案**不删**（备注是用户手输的唯一数据，宁可留一份重复）；</item>
+        /// <item>保留 <paramref name="keepKey"/> 那一份。</item>
+        /// </list>
+        /// </para>
+        /// </summary>
+        /// <returns>删掉的份数（0 = 没有重复）。</returns>
+        /// <summary>
+        /// 启动时收敛阿里/迅雷的历史重复档案（同一昵称只留一份）。
+        /// <para>
+        /// 🚨 2026-12-06（用户：「我的阿里云盘里为什么会有三个账号，明明我只登录了一个」）：
+        /// 旧版每次续期都会把同一个账号建成新档案（阿里凭证串里没有账号 id，
+        /// 指纹退回整串凭证 → 每次续期算出一个新账号）。<see cref="Save(string, string, string, int, string)"/>
+        /// 那边已经改成同昵称归并、不再新增，但**已经存在的重复不会自己消失** ——
+        /// 这里在启动时收敛一次，保留优先级：有备注 &gt; 有 AccountId &gt; 主账号 &gt; 最近使用。
+        /// </para>
+        /// <para>
+        /// 只动阿里/迅雷：夸克/UC 的 `__uid`/`__pus` 是稳定身份，重复只可能是真·两个账号。
+        /// </para>
+        /// </summary>
+        /// <returns>收敛掉的份数（0 = 没有重复）。</returns>
+        public static int DedupeAllProviderAccounts()
+        {
+            int removed = 0;
+            foreach (var kind in new[] { (int)PanKind.Aliyun, (int)PanKind.Xunlei })
+            {
+                lock (Locker)
+                {
+                    try
+                    {
+                        string dir = KindDirPath(kind);
+                        if (!Directory.Exists(dir))
+                            continue;
+
+                        var list = new List<AccountProfile>();
+                        foreach (var f in Directory.GetFiles(dir, "*.xml"))
+                        {
+                            var o = LoadRaw(f);
+                            if (o != null && !string.IsNullOrEmpty(o.Key))
+                                list.Add(o);
+                        }
+
+                        var groups = new Dictionary<string, List<AccountProfile>>(StringComparer.Ordinal);
+                        foreach (var a in list)
+                        {
+                            // 昵称为空的档案不参与归并 —— 没有判断依据时宁可不动。
+                            if (string.IsNullOrEmpty(a.Nick))
+                                continue;
+                            List<AccountProfile> g;
+                            if (!groups.TryGetValue(a.Nick, out g))
+                            {
+                                g = new List<AccountProfile>();
+                                groups[a.Nick] = g;
+                            }
+                            g.Add(a);
+                        }
+
+                        foreach (var g in groups.Values)
+                        {
+                            if (g.Count <= 1)
+                                continue;
+
+                            g.Sort((x, y) =>
+                            {
+                                int c = (!string.IsNullOrEmpty(y.Remark)).CompareTo(!string.IsNullOrEmpty(x.Remark));
+                                if (c != 0) return c;
+                                c = (string.IsNullOrEmpty(y.AccountId) ? 0 : 1)
+                                    .CompareTo(string.IsNullOrEmpty(x.AccountId) ? 0 : 1);
+                                if (c != 0) return c;
+                                c = y.IsPrimary.CompareTo(x.IsPrimary);
+                                if (c != 0) return c;
+                                return y.LastUsedUtc.CompareTo(x.LastUsedUtc);
+                            });
+
+                            for (int i = 1; i < g.Count; i++)
+                            {
+                                try
+                                {
+                                    File.Delete(ProfilePath(kind, g[i].Key));
+                                    removed++;
+                                }
+                                catch { /* 删除失败的那一份会留到下个启动再试；不影响保留下来的那一份 */ }
+                            }
+                        }
+                    }
+                    catch
+                    {
+                        // 收敛失败只是多留几份历史档案，不影响登录与列表展示
+                    }
+                }
+            }
+            return removed;
+        }
+
+        public static int DedupeSameAccount(int panKind, string keepKey, string stableId, string nick)
+        {
+            if (string.IsNullOrEmpty(keepKey))
+                return 0;
+            int removed = 0;
+            lock (Locker)
+            {
+                try
+                {
+                    string dir = KindDirPath(panKind);
+                    if (!Directory.Exists(dir))
+                        return 0;
+                    string keepPath = ProfilePath(panKind, keepKey);
+                    foreach (var f in Directory.GetFiles(dir, "*.xml"))
+                    {
+                        if (string.Equals(Path.GetFullPath(f), Path.GetFullPath(keepPath), StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        var o = LoadRaw(f);
+                        if (o == null || string.IsNullOrEmpty(o.Key))
+                            continue;
+                        // 用户手动改过备注的档案不自动删 —— 先留给人自己判断。
+                        if (!string.IsNullOrEmpty(o.Remark))
+                            continue;
+
+                        bool sameId = !string.IsNullOrEmpty(stableId)
+                            && !string.IsNullOrEmpty(o.AccountId)
+                            && string.Equals(o.AccountId, stableId, StringComparison.Ordinal);
+                        bool legacySame = string.IsNullOrEmpty(o.AccountId)
+                            && !string.IsNullOrEmpty(nick)
+                            && !string.IsNullOrEmpty(o.Nick)
+                            && string.Equals(o.Nick, nick, StringComparison.Ordinal);
+                        if (!sameId && !legacySame)
+                            continue;
+
+                        File.Delete(f);
+                        removed++;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    WriteAccountErrorLog(panKind, keepKey, "清理重复档案", ex);
+                }
+            }
+            return removed;
+        }
+
+        /// <summary>
         /// 更新已有档案的头像 URL（登录时顺手写；找不到档案就忽略）。
         /// <para>
         /// 单独一个方法而不是给 <c>Save</c> 加参数：头像可能来自登录之后的第二次接口
@@ -349,6 +502,47 @@ namespace GeZi
 
                     Directory.CreateDirectory(KindDirPath(panKind));
                     string profilePath = ProfilePath(panKind, key);
+                    // 🚨🚨 2026-12-06：阿里/迅雷**永远不要**靠凭证指纹区分账号。
+                    //   这两家的凭证每次续期都会变；阿里凭证串里没有账号 id，
+                    //   指纹只能退回整串凭证 ⇒ 每续期一次就算出一个新账号 ⇒
+                    //   下面「同名不同号」分支给它加后缀、再建一份（用户实测目录里堆了 6 份同一个阿里账号）。
+                    //   所以：本家已有**同名**档案时直接复用它，不新增。
+                    //   有 AccountId 且相同的优先（迅雷能精确区分时仍然精确）。
+                    if ((panKind == (int)PanKind.Aliyun || panKind == (int)PanKind.Xunlei)
+                        && !string.IsNullOrEmpty(nick))
+                    {
+                        try
+                        {
+                            string mergeDir = KindDirPath(panKind);
+                            if (Directory.Exists(mergeDir))
+                            {
+                                string bestKey = null;
+                                bool bestIdMatch = false;
+                                foreach (var mf in Directory.GetFiles(mergeDir, "*.xml"))
+                                {
+                                    var mo = LoadRaw(mf);
+                                    if (mo == null || string.IsNullOrEmpty(mo.Key)) continue;
+                                    if (!string.IsNullOrEmpty(mo.Nick)
+                                        && !string.Equals(mo.Nick, nick, StringComparison.Ordinal))
+                                        continue;
+
+                                    bool idMatch = !string.IsNullOrEmpty(stableId)
+                                        && !string.IsNullOrEmpty(mo.AccountId)
+                                        && string.Equals(mo.AccountId, stableId, StringComparison.Ordinal);
+                                    if (idMatch) { bestKey = mo.Key; bestIdMatch = true; break; }
+                                    if (bestKey == null || (mo.IsPrimary && !bestIdMatch))
+                                        bestKey = mo.Key;
+                                }
+                                if (!string.IsNullOrEmpty(bestKey))
+                                {
+                                    key = bestKey;
+                                    profilePath = ProfilePath(panKind, key);
+                                }
+                            }
+                        }
+                        catch (Exception ex) { WriteAccountErrorLog(panKind, key, "同昵称归并", ex); }
+                    }
+
                     // 🚨 2026-10-28：同名不同号 —— 必须在这里挡住，否则直接销毁一个账号。
                     //   夸克/UC 的 Key 来自 client.AccountSig（每号唯一），但阿里/迅雷的
                     //   Key 来自**昵称**，而迅雷网页登录拿不到真实昵称，恒为「迅雷用户」。
@@ -466,6 +660,16 @@ namespace GeZi
                         File.Replace(tmp, profilePath, null);
                     else
                         File.Move(tmp, profilePath);
+
+                    // 落盘后收敛同账号的重复档案（阿里/迅雷凭证轮换产生的历史残留）。
+                    // 必须在写完之后做：keepKey 就是刚写的那份，删别的不会动到它。
+                    if (panKind == (int)PanKind.Aliyun || panKind == (int)PanKind.Xunlei)
+                    {
+                        int dup = DedupeSameAccount(panKind, key, stableId, nick);
+                        if (dup > 0)
+                            WriteAccountErrorLog(panKind, key, "重复档案已收敛",
+                                new InvalidOperationException("删掉了 " + dup + " 份同一账号的历史档案"));
+                    }
 
                     // 迁移：同一个 key 的旧版档案（根目录下带前缀 / 无前缀）已经没用了，删掉避免重复。
                     try

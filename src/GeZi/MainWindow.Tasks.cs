@@ -1381,6 +1381,19 @@ namespace GeZi
         /// <summary>「当前状态」卡上次重建时刻（用于切换/刷新合并，避免频繁读盘重建）。</summary>
         private DateTime _panStateLastRebuildUtc = DateTime.MinValue;
 
+        /// <summary>
+        /// 「当前状态」四行的账号档案缓存。
+        /// <para>
+        /// 🚨 2026-12-06：原来每次重建都 `AccountStore.LoadAll(kind)` × 4 ——
+        /// 那是**同步**的 XML 解析 + DPAPI 解密，全在 UI 线程上，
+        /// 切换网盘/登录态变化时几百毫秒内会连刷好几次，就是「一切换就卡」的来源之一。
+        /// 现在 5 秒内复用同一份结果；登录/登出/删号走 force=true 时强制重读。
+        /// </para>
+        /// </summary>
+        private readonly Dictionary<PanKind, AccountProfile> _panStateAccountCache
+            = new Dictionary<PanKind, AccountProfile>();
+        private DateTime _panStateAccountCacheUtc = DateTime.MinValue;
+
         private void RefreshPanStateList(bool force = false)
         {
             if (PanStateList == null)
@@ -1399,20 +1412,35 @@ namespace GeZi
 
                 // 每家网盘取最近使用的那份档案（AccountStore.LoadAll 已按最近使用排序）
                 var byPan = new Dictionary<PanKind, AccountProfile>();
-                try
+                bool cacheFresh = !force
+                    && _panStateAccountCacheUtc != DateTime.MinValue
+                    && (nowUtc - _panStateAccountCacheUtc).TotalSeconds < 5;
+                if (cacheFresh)
                 {
-                    // 逐家读各自子目录：LoadAll(kind) 只打开那一家的文件，
-                    // 绝不会把别家账号算进来。
-                    foreach (var k in new[] { PanKind.Quark, PanKind.Uc, PanKind.Aliyun, PanKind.Xunlei })
-                    {
-                        var one = AccountStore.LoadAll(k);
-                        if (one.Count > 0)
-                            byPan[k] = one[0];
-                    }
+                    foreach (var kv in _panStateAccountCache)
+                        byPan[kv.Key] = kv.Value;
                 }
-                catch
+                else
                 {
-                    // 读不到某家档案时 byPan 里就没有它，下面 BuildPanStateRow 用 HasPanCredential(kind) 从配置判凭证，状态卡照样画出来，不会空。
+                    try
+                    {
+                        // 逐家读各自子目录：LoadAll(kind) 只打开那一家的文件，
+                        // 绝不会把别家账号算进来。
+                        foreach (var k in new[] { PanKind.Quark, PanKind.Uc, PanKind.Aliyun, PanKind.Xunlei })
+                        {
+                            var one = AccountStore.LoadAll(k);
+                            if (one.Count > 0)
+                                byPan[k] = one[0];
+                        }
+                    }
+                    catch
+                    {
+                        // 读不到某家档案时 byPan 里就没有它，下面 BuildPanStateRow 用 HasPanCredential(kind) 从配置判凭证，状态卡照样画出来，不会空。
+                    }
+                    _panStateAccountCache.Clear();
+                    foreach (var kv in byPan)
+                        _panStateAccountCache[kv.Key] = kv.Value;
+                    _panStateAccountCacheUtc = nowUtc;
                 }
 
                 var kinds = new[] { PanKind.Quark, PanKind.Uc, PanKind.Aliyun, PanKind.Xunlei };
@@ -1445,13 +1473,48 @@ namespace GeZi
         /// 这也是本界面其他位置（面包屑、工具条）已经在用的语言。
         /// </para>
         /// </summary>
+        /// <summary>「我的网盘」上方四个页签的引用（首次创建后只更新状态，不再重画）。</summary>
+        private sealed class DriveTabEntry
+        {
+            public PanKind Kind;
+            public Button Button;
+            public TextBlock Label;
+            public bool Active;
+        }
+
+        private readonly List<DriveTabEntry> _driveTabs = new List<DriveTabEntry>();
+
         private void RefreshDrivePanTabs()
         {
             if (DrivePanTabs == null)
                 return;
             try
             {
+                var kindsFixed = new[] { PanKind.Quark, PanKind.Uc, PanKind.Aliyun, PanKind.Xunlei };
+
+                // 🚨 2026-12-06：页签固定四个，**只在第一次创建**；之后只更新选中态与滑块位置。
+                //    原来每次切换都 Children.Clear() + 重建四个按钮 + 重新量位置，
+                //    连点几次就是几十次控件创建/销毁 —— 这是「切网盘卡顿」的第二个来源。
+                if (_driveTabs.Count == kindsFixed.Length)
+                {
+                    foreach (var entry in _driveTabs)
+                    {
+                        bool act = IsLoggedInAny && _panAccount.ActiveKind == entry.Kind;
+                        bool cred = PanUsable(entry.Kind);
+                        entry.Active = act;
+                        entry.Label.FontWeight = act ? FontWeights.SemiBold : FontWeights.Normal;
+                        entry.Label.SetResourceReference(TextBlock.ForegroundProperty,
+                            act ? "TextPrimaryBrush" : "TextSecondaryBrush");
+                        entry.Button.Opacity = (!cred && !act) ? 0.45 : 1.0;
+                        entry.Button.ToolTip = (!cred && !act) ? "还没登录这家网盘，点了会引导去登录" : null;
+                    }
+                    PlaceDrivePanThumb(_panThumbAnimate);
+                    _panThumbAnimate = false;
+                    return;
+                }
+
                 DrivePanTabs.Children.Clear();
+                _driveTabs.Clear();
                 // 页签专用样式：hover 只提亮字色、不铺底色
                 // （GhostButton 的近白底会盖住下方 2px 的 DrivePanThumb 滑块）
                 var tabStyle = TryFindResource("DrivePanTabButton") as Style;
@@ -1505,10 +1568,14 @@ namespace GeZi
                     }
                     // hover 只提亮字色：label 的 Foreground 是局部值，样式触发器盖不住，
                     // 所以在这里挂；绝不铺底色（否则盖住下方滑块）。
+                    // ⚠️ 时用 entry.Active 而不是捕获时的 active：页签不再重建，
+                    //    捕获变量会一直停在创建那一刻的选中态。
+                    var entry = new DriveTabEntry { Kind = kind, Button = btn, Label = label, Active = active };
+                    _driveTabs.Add(entry);
                     btn.MouseEnter += (s2, e2) =>
                         label.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
                     btn.MouseLeave += (s2, e2) => label.SetResourceReference(TextBlock.ForegroundProperty,
-                        active ? "TextPrimaryBrush" : "TextSecondaryBrush");
+                        entry.Active ? "TextPrimaryBrush" : "TextSecondaryBrush");
                     btn.Click += OnDrivePanTabClick;
                     DrivePanTabs.Children.Add(btn);
                 }
