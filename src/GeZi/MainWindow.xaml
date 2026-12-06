@@ -1976,21 +1976,21 @@
                                                                          Checked="OnSpeedTierChanged"
                                                                          Style="{StaticResource SegmentedRadio}"
                                                                          AutomationProperties.Name="标准速度档位，最高 512 连接"
-                                                                         ToolTip="最高 512 条连接。日常与多任务并行最稳的一档。"
+
                                                                          Margin="0"/>
                                                             <RadioButton x:Name="SpeedBoostRadio" Content="输出"
                                                                          GroupName="SpeedTier"
                                                                          Checked="OnSpeedTierChanged"
                                                                          Style="{StaticResource SegmentedRadio}"
                                                                          AutomationProperties.Name="输出速度档位，最高 1024 连接"
-                                                                         ToolTip="最高 1024 条连接。单文件大文件提速用。"
+
                                                                          Margin="2,0,0,0"/>
                                                             <RadioButton x:Name="SpeedOverloadRadio" Content="超载"
                                                                          GroupName="SpeedTier"
                                                                          Checked="OnSpeedTierChanged"
                                                                          Style="{StaticResource SegmentedRadio}"
                                                                          AutomationProperties.Name="超载速度档位，最高 3000 连接"
-                                                                         ToolTip="最高 3000 条连接。抢带宽用，连接多容易被网盘限速。"
+
                                                                          Margin="2,0,0,0"/>
                                                         </StackPanel>
                                                     </Grid>
@@ -2119,7 +2119,7 @@
                                                           Style="{StaticResource AppComboBox}"
                                                           ItemContainerStyle="{StaticResource AppComboBoxItem}"
                                                           SelectionChanged="OnGuardedSettingChanged"
-                                                          ToolTip="目标文件在机械盘时自动降到这个数，避免磁头频繁寻道。固态盘不受影响。机械盘随机写受寻道限制，并发越高越慢——32~64 才是它的甜点。">
+>
                                                     <ComboBoxItem Content="8   — 极端碎片盘，最慢但最稳"/>
                                                     <ComboBoxItem Content="16  — 低并发"/>
                                                     <ComboBoxItem Content="32  — 机械盘推荐，寻道最少"/>
@@ -2167,7 +2167,7 @@
                                                           ItemContainerStyle="{StaticResource AppComboBoxItem}"
                                                           SelectionChanged="OnMaxTotalSpeedChanged"
                                                           AutomationProperties.Name="全场下载总速上限"
-                                                          ToolTip="所有任务加起来不超过这个速度。开下载时家里其他设备卡，就调低它；不限速会吃满整条宽带。">
+>
                                                     <ComboBoxItem Content="不限速（吃满宽带）"/>
                                                     <ComboBoxItem Content="1 MB/s — 只占一小部分"/>
                                                     <ComboBoxItem Content="2 MB/s"/>
@@ -2193,7 +2193,7 @@
                                                           VerticalAlignment="Center"
                                                           Click="OnGuardedProxyChanged"
                                                           AutomationProperties.Name="跟随系统代理"
-                                                          ToolTip="默认关闭（直连）。公司网络 / 必须经代理才能上网时打开。本机装有代理软件（VPN、抓包、加速器）时建议保持关闭。"/>
+/>
                                             </Grid>
                                         </StackPanel>
                                     </Border>
@@ -2226,7 +2226,7 @@
                                                         Background="{DynamicResource SurfaceSunkenBrush}"
                                                         Padding="3" Height="30"
                                                         HorizontalAlignment="Right"
-                                                        ToolTip="开启后对大文件预取多条直链并分摊连接；关闭则单链取链（直链失效时的自动换链不受影响）。">
+>
                                                     <Grid local:SegmentedSlider.IsEnabled="True"
                                                           local:SegmentedSlider.Thumb="{x:Reference LinkPoolThumb}">
                                                         <Border x:Name="LinkPoolThumb" CornerRadius="6"

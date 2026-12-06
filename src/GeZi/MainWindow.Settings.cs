@@ -753,7 +753,11 @@ namespace GeZi
         // 🚨 颜色绝不能直接拿主题画刷：主题画刷是共享实例，可能已被 Freeze，
         //    对冻结画刷做 ColorAnimation 会抛 InvalidOperationException。
         //    所以这里一律 new SolidColorBrush，并对它做动画。
-        private static readonly Color SpeedStandardColor = Color.FromRgb(0xFF, 0xFF, 0xFF);   // 白
+        private static readonly Color SpeedStandardColor = Color.FromRgb(0xFF, 0xFF, 0xFF);   // 浅色主题：白
+        // 2026-12-06（用户反馈）：深色主题下标准档的滑块不能是白色 ——
+        // 白底 + 浅色选中文字（TextPrimary 在深色主题下是接近白的 #E8EAF0）几乎看不清，
+        // 而且整个深色界面里一块纯白非常跳。改成比容器（sunken #15181D）亮一档的深灰蓝。
+        private static readonly Color SpeedStandardColorDark = Color.FromRgb(0x33, 0x3A, 0x47);
         private static readonly Color SpeedBoostColor = Color.FromRgb(0xD4, 0xA0, 0x17);      // 金
         private static readonly Color SpeedOverloadColor = Color.FromRgb(0xD9, 0x3F, 0x3F);   // 红
 
@@ -808,7 +812,9 @@ namespace GeZi
             {
                 case SpeedTier.Boost: target = SpeedBoostColor; break;
                 case SpeedTier.Overload: target = SpeedOverloadColor; break;
-                default: target = SpeedStandardColor; break;
+                default:
+                    target = ThemeManager.IsDarkEffective ? SpeedStandardColorDark : SpeedStandardColor;
+                    break;
             }
 
             SolidColorBrush brush = SpeedThumb.Background as SolidColorBrush;
