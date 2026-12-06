@@ -690,6 +690,14 @@ namespace GeZi
                 }
             };
 
+            // 2026-12-06（用户要求）：弹窗开着的时候，电脑的 ← / → 就能调档位 ——
+            // 即使焦点落在「完成」「恢复默认」上也要能调。方向键在按钮上没有默认行为，
+            // 所以在 Window 的 PreviewKeyDown 里统一转给选择器；焦点在它自己身上时也走同一条路。
+            dlg.PreviewKeyDown += (s2, e2) =>
+            {
+                if (picker.HandleNavigationKey(e2.Key)) e2.Handled = true;
+            };
+
             dlg.Content = root;
             // 2026-12-06：按内容取高度 —— 写死 268 会在「完成」下面留一大片空白（用户截图指出）。
             DialogChrome.FitToContent(dlg, root, 420);

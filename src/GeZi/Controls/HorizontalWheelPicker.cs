@@ -17,6 +17,8 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.IO;
+using System.Media;
 using System.Windows.Media;
 using System.Windows.Threading;
 
@@ -82,6 +84,9 @@ namespace GeZi.Controls
         private bool _programScroll;
         private double _dragStartX;
         private double _dragStartOffset;
+
+        private int _lastTickedIndex = -1;
+        private DateTime _lastTickAt = DateTime.MinValue;
 
         private double _snapFrom;
         private double _snapTo;
@@ -149,6 +154,9 @@ namespace GeZi.Controls
             };
         }
 
+        /// <summary>是否播放选择音效（默认开）。</summary>
+        public bool SoundEnabled { get; set; } = true;
+
         /// <summary>当前选中项（吸附完成后才更新）。</summary>
         public int SelectedIndex
         {
@@ -205,6 +213,7 @@ namespace GeZi.Controls
             _panel.Children.Add(_tailSpacer);
 
             _selected = Math.Max(0, Math.Min(_itemBorders.Count - 1, selectedIndex));
+            _lastTickedIndex = _selected;
             RefreshBrushes();
             UpdateSpacers();
 
@@ -474,6 +483,15 @@ namespace GeZi.Controls
         {
             UpdateVisuals();
 
+            // 跨过一项就响一声：拖动、惯性、滚轮、吸附都走这里，
+            // 所以声音天然与「选中框滚过一个数字」同步。
+            int nowIndex = NearestIndex();
+            if (nowIndex != _lastTickedIndex)
+            {
+                _lastTickedIndex = nowIndex;
+                PlayTick();
+            }
+
             // 程序滚动 / 正在拖动时不排吸附；其余（触摸惯性、滚轮、代码滚动）停下后吸附。
             if (_programScroll || _dragging) return;
             _idleTimer.Stop();
@@ -553,16 +571,111 @@ namespace GeZi.Controls
 
         private void OnKeyDown(object sender, KeyEventArgs e)
         {
-            if (_itemBorders.Count == 0) return;
+            if (HandleNavigationKey(e.Key)) e.Handled = true;
+        }
 
-            int dir;
-            if (e.Key == Key.Left) dir = -1;
-            else if (e.Key == Key.Right) dir = 1;
-            else return;
+        /// <summary>
+        /// 处理一个导航按键；返回 true 表示已被选择器吃掉。
+        /// 对齐 W3C APG 的 Listbox / Combobox 键盘规范：上下键移动一项（横向选择器里左右键同义），
+        /// Home / End 到首尾（选项超过 5 个时强烈推荐），PageUp / PageDown 跳五项。
+        /// </summary>
+        public bool HandleNavigationKey(Key key)
+        {
+            if (_itemBorders.Count == 0) return false;
 
-            e.Handled = true;
-            int target = Math.Max(0, Math.Min(_itemBorders.Count - 1, NearestIndex() + dir));
+            int idx = NearestIndex();
+            int target;
+            switch (key)
+            {
+                case Key.Left:
+                case Key.Up: target = idx - 1; break;
+                case Key.Right:
+                case Key.Down: target = idx + 1; break;
+                case Key.Home: target = 0; break;
+                case Key.End: target = _itemBorders.Count - 1; break;
+                case Key.PageUp: target = idx - 5; break;
+                case Key.PageDown: target = idx + 5; break;
+                default: return false;
+            }
+
+            target = Math.Max(0, Math.Min(_itemBorders.Count - 1, target));
             AnimateTo(target * Step, () => SetSelected(target, true));
+            return true;
+        }
+
+        // ────────────────────────── 选择音效 ──────────────────────────
+
+        private static readonly Lazy<SoundPlayer> TickSound = new Lazy<SoundPlayer>(() =>
+        {
+            var player = new SoundPlayer(BuildTickWav());
+            try { player.Load(); }
+            catch
+            {
+                // 预加载失败不影响后续 Play —— Play 会自己再读一次流。
+            }
+            return player;
+        });
+
+        private void PlayTick()
+        {
+            if (!SoundEnabled) return;
+
+            // 限流：快速甩动时一屏可能跨好几项，每个都响会变成「哒哒哒」的噪音，
+            // 而且 WPF 重复播放会互相打断。
+            var now = DateTime.UtcNow;
+            if ((now - _lastTickAt).TotalMilliseconds < 45) return;
+            _lastTickAt = now;
+
+            try { TickSound.Value.Play(); }
+            catch
+            {
+                // 没有声卡 / 系统禁用声音时 Play 会抛；选择器本身不能因为播不出声就不能用。
+            }
+        }
+
+        /// <summary>
+        /// 合成选择音（16 位 PCM WAV，不依赖任何外部音频文件）。
+        /// 12ms、两个高频分量叠加、指数衰减 —— 听起来像纽扣「嗒」一下，不是提示音；
+        /// 峰值只有量化范围的四分之一，深夜也不刺耳。
+        /// </summary>
+        private static Stream BuildTickWav()
+        {
+            const int rate = 44100;
+            const int ms = 12;
+            int count = rate * ms / 1000;
+
+            var samples = new short[count];
+            for (int i = 0; i < count; i++)
+            {
+                double t = (double)i / rate;
+                double env = Math.Exp(-t * 260.0);
+                double v = Math.Sin(2 * Math.PI * 1650 * t) * 0.42
+                         + Math.Sin(2 * Math.PI * 820 * t) * 0.16;
+                samples[i] = (short)(v * env * 7800);
+            }
+
+            var stream = new MemoryStream();
+            var w = new BinaryWriter(stream);
+            int dataBytes = samples.Length * 2;
+
+            w.Write(new[] { (byte)'R', (byte)'I', (byte)'F', (byte)'F' });
+            w.Write(36 + dataBytes);
+            w.Write(new[] { (byte)'W', (byte)'A', (byte)'V', (byte)'E' });
+            w.Write(new[] { (byte)'f', (byte)'m', (byte)'t', (byte)' ' });
+            w.Write(16);
+            w.Write((short)1);
+            w.Write((short)1);
+            w.Write(rate);
+            w.Write(rate * 2);
+            w.Write((short)2);
+            w.Write((short)16);
+            w.Write(new[] { (byte)'d', (byte)'a', (byte)'t', (byte)'a' });
+            w.Write(dataBytes);
+            foreach (short sm in samples) w.Write(sm);
+            w.Flush();
+
+            stream.Position = 0;
+            return stream;
         }
     }
 }
