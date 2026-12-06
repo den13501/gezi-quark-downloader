@@ -665,29 +665,38 @@ namespace GeZi.Controls
 
             if (TickWavPtr == IntPtr.Zero) return;
 
-            try
+            // 2026-12-06：改成**后台线程同步播放**。
+            // 异步（SND_ASYNC）那条路在这台机器上返回 true 却听不到，
+            // 而自检里同步播放是能拿到成功的 —— 同步调用不依赖"内存活多久""消息泵在不在"，
+            // 是最不容易被环境坑掉的路径；10ms 的阻塞丢给线程池，不占 UI 线程。
+            System.Threading.Tasks.Task.Run(() =>
             {
-                if (!PlaySound(TickWavPtr, IntPtr.Zero, SndMemory | SndAsync | SndNoDefault))
+                try
                 {
-                    int err = Marshal.GetLastWin32Error();
-                    if (!_soundErrorLogged)
+                    if (!PlaySound(TickWavPtr, IntPtr.Zero, SndMemory | SndNoDefault))
                     {
-                        _soundErrorLogged = true;
-                        try
-                        {
-                            GeZi.FileLog.Write(GeZi.Core.Support.LogLevel.Detail,
-                                "[picker] 选择音效播放失败 win32=" + err);
-                        }
-                        catch
-                        {
-                            // 日志写不进就算了；声音是装饰，不能因它影响选择器。
-                        }
+                        int err = Marshal.GetLastWin32Error();
+                        LogSoundProblem("同步播放失败 win32=" + err);
                     }
                 }
+                catch (Exception ex)
+                {
+                    LogSoundProblem("播放异常 " + ex.GetType().Name + " " + ex.Message);
+                }
+            });
+        }
+
+        private static void LogSoundProblem(string detail)
+        {
+            try
+            {
+                if (_soundErrorLogged) return;
+                _soundErrorLogged = true;
+                GeZi.FileLog.Write(GeZi.Core.Support.LogLevel.Detail, "[picker] " + detail);
             }
             catch
             {
-                // 没有声卡 / 系统禁用声音时调用会抛；选择器本身不能因为播不出声就不能用。
+                // 连日志都写不进就算了；声音是装饰，不能反过来影响选择器。
             }
         }
 
@@ -723,20 +732,25 @@ namespace GeZi.Controls
         private static byte[] BuildTickWav()
         {
             const int rate = 44100;
-            const int ms = 12;
+            const int ms = 10;
             int count = rate * ms / 1000;
 
+            // 2026-12-06（用户提供的行业做法）：咔哒声的本质是**宽带噪声 + 极快衰减**，
+            // 用正弦音调去模拟会发"电子味"。这里用白噪声经过一阶低通（削掉刺耳高频），
+            // 叠一点 900Hz 的"体"让它在小扬声器上还有存在感。
+            // 时长取 10ms 而不是 3ms —— 3ms 在 Windows 共享模式重采样后容易被抹平，实测听不出来。
+            var random = new Random(0x6765);   // 固定种子：同一台机器每次的咔哒声完全一致
             var samples = new short[count];
+            double lp = 0;
+
             for (int i = 0; i < count; i++)
             {
                 double t = (double)i / rate;
-                double env = Math.Exp(-t * 220.0);
-                double v = Math.Sin(2 * Math.PI * 1650 * t) * 0.42
-                         + Math.Sin(2 * Math.PI * 820 * t) * 0.16;
-                // 2026-12-06：峰值从 7800 提到 14000（约 -6dBFS）。
-                // 之前那个电平在很多笔记本的小扬声器上几乎听不见，
-                // 用户以为“根本没声音”。它仍然是短促轻音，不刺耳。
-                samples[i] = (short)(v * env * 14000);
+                double env = Math.Exp(-t * 320.0);
+                double noise = random.NextDouble() * 2 - 1;
+                lp += (noise - lp) * 0.35;
+                double body = Math.Sin(2 * Math.PI * 900 * t) * 0.30;
+                samples[i] = (short)((lp * 0.95 + body) * env * 18000);
             }
 
             var stream = new MemoryStream();
