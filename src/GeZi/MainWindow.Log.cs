@@ -1195,6 +1195,63 @@ namespace GeZi
         private void RefreshPlayerStatus()
         {
             ApplyPlayerStatus(PlayerLocator.Find());
+            // 2026-12-06：播放器能不能用不只看 VLC 在不在，还看下载目录是什么盘。
+            RefreshPlayerHddMask();
+        }
+
+
+        /// <summary>
+        /// 下载目录在机械盘上时，把播放器卡整块做「不可用」处理。
+        /// <para>
+        /// 2026-12-06（用户要求）：机械盘上边下边看在物理层面就不成立 ——
+        /// 随机读取磁头在写入的同时跳来跳去，读到的是碎片。
+        /// 但像素图的片子已经在下了，卡片还在那里显示「VLC 已就绪」就是误导。
+        /// 现在整卡模糊降淡、盖一层毛玻璃，中间浮一个圆形感叹号和一行结论。
+        /// </para>
+        /// <para>
+        /// 判据用 <c>DiskMedia.DetectForPath</c>（它优先返回 <c>--force-hdd</c> 的强制值，
+        /// 所以诊断开关天然生效）。下载目录为空时用 <c>EffectiveOutDir()</c>
+        /// 的兜底值，避免「没填路径就以为是固态盘」。
+        /// </para>
+        /// </summary>
+        private void RefreshPlayerHddMask()
+        {
+            if (PlayerHddVeil == null || PlayerHddHint == null || PlayerCardContent == null) return;
+            try
+            {
+                string dir = (_settings != null ? _settings.OutDir : null ?? "").Trim();
+                if (dir.Length == 0) dir = EffectiveOutDir();
+
+                var kind = GeZi.DownloadEngine.Storage.DiskMedia.DetectForPath(dir);
+                bool hdd = kind == GeZi.DownloadEngine.Storage.DiskMediaKind.Hdd;
+
+                PlayerHddVeil.Visibility = hdd ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+                PlayerHddHint.Visibility = hdd ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+                if (hdd)
+                {
+                    PlayerCardContent.Opacity = 0.35;
+                    var blur = PlayerCardContent.Effect as System.Windows.Media.Effects.BlurEffect;
+                    if (blur == null)
+                    {
+                        blur = new System.Windows.Media.Effects.BlurEffect
+                        {
+                            KernelType = System.Windows.Media.Effects.KernelType.Gaussian,
+                            Radius = 6,
+                        };
+                        PlayerCardContent.Effect = blur;
+                    }
+                    blur.Radius = 6;
+                }
+                else
+                {
+                    PlayerCardContent.Opacity = 1.0;
+                    PlayerCardContent.Effect = null;
+                }
+            }
+            catch
+            {
+                // 遮罩是**显示层**判断：探测失败时按「可用」处理（不遮），不能因为一块盘探不出转速就把播放器卡封掉。
+            }
         }
 
 

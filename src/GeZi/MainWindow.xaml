@@ -2254,13 +2254,14 @@
                                                        Text="多链分流提速，但会多打取链接口，可能触发风控。"/>
                                         </StackPanel>
                                     </Border>
+                                    <Grid Margin="0,12,0,0">
                                     <Border Style="{StaticResource SettingsCard}"
-                                            Margin="0,12,0,0" HorizontalAlignment="Stretch">
+                                            HorizontalAlignment="Stretch">
                                         <!-- 🚨 2026-11-14：去掉 VerticalAlignment=Stretch 和 MinHeight=132。
                                              本卡在左列 Row 1（Height=*）里，Stretch 会把它撑到吃满剩余空间，
                                              而内容只有 120px 左右 → 卡片内部下方一大片空白（用户截图指出的问题）。
                                              改成 Top 让卡片按内容高度收缩，空白落在卡片外而不是卡片内。 -->
-                                        <StackPanel>
+                                        <StackPanel x:Name="PlayerCardContent">
                                             <!-- 标题行（与其它卡一致的图标+标题） -->
                                             <Grid Style="{StaticResource SettingsCardHeader}">
                                                 <StackPanel Orientation="Horizontal">
@@ -2344,6 +2345,30 @@
                                                        Text="VLC 免费开源、几乎什么格式都能播；用它边下边播，没下完也能看已缓存的部分。没装 VLC 时用系统默认播放器打开。"/>
                                         </StackPanel>
                                     </Border>
+                                    <!-- 2026-12-06（用户要求）：下载目录在机械盘上时的不可用态。
+                                         内容模糊 + 降透明，盖一层毛玻璃，中间浮圆形感叹号与一行结论。
+                                         响应层分两块：背景层只淡自己（Opacity 只作用在 Border 上），
+                                         提示层单独叠在上面，文字不跟着变透明。 -->
+                                    <Border x:Name="PlayerHddVeil" Visibility="Collapsed"
+                                            CornerRadius="10" Background="{DynamicResource SurfaceBrush}"
+                                            Opacity="0.72"/>
+                                    <StackPanel x:Name="PlayerHddHint" Visibility="Collapsed"
+                                                VerticalAlignment="Center" HorizontalAlignment="Center"
+                                                IsHitTestVisible="False">
+                                        <Grid Width="64" Height="64" HorizontalAlignment="Center">
+                                            <Ellipse Stroke="{DynamicResource TextTertiaryBrush}" StrokeThickness="1"
+                                                     Fill="{DynamicResource SurfaceAltBrush}"/>
+                                            <TextBlock Text="!" FontSize="26" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource TextTertiaryBrush}"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                       Margin="1,0,0,0"/>
+                                        </Grid>
+                                        <TextBlock Text="机械硬盘无法支持边下边看"
+                                                   FontSize="13" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                                   HorizontalAlignment="Center" Margin="0,12,0,0"/>
+                                    </StackPanel>
+                                    </Grid>
 
                                     </StackPanel>
                                     </Grid>

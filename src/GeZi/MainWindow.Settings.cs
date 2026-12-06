@@ -1191,6 +1191,8 @@ namespace GeZi
                 RecreateScheduler();
                 // 目录可能刚变（机械盘 ↔ 固态盘），并发下拉要跟着换成新的生效值/禁用态
                 RefreshConcurrentBoxForDisk();
+                // 2026-12-06：播放器卡的机械盘遮罩也要跟着换盘动 —— 换到固态盘就得立刻恢复可用。
+                RefreshPlayerHddMask();
                 // 凭证可能刚被粘贴或清空 → 四张网盘卡的状态跟着变
                 RefreshPanCards();
 

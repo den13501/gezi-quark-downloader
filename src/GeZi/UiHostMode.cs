@@ -117,6 +117,26 @@ namespace GeZi
                     if (win.Content != null) code = 0;
                     Stage("Content=" + (win.Content != null ? "ok" : "null"));
 
+                    // 2026-12-06：播放器卡的机械盘遮罩是纯显示层判断，
+                    // 真机上很难反复把下载目录换来换去去验证；
+                    // 这里把它的实际状态打出来，配合 --force-hdd 就能确认遮罩真的生效。
+                    try
+                    {
+                        string veil = win.PlayerHddVeil == null
+                            ? "missing"
+                            : (win.PlayerHddVeil.Visibility == Visibility.Visible ? "visible" : "hidden");
+                        string blur = win.PlayerCardContent != null && win.PlayerCardContent.Effect != null
+                            ? "on" : "off";
+                        string text = win.PlayerHddHint == null
+                            ? "missing"
+                            : (win.PlayerHddHint.Visibility == Visibility.Visible ? "visible" : "hidden");
+                        Stage("PlayerHddMask=" + veil + " hint=" + text + " blur=" + blur);
+                    }
+                    catch (Exception ex)
+                    {
+                        Stage("PlayerHddMask 检查失败: " + ex.GetType().Name);
+                    }
+
                     try
                     {
                         // 泵几轮：启动期那些 async 初始化（策略快照、面板重建、日志定时器）都在这跑。
