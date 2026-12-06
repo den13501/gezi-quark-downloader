@@ -649,19 +649,13 @@ namespace GeZi
             // 现在一律用二级灰，重点靠句子结构而不是颜色：能做什么 → 怎么用 → 有什么前提。
             // 2026-12-06（用户要求）：上方文字太多。
             // 一眼需要的只有三件：几个文件、选中的格式怎么用、链接多久过期。
-            // 其余（哪种格式带 UA/Cookie、Motrix 怎么填）放进 ToolTip，想看的人才看。
+            // 其余细节能省就省 —— 用户明确说不要在上方堆文字，也不要悬浮提示。
             head.Inlines.Add(new Run(string.Format("共 {0} 个文件", items.Count)) { FontWeight = FontWeights.SemiBold });
             head.Inlines.Add(new Run(" · 选中格式后点右下角导出"));
             head.Inlines.Add(new Run(string.Format(" · 链接约 {0} 分钟内有效",
                 GeZi.Core.Support.LinkLifetime.ServerSeconds / 60)));
-            head.ToolTip = "纯直链一行一条，可直接粘进浏览器或下载器，若对方拿不到文件补上 UA / Cookie；"
-                + "curl / aria2c 是标准命令行；Motrix 界面是逐项粘贴的分段文本。后三种都带 UA 与 Cookie。";
-            // 🚨 必须告诉用户链接会过期（2026-10-30）。
-            //    导出之后我们就不再管这些链接了，用户若过一阵才粘进 aria2，拿到的就是死链，
-            //    只会以为「这软件导出的链接是坏的」。服务端有效期取全局唯一来源。
-            head.Inlines.Add(new Run(string.Format(
-                " · 链接约 {0} 分钟内有效，请尽快使用",
-                GeZi.Core.Support.LinkLifetime.ServerSeconds / 60)));
+            // 2026-12-06（用户要求）：不要 ToolTip —— 上一版把细节塞进悬浮提示，
+            // 结果就是一条横跨半个屏幕的小黑框；一句话说不清的就不说。
             if (noUrlCount > 0)
                 head.Inlines.Add(new Run(string.Format("（另有 {0} 条未取到链接，已略过）", noUrlCount)));
 
@@ -802,12 +796,15 @@ namespace GeZi
             tabMotrix.Click += (s, e) => { _ = switchTo(LinkExporter.Format.MotrixGui, "Motrix 界面"); };
             syncTabs();
 
-            var list = DialogChrome.StyledList();
-            list.FontSize = 12.5;
-            list.SelectionMode = SelectionMode.Extended;
-            list.Padding = new Thickness(4, 5, 4, 5);
-            var itemStyle = TryFindResource("DialogListItem") as Style;
-            if (itemStyle != null) list.ItemContainerStyle = itemStyle;
+            // 2026-12-06（用户要求）：这里只是「要导出的文件清单」，不是选择列表。
+            // 用 ItemsControl 而不是 ListBox —— 点上去没有选中高亮、不抢焦点、不能用键盘上下选，
+            // 语义上就是一段只读内容。
+            var list = new ItemsControl
+            {
+                FontSize = 12.5,
+                Padding = new Thickness(4, 4, 4, 4),
+                Background = Brushes.Transparent,
+            };
             // 列表项分两级显示（符合整体 UI 的层次语言）：
             //   路径（含末尾的 \）= 三级文字色，弱化
             //   文件名           = 一级文字色，主体
@@ -816,7 +813,11 @@ namespace GeZi
             var nameBrush = TryFindResource("TextPrimaryBrush") as Brush;
             foreach (var it in items)
             {
-                var row = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis };
+                var row = new TextBlock
+                {
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    Margin = new Thickness(4, 6, 4, 6),
+                };
                 if (!string.IsNullOrEmpty(it.RelDir) && pathBrush != null)
                 {
                     row.Inlines.Add(new Run(it.RelDir + " \\ ") { Foreground = pathBrush });
@@ -836,9 +837,16 @@ namespace GeZi
 
             // 2026-12-06（用户要求）：列表不再套在白卡里。
             // 整窗一色之后，卡片的圆角与边框只会在底色上再画一层轮廓，反而显脏。
-            list.Background = Brushes.Transparent;
-            Grid.SetRow(list, 1);
-            contentArea.Children.Add(list);
+            var listScroller = new ScrollViewer
+            {
+                Content = list,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Focusable = false,
+                Background = Brushes.Transparent,
+            };
+            Grid.SetRow(listScroller, 1);
+            contentArea.Children.Add(listScroller);
 
             Grid.SetRow(contentArea, 2);
             root.Children.Add(contentArea);
