@@ -3545,18 +3545,20 @@
                     <TranslateTransform x:Name="IslandShift" Y="0"/>
                 </Border.RenderTransform>
                 <StackPanel Orientation="Horizontal">
-                    <!-- 2026-12-06（用户：「我让你做平面光晕效果没让你做成 3D」）：
-                         上一版用了径向渐变 + 投影外发光 —— 明暗差直接变成"球体"，是 3D 不是平面。
-                         现在改成最标准的 flat halo：**外层一圈均匀低透明度同色圆 + 内层纯色圆点**，
-                         外层 15px 用一个 7px 的 Grid 居中溢出（不占布局宽度），
-                         所以圆点大小和文字间距都和原来一样，只是多了一圈柔和的光晕。 -->
-                    <Grid Width="7" Height="7" VerticalAlignment="Center">
-                        <Ellipse Width="15" Height="15"
-                                 HorizontalAlignment="Center" VerticalAlignment="Center"
-                                 Fill="{DynamicResource CapacityLowBrush}" Opacity="0.18"/>
-                        <Ellipse Width="7" Height="7"
-                                 Fill="{DynamicResource CapacityLowBrush}"/>
-                    </Grid>
+                    <!-- 2026-12-06（用户：「没看出变化，没有光晕」）：
+                         上一版用「双层同心圆」做光晕 —— 外圈是硬边圆环、透明度只有 0.18，
+                         在那个尺寸下几乎看不见。而且硬边环加深之后会变成「双圈」，不是光晕。
+                         现在回到最标准的 flat glow：**纯色圆点 + 同色外发光**。
+                         · 圆点自身没有任何渐变/高光（不会变成球）；
+                         · DropShadowEffect 的 ShadowDepth=0 只做四周均匀晕染，不投影；
+                         · Blur 7 / Opacity 0.55，在浅灰底上能看清一圈柔和绿光。 -->
+                    <Ellipse Width="7" Height="7" VerticalAlignment="Center"
+                             Fill="{DynamicResource CapacityLowBrush}">
+                        <Ellipse.Effect>
+                            <DropShadowEffect Color="#FF10B981" BlurRadius="7"
+                                              ShadowDepth="0" Opacity="0.55"/>
+                        </Ellipse.Effect>
+                    </Ellipse>
                     <TextBlock x:Name="IslandText" Text="" FontSize="12" Margin="8,0,0,0"
                                VerticalAlignment="Center"
                                Foreground="{DynamicResource TextPrimaryBrush}"/>
