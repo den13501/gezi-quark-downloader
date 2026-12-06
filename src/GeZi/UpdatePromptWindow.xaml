@@ -42,7 +42,7 @@
                         AutomationProperties.Name="关闭"
                         HorizontalAlignment="Right" VerticalAlignment="Center"
                         Margin="0,0,10,0" Width="30" Height="30"
-                        Style="{StaticResource CaptionCloseButton}" ToolTip="关闭">
+                        Style="{StaticResource CaptionCloseButton}">
                     <Path Data="{StaticResource IconClose}" Stretch="Uniform" Width="11" Height="11"
                           Stroke="{DynamicResource TextSecondaryBrush}" StrokeThickness="1.8"
                           StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
@@ -72,45 +72,41 @@
                     </Border>
                 </Grid>
 
-                <!-- 更新说明（Release body 原文，只读滚动） -->
+                <!-- 更新说明：Release body 按 Markdown 渲染（标题/列表/引用/代码块），只读可选中复制 -->
                 <TextBlock Text="更新说明" Style="{StaticResource SectionLabel}" Margin="0,14,0,6"/>
-                <Border Background="{DynamicResource SurfaceSunkenBrush}" CornerRadius="6" Padding="10">
-                    <TextBox x:Name="BodyText" IsReadOnly="True" BorderThickness="0"
-                             Background="Transparent" FontSize="11" TextWrapping="Wrap"
-                             VerticalScrollBarVisibility="Auto" MaxHeight="220"
-                             Foreground="{DynamicResource TextSecondaryBrush}"/>
+                <Border Background="{DynamicResource SurfaceSunkenBrush}" CornerRadius="6" Padding="12,10">
+                    <RichTextBox x:Name="BodyBox" IsReadOnly="True" IsDocumentEnabled="True"
+                                 BorderThickness="0" Background="Transparent" Padding="0"
+                                 FontSize="12" VerticalScrollBarVisibility="Auto" MaxHeight="230"
+                                 Foreground="{DynamicResource TextSecondaryBrush}"/>
                 </Border>
 
-                <!-- 底部按钮：左「忽略此版本」，右「暂不 / 前往下载」。
-                     要忽略必须明确点它（以前挂在别处，容易手滑永久屏蔽）。 -->
-                <Grid Margin="0,18,0,0">
+                <!-- 底部：左边一个低调的「不再提示」，右边按主次排「前往下载 / 直接下载」。
+                     关闭窗（右上角 ×）就是「暂不」，不再单放一个重复按钮。 -->
+                <Grid Margin="0,16,0,0">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
-                    <Button Grid.Column="0" Content="忽略此版本" Click="OnIgnoreClick"
-                            AutomationProperties.Name="忽略此版本"
+                    <Button Grid.Column="0" Content="不再提示此版本" Click="OnIgnoreClick"
+                            x:Name="IgnoreBtn"
+                            AutomationProperties.Name="不再提示此版本"
                             Style="{StaticResource GhostButton}"
-                            MinWidth="96" HorizontalAlignment="Left"
-                            ToolTip="之后不再提示这个版本；想恢复：再点一次「检查更新」"/>
-                    <Button Grid.Column="2" Content="暂不" Click="OnCloseClick"
-                            AutomationProperties.Name="暂不更新"
-                            Style="{StaticResource GhostButton}"
-                            MinWidth="84" Margin="0,0,10,0"/>
+                            FontSize="11" Padding="6,4"
+                            Foreground="{DynamicResource TextTertiaryBrush}"
+                            HorizontalAlignment="Left"/>
+                    <Button Grid.Column="2" Content="前往下载" Click="OnOpenPageClick"
+                            x:Name="OpenPageBtn"
+                            AutomationProperties.Name="前往下载更新"
+                            Style="{StaticResource SecondaryButton}"
+                            MinWidth="96" Margin="0,0,10,0"/>
                     <Button Grid.Column="3" Content="直接下载" Click="OnDownloadClick"
                             x:Name="DownloadBtn"
                             AutomationProperties.Name="直接下载新版本"
-                            Style="{StaticResource GhostButton}"
-                            MinWidth="96" Margin="0,0,10,0"
-                            ToolTip="直接下载安装包（zip），下载完解压覆盖旧目录即可"/>
-                    <Button Grid.Column="4" Content="前往下载" Click="OnOpenPageClick"
-                            x:Name="OpenPageBtn"
-                            AutomationProperties.Name="前往下载更新"
-                            Style="{StaticResource GhostButton}"
-                            MinWidth="96" ToolTip="在浏览器里打开 Release 页，下载最新安装包"/>
+                            Style="{StaticResource PrimaryButton}"
+                            MinWidth="96"/>
                 </Grid>
             </StackPanel>
         </StackPanel>

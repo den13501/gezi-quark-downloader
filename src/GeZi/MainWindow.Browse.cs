@@ -2034,19 +2034,58 @@ namespace GeZi
             try
             {
                 if (m == null) return;
-                // 🚨 2026-11-04：不再手写 /1048576.0 —— 统一走 Util.FormatSize（1024 进制）。
-                //   全程序只允许一份字节格式化实现，否则迟早又出现「两处显示不一样」。
-                string size = m.AssetSize > 0
-                    ? "，" + Util.FormatSize(m.AssetSize)
-                    : "";
-                NotifyToast.Show("发现新版本 v" + m.Version,
-                    "打开「关于 → 检查更新」查看更新说明并下载" + size, null);
-                Log("发现新版本 v" + m.Version + "（" + m.TagName + "）— 可在「关于」页点击「检查更新」。");
+                NotifyUpdateToast(m.Version, m.AssetSize);
             }
             catch
             {
                 // 更新提示只是附加通知；气泡或日志失败不影响版本检查结果本身，「关于 → 检查更新」仍可手动看到同一版本信息。
             }
+        }
+
+        /// <summary>本次进程里已经提示过的版本（同一版本不重复弹气泡）。</summary>
+        private string _updateNotifiedVersion;
+
+        /// <summary>
+        /// 启动时先用**落盘的结论**提示一次。
+        ///
+        /// <para>
+        /// 2026-12-06 用户反馈「开了自动检测更新，为什么没有提示」。原因不是检查没跑，而是
+        /// <see cref="UpdateService.ShouldCheck"/> 的 10 分钟节流：重启调试十几分钟内连开两次，
+        /// 第二次直接 return，连一行日志都没有 —— 用户看到的就是"什么都没发生"。
+        /// 结论其实早就存在配置里（<c>UpdateLatestVersion</c>），所以先用它提示，
+        /// 网络请求仍按节流走：查到更新的结论后气泡内容会更完整（带安装包大小）。
+        /// </para>
+        /// </summary>
+        private void NotifyCachedUpdateIfAny()
+        {
+            try
+            {
+                if (_settings == null || !UpdateService.HasUpdate) return;
+                UpdateVersion latest;
+                if (!UpdateVersion.TryParse(_settings.UpdateLatestVersion, out latest) || latest == null) return;
+                if (UpdateService.CurrentVersion != null && latest.CompareTo(UpdateService.CurrentVersion) <= 0) return;
+                NotifyUpdateToast(latest, 0);
+            }
+            catch
+            {
+                // 缓存结论只是启动提示的一条捷径；读不出来就等下面的网络检查，不影响主流程
+            }
+        }
+
+        /// <summary>右下角气泡提示有新版本（同一版本一次进程只弹一次）。</summary>
+        private void NotifyUpdateToast(UpdateVersion version, long assetSize)
+        {
+            if (version == null) return;
+            string key = version.ToString();
+            if (!string.IsNullOrEmpty(key) && key == _updateNotifiedVersion) return;
+            _updateNotifiedVersion = key;
+
+            // 🚨 2026-11-04：不再手写 /1048576.0 —— 统一走 Util.FormatSize（1024 进制）。
+            //   全程序只允许一份字节格式化实现，否则迟早又出现「两处显示不一样」。
+            string size = assetSize > 0 ? "，" + Util.FormatSize(assetSize) : "";
+            NotifyToast.Show("发现新版本 v" + key,
+                "打开「关于 → 检查更新」查看更新说明并下载" + size, null);
+            Log("发现新版本 v" + key + " — 可在「关于」页点击「检查更新」。");
         }
 
 

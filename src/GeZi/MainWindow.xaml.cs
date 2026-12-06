@@ -1055,7 +1055,13 @@ namespace GeZi
                 Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle,
                     new Action(async () =>
                     {
-                        try { await UpdateService.RunStartupCheckAsync(_settings, OnUpdateFound); }
+                        try
+                        {
+                            // 先用落盘结论提示：节流挡的是网络请求，不该把「已知有新版本」一起挡掉
+                            // （2026-12-06 用户反馈：十分钟内重启过一次，就再也没见过更新提示）。
+                            NotifyCachedUpdateIfAny();
+                            await UpdateService.RunStartupCheckAsync(_settings, OnUpdateFound);
+                        }
                         catch (Exception ex)
                         {
                             // 启动检查必须静默（不弹窗，理由见 UpdateService），但要落一条 Detail：
