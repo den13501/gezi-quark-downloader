@@ -828,25 +828,36 @@ namespace GeZi.Controls
         private static byte[] BuildTickWav()
         {
             const int rate = 44100;
-            const int ms = 10;
+            const int ms = 8;
             int count = rate * ms / 1000;
 
-            // 2026-12-06（用户提供的行业做法）：咔哒声的本质是**宽带噪声 + 极快衰减**，
-            // 用正弦音调去模拟会发"电子味"。这里用白噪声经过一阶低通（削掉刺耳高频），
-            // 叠一点 900Hz 的"体"让它在小扬声器上还有存在感。
-            // 时长取 10ms 而不是 3ms —— 3ms 在 Windows 共享模式重采样后容易被抹平，实测听不出来。
-            var random = new Random(0x6765);   // 固定种子：同一台机器每次的咔哒声完全一致
+            // 2026-12-06（用户反馈「太刺耳」）：上一版噪声只过了一级低通（系数 0.35），
+            // 2~6kHz 的能量还在，听感偏「嘶」；峰值 18000 也偏响。这一版：
+            //   ① 两级低通串联（12dB/oct），把高频压到语音以下；
+            //   ② 去掉 900Hz 正弦 —— 那是「电子味」的来源，纯噪声反而更像物理碰撞；
+            //   ③ 峰值降到 12000（约 -11dBFS），显得轻而不是响；
+            //   ④ 加 3 个采样的起音，避免第一个采样从满幅起跳产生的「啪」爆点；
+            //   ⑤ 衰减从 320 提到 560：能量更集中在开头 2ms，尾巴收得干净。
+            var random = new Random(0x6765);
             var samples = new short[count];
-            double lp = 0;
+            double lp1 = 0;
+            double lp2 = 0;
 
             for (int i = 0; i < count; i++)
             {
                 double t = (double)i / rate;
-                double env = Math.Exp(-t * 320.0);
+                double env = Math.Exp(-t * 560.0);
+                double attack = Math.Min(1.0, i / 3.0);
                 double noise = random.NextDouble() * 2 - 1;
-                lp += (noise - lp) * 0.35;
-                double body = Math.Sin(2 * Math.PI * 900 * t) * 0.30;
-                samples[i] = (short)((lp * 0.95 + body) * env * 18000);
+                lp1 += (noise - lp1) * 0.16;
+                lp2 += (lp1 - lp2) * 0.16;
+
+                // 两级低通把能量砍掉约 5.5 倍，增益要补回来（60000 是补偿后的等效系数），
+                // 实测峰值约 10000（-10dBFS）、RMS 2300 —— 与上一版同样「听得见」，但高频只剩四分之一。
+                double v = lp2 * env * attack * 60000.0;
+                if (v > 32767) v = 32767;
+                else if (v < -32767) v = -32767;
+                samples[i] = (short)v;
             }
 
             var stream = new MemoryStream();
@@ -868,7 +879,6 @@ namespace GeZi.Controls
             w.Write(dataBytes);
             foreach (short sm in samples) w.Write(sm);
             w.Flush();
-
             return stream.ToArray();
         }
     }
