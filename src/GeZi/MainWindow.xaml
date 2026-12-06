@@ -2355,18 +2355,16 @@
                                     <StackPanel x:Name="PlayerHddHint" Visibility="Collapsed"
                                                 VerticalAlignment="Center" HorizontalAlignment="Center"
                                                 IsHitTestVisible="False">
-                                        <Grid Width="64" Height="64" HorizontalAlignment="Center">
-                                            <Ellipse Stroke="{DynamicResource TextTertiaryBrush}" StrokeThickness="1"
-                                                     Fill="{DynamicResource SurfaceAltBrush}"/>
-                                            <TextBlock Text="!" FontSize="26" FontWeight="SemiBold"
-                                                       Foreground="{DynamicResource TextTertiaryBrush}"
-                                                       HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                       Margin="1,0,0,0"/>
-                                        </Grid>
+                                        <!-- 2026-12-06（用户要求）：用图标库里现成的 IconInfo（圆环 + 竖线 + 点），
+                                             不再拿 TextBlock 手写一个“!” —— 字体感叹号的重心与细节均不受控。
+                                             与全项目其它卡片同一套线性图标语言（Lucide 风格，24 视图框、描边不拉伸）。 -->
+                                        <Path Data="{StaticResource IconInfo}" Stretch="Uniform"
+                                              Width="56" Height="56" HorizontalAlignment="Center"
+                                              Stroke="{DynamicResource TextTertiaryBrush}" StrokeThickness="1.4"/>
                                         <TextBlock Text="机械硬盘无法支持边下边看"
                                                    FontSize="13" FontWeight="SemiBold"
                                                    Foreground="{DynamicResource TextSecondaryBrush}"
-                                                   HorizontalAlignment="Center" Margin="0,12,0,0"/>
+                                                   HorizontalAlignment="Center" Margin="0,10,0,0"/>
                                     </StackPanel>
                                     </Grid>
 
