@@ -19,6 +19,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -1930,12 +1931,15 @@ namespace GeZi
         /// </summary>
         private async Task ApplyLoginAsync(string cookie, PanKind kind)
         {
+            // 2026-12-06：卡顿排查打点（只写 Detail 日志）
+            var sw = Stopwatch.StartNew();
             try
             {
                 // 新凭证进来了 → **只**作废这一家的实测结果，另外三家的「已登录」保持不动。
                 InvalidatePanLive(kind);
                 var client = new QuarkClient(cookie, kind);
                 var (valid, nick) = await client.ValidateAsync();
+                LogDetail("[耗时] quark.校验 " + sw.ElapsedMilliseconds + "ms"); sw.Restart();
 
                 // ⚠️ account/info 挂在 pan.quark.cn，**.NET 根本连不上**（WAF 按 TLS
                 // ClientHello 的曲线组扩展大小做指纹过滤，SChannel 必然被 RST），
@@ -1947,6 +1951,7 @@ namespace GeZi
                 if (valid)
                 {
                     var resolved = await ResolveAccountInfoAsync(client, cookie, valid, nick);
+                    LogDetail("[耗时] quark.账号信息(含桥) " + sw.ElapsedMilliseconds + "ms"); sw.Restart();
                     valid = resolved.valid;
                     if (!string.IsNullOrEmpty(resolved.nick)) nick = resolved.nick;
                     realAvatar = resolved.avatar;
@@ -2010,10 +2015,12 @@ namespace GeZi
                     // （实测踩到：登录「雨过晴」之后配置里仍是「迅雷用户」）。
                     _settings.CurrentAccountKey = acctKey ?? "";
                     SettingsStore.Save(_settings);
+                    LogDetail("[耗时] quark.写配置 " + sw.ElapsedMilliseconds + "ms"); sw.Restart();
 
                     if (!string.IsNullOrEmpty(acctKey))
                     {
                         AccountStore.Save(acctKey, nick, client.CookieStr, (int)kind);
+                    LogDetail("[耗时] quark.写档案 " + sw.ElapsedMilliseconds + "ms"); sw.Restart();
                     // 账号列表要显示头像：顺手把这次拿到的头像 URL 写进档案（取不到就保持原值）。
                     AccountStore.UpdateAvatar((int)kind, acctKey, realAvatar ?? client.AvatarUrl ?? "");
                         // 这次登录用的账号 = 这家网盘的主账号（同家其余档案自动取消标记）
@@ -2022,6 +2029,7 @@ namespace GeZi
 
                     // 显式传 kind：登录动作的网盘是最权威的事实来源（2026-11-02）。
                     UpdateAccountCard(nick, 0, 0, kind);
+                    LogDetail("[耗时] quark.刷账号卡 " + sw.ElapsedMilliseconds + "ms"); sw.Restart();
                     // 「切换账号」的可见性/文案统一由 SyncLoginPageState 控制
                     // （登录成功 → 显示「切换账号」），这里不再单独设。
                     Log("登录成功: " + nick);
@@ -2036,6 +2044,7 @@ namespace GeZi
                     }
 
                     await RefreshCapacityAsync();
+                    LogDetail("[耗时] quark.容量+目录 " + sw.ElapsedMilliseconds + "ms");
                 }
                 else
                 {
@@ -2125,6 +2134,8 @@ namespace GeZi
         private async Task ApplyProviderLoginAsync(PanKind kind, string credential,
             bool notifyFailure = false)
         {
+            // 2026-12-06：启动卡顿排查用的分段计时（只写 Detail 日志，不影响行为）。
+            var swLogin = Stopwatch.StartNew();
             if (kind != PanKind.Aliyun && kind != PanKind.Xunlei)
             {
                 Log("内部错误：ApplyProviderLoginAsync 只处理阿里/迅雷。");
@@ -2246,6 +2257,9 @@ namespace GeZi
                         new XunleiClient(xunleiToken, xunleiCaptcha, null, xunleiDeviceId));
 
                 var (valid, nick) = await provider.ValidateAsync().ConfigureAwait(true);
+                // 2026-12-06 卡顿排查打点：校验（含必要的换令）耗时
+                LogDetail("[耗时] provider.校验 " + swLogin.ElapsedMilliseconds + "ms");
+                swLogin.Restart();
 
                 // 迅雷：pan_token 只有约两小时寿命。若校验失败但我们手里有 refresh_token，
                 // 就静默换一张新的再试一次 —— 用户不该为"令牌到期"这件事重新登录。
@@ -2515,6 +2529,8 @@ namespace GeZi
                     acctKey = _settings.Who;
                 _settings.CurrentAccountKey = acctKey;
                 SettingsStore.Save(_settings);
+                LogDetail("[耗时] provider.写配置 " + swLogin.ElapsedMilliseconds + "ms");
+                swLogin.Restart();
 
                 if (!string.IsNullOrEmpty(acctKey))
                 {
@@ -2529,6 +2545,8 @@ namespace GeZi
 
                 // 显式传 kind：这里刚登录的是 kind 那家，不能用可变的 _panAccount.ActiveKind。
                 UpdateAccountCard(_settings.Who, 0, 0, kind);
+                LogDetail("[耗时] provider.刷账号卡(含四卡/状态行) " + swLogin.ElapsedMilliseconds + "ms");
+                swLogin.Restart();
                 Log("登录成功: " + _settings.Who + "（" + ActivePanDisplayName + "）");
                 if (kind == PanKind.Aliyun && !string.IsNullOrEmpty(aliyunAt))
                     Log("提示：本次只拿到阿里的短期令牌（无 refresh_token），约两小时后失效，届时需重新登录。");
@@ -2556,6 +2574,7 @@ namespace GeZi
                 }
 
                 await RefreshCapacityAsync();
+                LogDetail("[耗时] provider.容量+目录 " + swLogin.ElapsedMilliseconds + "ms");
             }
             catch (Exception ex)
             {

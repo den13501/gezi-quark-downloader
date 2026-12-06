@@ -105,6 +105,9 @@ namespace GeZi
         protected override void OnClosed(EventArgs e)
         {
             try { _logFlushTimer?.Stop(); } catch { /* 退出路径停日志刷新定时器；停不掉最多多跑一次空回调，进程随即结束。 */ }
+            // 小贴士的 45 秒轮换定时器：主窗生命周期等于进程，这里停掉只是让退出更干净
+            // （托盘常驻路径下窗口不关，不受影响）。
+            try { _tipTimer?.Stop(); } catch { /* 退出路径停小贴士轮换；停不掉只会多跑一次空回调 */ }
             try { _sleepGuardTimer?.Stop(); } catch { /* 退出路径停睡眠守护定时器；后面 SleepGuard.Release() 是独立的，仍会把「阻止睡眠」交还系统。 */ }
             // 释放保活。其实进程退出时线程级状态会自动释放，这里显式写更清楚，
             // 也避免"关窗后进程还活着"的路径（如托盘常驻）把保活留着。
