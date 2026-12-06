@@ -169,6 +169,40 @@ namespace GeZi
             new System.Collections.Generic.HashSet<Window>();
 
 
+        /// <summary>
+        /// 把弹窗高度收到内容的自然高度（不留底部空白）。
+        /// <para>
+        /// 2026-12-06（用户反馈）：连接数弹窗原来写死 268，内容实际只需一百多，
+        /// 「完成」下面就空出一大片。写死高度本来就是坏习惯 ——
+        /// 内容多一行就装不下，少一行就漏白。这里按内容的 DesiredSize 算一次。
+        /// </para>
+        /// <para>
+        /// 必须在 <c>dlg.Content = root</c> 之后、ShowDialog 之前调用。
+        /// width 传窗口宽度（内容宽 = width - 左右 Margin）。
+        /// </para>
+        /// </summary>
+        public static void FitToContent(Window w, FrameworkElement content, double width)
+        {
+            if (w == null || content == null) return;
+            try
+            {
+                double innerWidth = Math.Max(0, width - content.Margin.Left - content.Margin.Right);
+                content.Measure(new Size(innerWidth, double.PositiveInfinity));
+                double h = content.DesiredSize.Height;
+                if (h <= 0) return;
+                double total = Math.Ceiling(h + CaptionHeight);
+
+                // 测量值太小（字体 / 资源尚未应用）就不采用 —— 宁可保留
+                // StyleWindow 给的高度，也不要把弹窗压成一条缝。
+                if (total < 140) return;
+                w.Height = total;
+            }
+            catch
+            {
+                // 测量失败就用 StyleWindow 给的高度，内容被裁切还能看出来，不会静默变成一个空窗。
+            }
+        }
+
         /// <summary>给窗口套上主题：背景色、字体、尺寸习惯。</summary>
         public static void StyleWindow(Window w, double width, double height)
         {

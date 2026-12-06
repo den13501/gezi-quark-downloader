@@ -54,8 +54,11 @@ namespace GeZi.Controls
         private const double ItemHeight = 44;
         private const double ViewHeight = 56;
 
-        private const double CenterFontSize = 22;
-        private const double EdgeFontSize = 12.5;
+        // ⚠️ 所有项字号固定。滚动时**绝不改 FontSize / FontWeight** ——
+        // 改字号会让 TextBlock 重新测量，滚动中每帧全部项重排，直接就是卡的根源。
+        // 「中心大、两侧小」全部用 RenderTransform 的缩放表达（只重绘、不重排），
+        // 字重则在**吸附完成后**才改一次。
+        private const double BaseFontSize = 15;
         private const double SnapDurationMs = 220;
         private const double DragThreshold = 4;
         private const int IdleSnapDelayMs = 120;
@@ -68,7 +71,7 @@ namespace GeZi.Controls
         private readonly List<TextBlock> _itemTexts = new List<TextBlock>();
 
         private readonly DispatcherTimer _idleTimer;
-        private readonly DispatcherTimer _snapTimer;
+        private bool _snapTicking;
 
         private Brush _primaryBrush;
         private Brush _secondaryBrush;
@@ -130,12 +133,6 @@ namespace GeZi.Controls
                 SnapToNearest();
             };
 
-            _snapTimer = new DispatcherTimer(DispatcherPriority.Render)
-            {
-                Interval = TimeSpan.FromMilliseconds(16),
-            };
-            _snapTimer.Tick += OnSnapTick;
-
             _scroll.ScrollChanged += OnScrollChanged;
             _scroll.PreviewMouseLeftButtonDown += OnMouseDown;
             _scroll.PreviewMouseMove += OnMouseMove;
@@ -184,7 +181,7 @@ namespace GeZi.Controls
                     TextAlignment = TextAlignment.Center,
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center,
-                    FontSize = CenterFontSize,
+                    FontSize = BaseFontSize,
                     SnapsToDevicePixels = true,
                 };
 
@@ -334,24 +331,26 @@ namespace GeZi.Controls
                 double d = Math.Abs(itemCenter - center) / Step;
 
                 double opacity = d >= 2.5 ? 0 : Math.Max(0, 1 - 0.40 * d);
-                double scale = d >= 2 ? 0.80 : 1 - 0.10 * d;
-                double fontSize = d >= 2 ? EdgeFontSize : CenterFontSize - 4.75 * d;
+                // 字号基准 15px × 1.45 = 中心约 21.8px，两侧逐降到 0.85（12.8px）。
+                double scale = d >= 2 ? 0.85 : 1.45 - 0.30 * d;
 
                 var border = _itemBorders[i];
                 var text = _itemTexts[i];
 
-                border.Opacity = opacity;
+                if (Math.Abs(border.Opacity - opacity) > 0.005)
+                    border.Opacity = opacity;
 
                 var st = border.RenderTransform as ScaleTransform;
-                if (st != null)
+                if (st != null && Math.Abs(st.ScaleX - scale) > 0.002)
                 {
                     st.ScaleX = scale;
                     st.ScaleY = scale;
                 }
 
-                text.FontSize = Math.Max(11, fontSize);
-                text.FontWeight = d < 0.5 ? FontWeights.SemiBold : FontWeights.Normal;
-                text.Foreground = d < 0.5 ? _primaryBrush : _secondaryBrush;
+                // 只改颜色（重绘不重排）；且只在真正变化时赋值。
+                var brush = d < 0.5 ? _primaryBrush : _secondaryBrush;
+                if (!ReferenceEquals(text.Foreground, brush))
+                    text.Foreground = brush;
             }
         }
 
@@ -383,6 +382,17 @@ namespace GeZi.Controls
         {
             bool changed = index != _selected;
             _selected = index;
+
+            // 字重只在这里改一次（滚动已经停下），不会让拖拽过程重排。
+            if (changed)
+            {
+                for (int i = 0; i < _itemTexts.Count; i++)
+                {
+                    var want = i == index ? FontWeights.SemiBold : FontWeights.Normal;
+                    if (!Equals(_itemTexts[i].FontWeight, want)) _itemTexts[i].FontWeight = want;
+                }
+            }
+
             UpdateVisuals();
             UpdateAutomationValue();
             if (raise && changed)
@@ -393,7 +403,10 @@ namespace GeZi.Controls
         {
             if (double.IsNaN(target) || double.IsInfinity(target)) { done?.Invoke(); return; }
 
-            _snapTimer.Stop();
+            // 打断上一次没跑完的吸附时，它的回调也一并丢掉 ——
+            // 否则新动画跑完时会调到旧回调，把选中项设回上一次的位置。
+            StopSnapTicking();
+            _snapDone = null;
             _snapFrom = _scroll.HorizontalOffset;
             _snapTo = target;
             _snapStart = DateTime.UtcNow;
@@ -411,10 +424,30 @@ namespace GeZi.Controls
                 return;
             }
 
-            _snapTimer.Start();
+            StartSnapTicking();
         }
 
-        private void OnSnapTick(object sender, EventArgs e)
+        /// <summary>
+        /// 用 CompositionTarget.Rendering 而不是 16ms 的 DispatcherTimer 驱动吸附动画。
+        /// Timer 在 WPF 里和渲染不同步，容易出现两帧画在同一帧、
+        /// 或一帧里跳两次 —— 看起来就是“一顿一顿”。Rendering 每一帧只调一次，
+        /// 与显示器刷新同步，吸附才是匀速的。
+        /// </summary>
+        private void StartSnapTicking()
+        {
+            if (_snapTicking) return;
+            _snapTicking = true;
+            CompositionTarget.Rendering += OnSnapFrame;
+        }
+
+        private void StopSnapTicking()
+        {
+            if (!_snapTicking) return;
+            _snapTicking = false;
+            CompositionTarget.Rendering -= OnSnapFrame;
+        }
+
+        private void OnSnapFrame(object sender, EventArgs e)
         {
             double t = (DateTime.UtcNow - _snapStart).TotalMilliseconds / SnapDurationMs;
             if (t >= 1) t = 1;
@@ -430,7 +463,7 @@ namespace GeZi.Controls
 
             if (t >= 1)
             {
-                _snapTimer.Stop();
+                StopSnapTicking();
                 var done = _snapDone;
                 _snapDone = null;
                 done?.Invoke();
@@ -455,13 +488,12 @@ namespace GeZi.Controls
             // 触摸不走自己的拖拽：WPF 把触摸提升成鼠标事件时，
             // 一旦这里 CaptureMouse，ScrollViewer 的 Panning（惯性滑动）就失效了。
             if (e.StylusDevice != null) return;
-            _snapTimer.Stop();
+            StopSnapTicking();
             _idleTimer.Stop();
             _dragStartX = e.GetPosition(_scroll).X;
             _dragStartOffset = _scroll.HorizontalOffset;
             _dragging = false;
             _scroll.CaptureMouse();
-            Focus();
         }
 
         private void OnMouseMove(object sender, MouseEventArgs e)
@@ -472,7 +504,7 @@ namespace GeZi.Controls
             if (!_dragging && Math.Abs(dx) > DragThreshold)
             {
                 _dragging = true;
-                _snapTimer.Stop();
+                StopSnapTicking();
             }
             if (!_dragging) return;
 

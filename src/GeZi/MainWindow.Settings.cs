@@ -691,6 +691,8 @@ namespace GeZi
             };
 
             dlg.Content = root;
+            // 2026-12-06：按内容取高度 —— 写死 268 会在「完成」下面留一大片空白（用户截图指出）。
+            DialogChrome.FitToContent(dlg, root, 420);
             dlg.ShowDialog();
         }
 
