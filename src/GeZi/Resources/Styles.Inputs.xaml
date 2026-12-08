@@ -186,19 +186,23 @@
         <Setter Property="FontSize" Value="13"/>
         <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
         <Setter Property="Background" Value="{DynamicResource SurfaceBrush}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource BorderBrushStrong}"/>
-        <Setter Property="Padding" Value="10,6"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource BorderBrushSoft}"/>
+        <Setter Property="Padding" Value="12,6"/>
         <Setter Property="MinHeight" Value="34"/>
         <Setter Property="VerticalContentAlignment" Value="Center"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ComboBox">
                     <Grid>
+                        <!-- 聚焦环：2px 主色，压在 1px 边框外侧（2026-12-05 现代化）。
+                             只在键盘/点击聚焦时出现，鼠标移开就消失，不做常驻描边。 -->
+                        <Border x:Name="Ring" CornerRadius="11" BorderThickness="2"
+                                BorderBrush="Transparent" IsHitTestVisible="False"/>
                         <Border x:Name="Bd"
                                 Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="1"
-                                CornerRadius="10">
+                                CornerRadius="9">
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
@@ -210,11 +214,13 @@
                                                   Content="{TemplateBinding SelectionBoxItem}"
                                                   ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
                                                   IsHitTestVisible="False"/>
-                                <!-- 下拉箭头 -->
+                                <!-- 箭头：16px 细线 chevron（原来 8px，太弱看不清） -->
                                 <Path Grid.Column="1" Margin="0,0,12,0"
-                                      Data="M0,0 L4,4 L8,0" Stroke="{DynamicResource TextTertiaryBrush}"
-                                      StrokeThickness="1.5" VerticalAlignment="Center"
-                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                      Data="M3,6 L8,11 L13,6"
+                                      Stroke="{DynamicResource TextTertiaryBrush}"
+                                      StrokeThickness="1.6" VerticalAlignment="Center"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      StrokeLineJoin="Round" Width="16" Height="16"/>
                             </Grid>
                         </Border>
                         <ToggleButton Background="Transparent" BorderThickness="0"
@@ -230,15 +236,15 @@
                         <Popup x:Name="PART_Popup" AllowsTransparency="True"
                                Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}"
                                PopupAnimation="Fade" Focusable="False">
+                            <!-- 面板：圆角 12 + 1px 边框 + 6px 内边距。
+                                 🚨 2026-12-05 去掉阴影：WPF 的 DropShadowEffect 按矩形绘制、
+                                 不认 CornerRadius，圆角外侧会露出四个直角阴影（用户截图指出）。
+                                 Fluent 2 的菜单同样只用边框做层次。 -->
                             <Border Background="{DynamicResource SurfaceBrush}"
                                     BorderBrush="{DynamicResource BorderBrushSoft}"
-                                    BorderThickness="1" CornerRadius="10"
+                                    BorderThickness="1" CornerRadius="12"
                                     Margin="0,4,0,0" MinWidth="{TemplateBinding ActualWidth}">
-                                <Border.Effect>
-                                    <DropShadowEffect Color="{DynamicResource ShadowColor}" BlurRadius="16"
-                                                      ShadowDepth="2" Opacity="0.14"/>
-                                </Border.Effect>
-                                <ScrollViewer MaxHeight="260" Margin="4">
+                                <ScrollViewer MaxHeight="260" Margin="6">
                                     <ItemsPresenter/>
                                 </ScrollViewer>
                             </Border>
@@ -247,11 +253,17 @@
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="Bd" Property="BorderBrush"
-                                    Value="{DynamicResource TextTertiaryBrush}"/>
+                                    Value="{DynamicResource BorderBrushStrong}"/>
                         </Trigger>
                         <Trigger Property="IsDropDownOpen" Value="True">
                             <Setter TargetName="Bd" Property="BorderBrush"
-                                    Value="{DynamicResource TextPrimaryBrush}"/>
+                                    Value="{DynamicResource PrimaryBrush}"/>
+                            <Setter TargetName="Ring" Property="BorderBrush"
+                                    Value="{DynamicResource PrimaryBrush}"/>
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                            <Setter TargetName="Ring" Property="BorderBrush"
+                                    Value="{DynamicResource PrimaryBrush}"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -264,23 +276,24 @@
         <Setter Property="FontFamily" Value="{StaticResource AppFontFamily}"/>
         <Setter Property="FontSize" Value="13"/>
         <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
-        <Setter Property="Padding" Value="10,7"/>
+        <Setter Property="Padding" Value="10,6"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ComboBoxItem">
-                    <Border x:Name="Bd" Background="Transparent" CornerRadius="6"
+                    <Border x:Name="Bd" Background="Transparent" CornerRadius="8"
                             Padding="{TemplateBinding Padding}">
                         <ContentPresenter/>
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsHighlighted" Value="True">
                             <Setter TargetName="Bd" Property="Background"
-                                    Value="{DynamicResource SurfaceSunkenBrush}"/>
+                                    Value="{DynamicResource SurfaceAltBrush}"/>
                         </Trigger>
                         <Trigger Property="IsSelected" Value="True">
                             <Setter TargetName="Bd" Property="Background"
-                                    Value="{DynamicResource SurfaceSunkenBrush}"/>
-                            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+                                    Value="{DynamicResource SurfaceAltBrush}"/>
+                            <Setter Property="Foreground" Value="{DynamicResource PrimaryBrush}"/>
+                            <Setter Property="FontWeight" Value="SemiBold"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -291,6 +304,41 @@
     <!-- ============================================================
          复选框
          ============================================================ -->
+    <!-- 四段网盘选择器的单段（2026-12-05）。
+         选中反色：背景 TextPrimaryBrush、文字 SurfaceBrush —— 亮色下黑底白字、
+         暗色下白底深字，两套主题都保证对比；未选中透明，悬停浅底。 -->
+    <Style x:Key="PanThreadSegment" TargetType="RadioButton">
+        <Setter Property="FontFamily" Value="{StaticResource AppFontFamily}"/>
+        <Setter Property="FontSize" Value="12.5"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="Padding" Value="0,6"/>
+        <Setter Property="Margin" Value="1"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="RadioButton">
+                    <Border x:Name="Bd" Background="Transparent" CornerRadius="8"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Bd" Property="Background"
+                                    Value="{DynamicResource SurfaceAltBrush}"/>
+                            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Bd" Property="Background"
+                                    Value="{DynamicResource TextPrimaryBrush}"/>
+                            <Setter Property="Foreground" Value="{DynamicResource SurfaceBrush}"/>
+                            <Setter Property="FontWeight" Value="SemiBold"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <Style x:Key="AppCheckBox" TargetType="CheckBox">
         <Setter Property="FontFamily" Value="{StaticResource AppFontFamily}"/>
         <Setter Property="FontSize" Value="13"/>
@@ -320,6 +368,10 @@
                     </StackPanel>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsChecked" Value="True">
+                            <!-- 2026-12-05（用户第二次确认）：选中态**回到黑色**（TextPrimary）。
+                                 黑色在浅色主题下是 #1A1D23、深色主题下自动变 #E8EAF0（浅），
+                                 勾色 SolidBtnFgBrush 也跟着反转 —— 两套主题下都是"深底浅勾"，
+                                 不需要为暗色单独写一份。 -->
                             <Setter TargetName="Box" Property="Background"
                                     Value="{DynamicResource TextPrimaryBrush}"/>
                             <Setter TargetName="Box" Property="BorderBrush"

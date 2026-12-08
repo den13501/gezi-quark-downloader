@@ -184,10 +184,19 @@
             · 环尾固定在 -50°，环头 -8°，箭尖 -26° —— 三个角度是唯三需要调的参数。 -->
     <Geometry x:Key="IconRefresh">F1 M20.32,10.83 A8.4,8.4 0 1 1 17.4,5.57 L16.24,6.94 A6.6,6.6 0 1 0 18.54,11.08 Z M19.73,8.23 L18.24,4.57 L15.41,7.94 Z</Geometry>
 
+    <!-- 刷新（描边版，Lucide refresh-cw，ISC 许可，24×24 / 2px 描边）。
+         🚨 2026-11-22：上面的 IconRefresh 是**实心**几何（F1 + 闭合环带 + 实心三角），
+         只能上 Fill。任务右键菜单和「刷新中…」的转圈原来都拿它配 Stroke 描边，
+         画出来是实心图形的一圈轮廓 —— 两个箭头变成乱线，用户原话「图标太丑了」。
+         凡是需要描边的场合（菜单图标、旋转 spinner）一律用这个。 -->
+    <Geometry x:Key="IconRefreshStroke">M3,12 A9,9 0 0 1 12,3 A9.75,9.75 0 0 1 18.74,5.74 L21,8 M21,3 V8 H16 M21,12 A9,9 0 0 1 12,21 A9.75,9.75 0 0 1 5.26,18.26 L3,16 M8,16 H3 V21</Geometry>
+
     <!-- 返回上级 -->
     <Geometry x:Key="IconArrowUp">M12,19 V5 M6,11 L12,5 L18,11</Geometry>
 
     <!-- 关闭 -->
+    <!-- 右箭头（Lucide chevron-right）：小贴士卡片右下角「下一条」按钮用。 -->
+    <Geometry x:Key="IconChevronRight">M9,5 L16,12 L9,19</Geometry>
     <Geometry x:Key="IconClose">M6,6 L18,18 M18,6 L6,18</Geometry>
 
     <!-- 最小化 -->
@@ -246,6 +255,11 @@
         可"正在等待扫码"是正常流程，配黄三角会让用户以为程序坏了。
     -->
     <Geometry x:Key="IconInfo">M12,3.5 A8.5,8.5 0 1 1 12,20.5 A8.5,8.5 0 1 1 12,3.5 M12,11 V16.5 M12,7.6 V7.9</Geometry>
+    <!-- 2026-12-06：圆环感叹号。直接取自 Lucide 图标库的 circle-alert（官方几何）：
+         圆径 r=10、竖线 y=8→12、点在 y=16。与本文件其它图标同一视图框（24）。
+         注意：点写成 16→16.01 是为了让它有长度，配合 StrokeStart/EndLineCap=Round
+         才能渲染成一个圆点 —— 没有长度的线段在 WPF 里不会画出任何东西。 -->
+    <Geometry x:Key="IconAlertCircle">M12,2 A10,10 0 1 1 12,22 A10,10 0 1 1 12,2 M12,8 V12 M12,16 V16.01</Geometry>
 
     <!-- 时钟：等待类状态（扫码等待、排队中） -->
     <Geometry x:Key="IconClock">M12,3.5 A8.5,8.5 0 1 1 12,20.5 A8.5,8.5 0 1 1 12,3.5 M12,7.5 V12.3 L15.6,14.4</Geometry>

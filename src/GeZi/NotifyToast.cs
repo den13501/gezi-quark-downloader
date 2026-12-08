@@ -143,6 +143,7 @@ namespace GeZi
             Loaded += (s, e) => DialogChrome.ApplyRoundedCorners(this);
             Closed += (s, e) =>
             {
+                // 气泡关闭时停不掉动画计时器最多多跑一帧，窗口已 Close，不影响下一次提示
                 try { _timer.Stop(); } catch { }
                 if (ReferenceEquals(_current, this)) _current = null;
             };
@@ -155,6 +156,7 @@ namespace GeZi
             {
                 if (_current != null)
                 {
+                    // 关掉上一条气泡失败就放弃（它可能已被用户点掉）：新气泡仍会替换 _current 正常显示
                     try { _current.Close(); } catch { }
                     _current = null;
                 }

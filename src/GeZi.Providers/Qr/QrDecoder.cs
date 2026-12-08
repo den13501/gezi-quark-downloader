@@ -102,7 +102,7 @@ namespace GeZi.Providers.Qr
                 // 位图已经建出来了（只是后续步骤失败）→ 必须自己释放，否则整张图的内存挂着直到 GC。
                 if (bmp != null)
                 {
-                    try { bmp.Dispose(); } catch { }
+                    try { bmp.Dispose(); } catch { /* 解码失败已经带原因返回（Fail），这里只是把可能已建好的位图释放掉；释放失败没有第二种处理方式。 */ }
                     bmp = null;
                 }
                 return Fail("图片读取失败：" + ex.Message);

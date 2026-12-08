@@ -50,6 +50,12 @@ public class TaskStateManagement
     /// </summary>
     public TaskStatus Status { get; private set; } = TaskStatus.Created;
 
+    /// <summary>
+    /// 故障类别（T05）：<see cref="StreamFaultKind.Write"/> / <see cref="StreamFaultKind.FlushTimeout"/> …
+    /// 上层据此决定失败文案与重试策略，不再只有一条笼统的 AggregateException。
+    /// </summary>
+    public StreamFaultKind FaultKind { get; private set; } = StreamFaultKind.None;
+
     public TaskStateManagement(ILogger logger = null)
     {
         Logger = logger;
@@ -59,7 +65,13 @@ public class TaskStateManagement
     internal void CancelState() => Status = TaskStatus.Canceled;
     internal void SetException(Exception exp, [CallerMemberName] string callerName = null)
     {
-        Logger?.LogCritical(exp, $"任务状态记录在 {callerName} 处捕获到异常");
+        SetException(exp, StreamFaultKind.Unknown, callerName);
+    }
+
+    internal void SetException(Exception exp, StreamFaultKind kind, [CallerMemberName] string callerName = null)
+    {
+        Logger?.LogCritical(exp, $"任务状态记录在 {callerName} 处捕获到异常（类别 {kind}）");
+        FaultKind = kind;
         Status = TaskStatus.Faulted;
         _exceptions.Enqueue(exp);
         Exception = new AggregateException(_exceptions);

@@ -42,7 +42,7 @@
                         AutomationProperties.Name="{DynamicResource String.UpdatePromptWindow.CloseBtn.AutomationName.6c14bd7f}"
                         HorizontalAlignment="Right" VerticalAlignment="Center"
                         Margin="0,0,10,0" Width="30" Height="30"
-                        Style="{StaticResource CaptionCloseButton}" ToolTip="{DynamicResource String.UpdatePromptWindow.CloseBtn.ToolTip.6c14bd7f}">
+                        Style="{StaticResource CaptionCloseButton}">
                     <Path Data="{StaticResource IconClose}" Stretch="Uniform" Width="11" Height="11"
                           Stroke="{DynamicResource TextSecondaryBrush}" StrokeThickness="1.8"
                           StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
@@ -72,45 +72,41 @@
                     </Border>
                 </Grid>
 
-                <!-- 更新说明（Release body 原文，只读滚动） -->
+                <!-- 更新说明：Release body 按 Markdown 渲染（标题/列表/引用/代码块），只读可选中复制 -->
                 <TextBlock Text="{DynamicResource String.UpdatePromptWindow.TextBlock.Text.c620214f}" Style="{StaticResource SectionLabel}" Margin="0,14,0,6"/>
-                <Border Background="{DynamicResource SurfaceSunkenBrush}" CornerRadius="6" Padding="10">
-                    <TextBox x:Name="BodyText" IsReadOnly="True" BorderThickness="0"
-                             Background="Transparent" FontSize="11" TextWrapping="Wrap"
-                             VerticalScrollBarVisibility="Auto" MaxHeight="220"
-                             Foreground="{DynamicResource TextSecondaryBrush}"/>
+                <Border Background="{DynamicResource SurfaceSunkenBrush}" CornerRadius="6" Padding="12,10">
+                    <RichTextBox x:Name="BodyBox" IsReadOnly="True" IsDocumentEnabled="True"
+                                 BorderThickness="0" Background="Transparent" Padding="0"
+                                 FontSize="12" VerticalScrollBarVisibility="Auto" MaxHeight="230"
+                                 Foreground="{DynamicResource TextSecondaryBrush}"/>
                 </Border>
 
-                <!-- 底部按钮：左「忽略此版本」，右「暂不 / 前往下载」。
-                     要忽略必须明确点它（以前挂在别处，容易手滑永久屏蔽）。 -->
-                <Grid Margin="0,18,0,0">
+                <!-- 底部：左边一个低调的「不再提示」，右边按主次排「前往下载 / 直接下载」。
+                     关闭窗（右上角 ×）就是「暂不」，不再单放一个重复按钮。 -->
+                <Grid Margin="0,16,0,0">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
-                    <Button Grid.Column="0" Content="{DynamicResource String.UpdatePromptWindow.Button.Content.aebc24a9}" Click="OnIgnoreClick"
-                            AutomationProperties.Name="{DynamicResource String.UpdatePromptWindow.Button.AutomationName.aebc24a9}"
+                    <Button Grid.Column="0" Content="{DynamicResource String.UpdatePromptWindow.IgnoreBtn.Content.a15d97a0}" Click="OnIgnoreClick"
+                            x:Name="IgnoreBtn"
+                            AutomationProperties.Name="{DynamicResource String.UpdatePromptWindow.IgnoreBtn.AutomationName.a15d97a0}"
                             Style="{StaticResource GhostButton}"
-                            MinWidth="96" HorizontalAlignment="Left"
-                            ToolTip="{DynamicResource String.UpdatePromptWindow.Button.ToolTip.36686427}"/>
-                    <Button Grid.Column="2" Content="{DynamicResource String.UpdatePromptWindow.Button.Content.19c717f9}" Click="OnCloseClick"
-                            AutomationProperties.Name="{DynamicResource String.UpdatePromptWindow.Button.AutomationName.994c4d38}"
-                            Style="{StaticResource GhostButton}"
-                            MinWidth="84" Margin="0,0,10,0"/>
+                            FontSize="11" Padding="6,4"
+                            Foreground="{DynamicResource TextTertiaryBrush}"
+                            HorizontalAlignment="Left"/>
+                    <Button Grid.Column="2" Content="{DynamicResource String.UpdatePromptWindow.OpenPageBtn.Content.5916c66d}" Click="OnOpenPageClick"
+                            x:Name="OpenPageBtn"
+                            AutomationProperties.Name="{DynamicResource String.UpdatePromptWindow.OpenPageBtn.AutomationName.6a2c706b}"
+                            Style="{StaticResource SecondaryButton}"
+                            MinWidth="96" Margin="0,0,10,0"/>
                     <Button Grid.Column="3" Content="{DynamicResource String.UpdatePromptWindow.DownloadBtn.Content.031b7e27}" Click="OnDownloadClick"
                             x:Name="DownloadBtn"
                             AutomationProperties.Name="{DynamicResource String.UpdatePromptWindow.DownloadBtn.AutomationName.4ff03d70}"
-                            Style="{StaticResource GhostButton}"
-                            MinWidth="96" Margin="0,0,10,0"
-                            ToolTip="{DynamicResource String.UpdatePromptWindow.DownloadBtn.ToolTip.7ac346c8}"/>
-                    <Button Grid.Column="4" Content="{DynamicResource String.UpdatePromptWindow.OpenPageBtn.Content.5916c66d}" Click="OnOpenPageClick"
-                            x:Name="OpenPageBtn"
-                            AutomationProperties.Name="{DynamicResource String.UpdatePromptWindow.OpenPageBtn.AutomationName.6a2c706b}"
-                            Style="{StaticResource GhostButton}"
-                            MinWidth="96" ToolTip="{DynamicResource String.UpdatePromptWindow.OpenPageBtn.ToolTip.505c77fa}"/>
+                            Style="{StaticResource PrimaryButton}"
+                            MinWidth="96"/>
                 </Grid>
             </StackPanel>
         </StackPanel>

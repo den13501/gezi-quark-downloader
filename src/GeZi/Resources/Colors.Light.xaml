@@ -30,6 +30,10 @@
     <Color x:Key="SurfaceColor">#FFFFFFFF</Color>
     <Color x:Key="SurfaceAltColor">#FFF9FAFC</Color>
     <Color x:Key="SurfaceSunkenColor">#FFF1F3F8</Color>
+    <!-- 弹窗底（浅色）：比 AppBg(#EBEEF5) 亮一档、比 Surface(白) 暗一档。
+         弹窗直接用 AppBg 会和内容底完全同色（看不出边界），
+         用纯白又比整个软件都亮（像另一个窗口）。这个值是两者中间的“纸张”。 -->
+    <Color x:Key="DialogBgColor">#FFF6F8FC</Color>
 
     <!-- ────────── 实心主按钮（2026-10-14 去蓝新增）
          浅色主题：深灰底 + 白字。刻意用中性深灰而非品牌蓝（参考 Motrix：全站零彩色）。
@@ -37,6 +41,11 @@
             所以这里单独开一对**主题安全**的令牌：两套主题各自给出合适的底/字。 -->
     <Color x:Key="SolidBtnBgColor">#FF1F2430</Color>
     <Color x:Key="SolidBtnFgColor">#FFFFFFFF</Color>
+
+    <!-- 2026-12-06：速度档位「标准」的滑块底色。
+         抽成主题令牌是为了让它像链接池开关一样**瞬时跟随换肤**，
+         而不是等代码回调再赋值（那会在主题扩散动画中间露出旧颜色）。 -->
+    <Color x:Key="SpeedStandardThumbColor">#FFFFFFFF</Color>
 
     <!-- ────────── 主色（靛蓝，全应用唯一强调色） -->
     <Color x:Key="PrimaryColor">#FF4F6BED</Color>

@@ -65,7 +65,16 @@ namespace GeZi.DownloadEngine.Planning
         /// <param name="total">文件总字节数。</param>
         /// <param name="threads">用户请求的并发数（会被 <see cref="MaxRealConcurrency"/> 夹取）。</param>
         /// <returns>按起点升序、首尾相接、完整覆盖 [0, total-1] 的区间列表。</returns>
-        public static List<(long Start, long End)> Split(long total, int threads)
+        /// <param name="zoomHead">
+        /// 是否按并发缩放头部片长。**只有顺序写传 true**；共写、老引擎一律传 false，
+        /// 拿到的片表与 2026-10-13 的规则逐字节相同（共写模式完全不受影响）。
+        /// </param>
+        /// <param name="seqMaxSegBytes">
+        /// 顺序写时的片长上限（字节），由落盘层的重排窗口除以并发得出；0 表示不限。
+        /// **只有 <paramref name="zoomHead"/> 为 true 时才生效**，共写永远传 0。
+        /// </param>
+        public static List<(long Start, long End)> Split(long total, int threads,
+            bool zoomHead = false, long seqMaxSegBytes = 0)
         {
             if (total <= 0)
                 return new List<(long, long)>();
@@ -121,6 +130,21 @@ namespace GeZi.DownloadEngine.Planning
             if (seg < 1) seg = 1;
             if (seg < minSegBytes) seg = minSegBytes;
             if (seg > maxSegBytes) seg = maxSegBytes;
+
+            // 🚨🚨 2026-11-22：顺序写的片长必须装得进重排窗口。
+            //
+            //   在飞字节 ≈ 并发 × 片长，而顺序写的窗口是硬上限（超出的 worker 会阻塞在
+            //   背压里干等，不会像共写那样照收）。实测 13.8GB / 512 路：片长 3.21MB，
+            //   512 路在飞需要 1645MB，窗口只有 128MB → 只装得下 40 片 → 有效并发 40 路
+            //   → 1.47 MB/s。片长压到「窗口 ÷ 并发」后，窗口刚好容下全部并发。
+            //   ⚠️ 128KB 的硬底线优先（见 minSegBytes 注释）：并发高到窗口连 128KB × N
+            //   都装不下时，宁可有效并发低于目标并发，也不把片切到握手开销吃掉净收益。
+            //   ⚠️ 共写（zoomHead=false）永远不传这个值，片表逐字节不变。
+            if (zoomHead && seqMaxSegBytes > 0 && seg > seqMaxSegBytes)
+            {
+                seg = seqMaxSegBytes;
+                if (seg < minSegBytes) seg = minSegBytes;
+            }
             if (seg < 1) seg = 1;
 
             // 片数由「片长覆盖整个文件」自然得出 —— 这里**不做任何反向夹取**。
@@ -165,11 +189,41 @@ namespace GeZi.DownloadEngine.Planning
             if (total >= HeadZoneMinTotal)
             {
                 long headZone = Math.Min(HeadZoneBytes, total / 4);
-                long headParts = headZone / HeadSegBytes;
-                if (headParts > HeadMaxParts) headParts = HeadMaxParts;
+
+                // 🚨 2026-11-22：头部片长原来是写死的 1MB（HeadSegBytes），那是 16~64 并发
+                //   年代定下来的值。并发上到 512 之后，1MB 的头片在「总带宽 ÷ 并发」下要
+                //   二三十秒才下得完 —— 而顺序写的前缀必须等头片完成才能推进，于是界面
+                //   全程停在几%，最后一秒跳到 100%（实测 117MB / 512 路：3.9% → 6.3% → 19% → 100%）。
+                //   顺序写改成按并发缩放：并发越高片越小，保证每片几秒内完成。
+                //   ⚠️ 共写不传 zoomHead，走的还是下面那条原路径，一个字节都没变。
+                long headSeg = HeadSegBytes;
+                long headParts;
+                if (zoomHead)
+                {
+                    // 头片数 = 并发数（封顶 512），片长由「头区 ÷ 片数」得出并夹在 32KB~1MB。
+                    // 32KB 下限：再小的话握手/TLS 开销会吃掉可观比例；
+                    // 1MB 上限：并发很低时不要比原来的规则更碎。
+                    const long MinHeadSegBytes = 32L * 1024;
+                    long zoomParts = eff;
+                    if (zoomParts > 512) zoomParts = 512;
+                    if (zoomParts < 2) zoomParts = 2;
+
+                    headSeg = headZone / zoomParts;
+                    if (headSeg < MinHeadSegBytes) headSeg = MinHeadSegBytes;
+                    if (headSeg > HeadSegBytes) headSeg = HeadSegBytes;
+
+                    headParts = headZone / headSeg;
+                    if (headParts > zoomParts) headParts = zoomParts;
+                    if (headParts < 2) headParts = 2;
+                }
+                else
+                {
+                    headParts = headZone / headSeg;
+                    if (headParts > HeadMaxParts) headParts = HeadMaxParts;
+                }
 
                 // 至少 2 片才有并行意义；剩余部分还要够切（否则不如不分）
-                long headEnd = headParts * HeadSegBytes - 1;
+                long headEnd = headParts * headSeg - 1;
                 long remainTotal = total - (headEnd + 1);
                 if (headParts >= 2 && remainTotal >= minSegBytes)
                 {
@@ -191,8 +245,8 @@ namespace GeZi.DownloadEngine.Planning
                     long s = 0;
                     for (long i = 0; i < headParts; i++)
                     {
-                        v.Add((s, s + HeadSegBytes - 1));
-                        s += HeadSegBytes;
+                        v.Add((s, s + headSeg - 1));
+                        s += headSeg;
                     }
                     // 中后部：从 headEnd+1 起按 midSeg 连续切，最后一片吃到 total-1。
                     // 用 while 而不是 for(nMid) —— 片数由覆盖关系自然决定，
@@ -203,10 +257,14 @@ namespace GeZi.DownloadEngine.Planning
                         v.Add((s, e));
                         s = e + 1;
                     }
+                    // 开发期不变量（T39）：头部变长切片是历史上最容易切漏尾部的分支，
+                    // 这里每次 DEBUG 跑都验一遍。Release 下这一行不存在（[Conditional("DEBUG")]）。
+                    ChunkPlanInvariants.EnsureValid("ChunkSplitter.Split(头部变长)", total, 0, v);
                     return v;
                 }
             }
 
+            ChunkPlanInvariants.EnsureValid("ChunkSplitter.Split", total, 0, parts);
             return parts;
         }
     }

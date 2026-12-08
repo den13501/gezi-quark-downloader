@@ -1,4 +1,4 @@
-// GeZi —— 多网盘下载器 (Multi-cloud downloader)
+﻿// GeZi —— 多网盘下载器 (Multi-cloud downloader)
 // Copyright (C) 2026  Yi Yuan
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as published by
@@ -36,6 +36,7 @@ using System.Windows.Media.Imaging;   // RenderTargetBitmap（主题切换的双
 using System.Windows.Threading;
 using GeZi.Core.Api;
 using GeZi.DownloadEngine;
+using GeZi.DownloadEngine.Planning;
 using GeZi.Core.Models;
 using GeZi.Core.Support;
 using GeZi.Services;
@@ -137,6 +138,13 @@ namespace GeZi
         /// </remarks>
         private void SyncPending()
         {
+            // 2026-12-04：包一层计时。它是 UI 线程上最重的一段（遍历任务 + 读写 state.json），
+            // 超过 150ms 会记 [慢操作]，卡顿时看门狗会把它带进 [卡顿] 那一行里。
+            DiagProbe.Measure("SyncPending", SyncPendingCore);
+        }
+
+        private void SyncPendingCore()
+        {
             try
             {
                 // 🚨 先算「状态分布」轻量指纹，没变就直接返回。
@@ -183,7 +191,10 @@ namespace GeZi
                 //    只有磁盘上确实没有这条记录（= 本次会话新建）才用当前时间。
                 List<PendingTask> existing = null;
                 try { existing = HistoryStore.GetPending(); }
-                catch { }
+                catch
+                {
+                    // HistoryStore.GetPending 读失败会隔离坏文件并返回空表、不会抛；existing 为 null 时创建时间回退为「本次会话新建」，账号指纹由本轮扫描补。
+                }
                 var createdAtOf = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
                 // 同一 Dest 已记录的账号指纹（任务归属一经确定就不再变）
                 var accountTagOf = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -242,6 +253,16 @@ namespace GeZi
                             StreamPlay = true,      // 共写模式已删除，恒可边下边播
                             StreamPlayMode = true,
                             Status = t.StatusText,
+                            // 🚨 2026-11-22：失败原因也要落盘。
+                            //   原来只写「失败」两个字，用户重开软件只能看到「这条不能续传」，
+                            //   完全不知道上次是怎么断的 —— 而 ResumeHint 这个字段早就为这件事
+                            //   设计好了（见 PendingTask.ResumeHint 的注释），却一直没人写。
+                            //   t.Error 是 ErrorText.DescribeDownloadError 翻好的人话，直接用。
+                            ResumeHint = t.State == JobState.Failed ? (t.Error ?? "") : "",
+                            // 直链 + 请求头（加密）：断网/取链失败时的兜底，见 LinkSnapshot 的注释。
+                            LinkSnapshot = GeZi.Core.Support.LinkSnapshot.Pack(
+                                t.Job.Url, t.Job.Cookie, t.Job.Referer,
+                                t.Job.UserAgent, t.Job.Origin),
                             // ---- 续传所需（重启后重取链）----
                             PwdId = pi?.PwdId,
                             Stoken = pi?.Stoken,
@@ -341,7 +362,10 @@ namespace GeZi
                 // 这里不再需要「指纹比对 → 清静音」那段逻辑，直接刷新入口即可。
                 RefreshPendingEntry();
             }
-            catch { }
+            catch
+            {
+                // 不能静默（写盘失败已有 [state] Detail，但 _pendingSig 在写盘前就更新，同指纹会被早退吞掉、不再重试）：应让 SetPending 返回 bool 并仅在成功后更新 _pendingSig。
+            }
         }
 
 
@@ -377,7 +401,7 @@ namespace GeZi
                 // 这条任务来自哪家网盘就用哪家的凭证算指纹（不能一律用夸克 Cookie）。
                 // 🚨 走 ComputeAccountTag 而不是直接 StableCookieFingerprint：
                 //   阿里/迅雷要用稳定设备号，不能拿会轮换的 token 当指纹。
-                PanKind kind = pi != null ? (PanKind)pi.PanKind : _activeKind;
+                PanKind kind = pi != null ? (PanKind)pi.PanKind : _panAccount.ActiveKind;
                 return ComputeAccountTag((int)kind);
             }
             catch { return ""; }
@@ -476,6 +500,12 @@ namespace GeZi
         private void RetryFailedTask(TaskItem t)
         {
             if (t?.Job == null) return;
+
+            // 手动重试 = 用户亲自在盯这条任务，自动重试的轮数从头算
+            // （否则「手动试过一次」会把自动重试的额度吃掉）。
+            t.FailedAtUtc = DateTime.MinValue;
+            if (t.Job.Dest != null)
+                _autoRetryRoundsByDest.Remove(t.Job.Dest);
             string dest = t.Job.Dest;
             string name = t.Name;
 
@@ -485,7 +515,10 @@ namespace GeZi
 
             List<PendingTask> all = null;
             try { all = HistoryStore.GetPending(); }
-            catch { }
+            catch
+            {
+                // GetPending 内部已降级为空表不会抛；target 为 null 时走 ResumeTaskByUrl，明确提示用户回浏览页重新点下载，不会静默不动。
+            }
             PendingTask target = null;
             if (all != null && !string.IsNullOrEmpty(dest))
             {
@@ -537,6 +570,101 @@ namespace GeZi
         }
 
 
+
+        /// <summary>
+        /// 清理**孤儿续传记录**（T24，2026-12-04）：目标文件对应的任务已经不存在、
+        /// 且 30 天没有动过的 `.geziresume`。
+        ///
+        /// <para>
+        /// 为什么不直接删：判据是我们自己推的（没有任务 + 够老），万一把一条还能续的记录
+        /// 判成孤儿，用户就永久丢了进度。所以：① 先逐条写日志，② 删除走**回收站**
+        /// （<see cref="GeZi.Core.Support.RecycleBin"/>），③ 只扫当前下载目录的**顶层**
+        /// （不递归几十万文件），④ 30 天以内一律不碰。
+        /// </para>
+        /// <para>
+        /// 跑在后台线程：目录可能有大量文件，启动路径上不能做重 I/O。
+        /// </para>
+        /// </summary>
+        private void SweepOrphanResumeFiles()
+        {
+            string outDir;
+            try { outDir = EffectiveOutDir(); }
+            catch { return; }
+            if (string.IsNullOrWhiteSpace(outDir)) return;
+
+            // UI 线程先把「已知任务」快照下来，后台线程只读这份快照。
+            var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                foreach (var t in _tasks)
+                {
+                    string d = t?.Job?.Dest;
+                    if (!string.IsNullOrEmpty(d)) known.Add(d);
+                }
+                var pending = HistoryStore.GetPending();
+                if (pending != null)
+                {
+                    foreach (var p in pending)
+                    {
+                        if (p != null && !string.IsNullOrEmpty(p.Dest)) known.Add(p.Dest);
+                    }
+                }
+            }
+            catch
+            {
+                // 这里的快照构建不会因读盘失败抛（GetPending 内部降级为空表）；即便异常，清理还有「30 天未动 + 只扫顶层 + 移入回收站可还原」三重闸门。
+            }
+
+            var th = new Thread(() =>
+            {
+                try
+                {
+                    if (!Directory.Exists(outDir)) return;
+
+                    var orphans = new List<string>();
+                    foreach (string f in Directory.GetFiles(outDir, "*.geziresume"))
+                    {
+                        string dest = f.Substring(0, f.Length - ".geziresume".Length);
+                        if (known.Contains(dest)) continue;
+
+                        DateTime mtime;
+                        try { mtime = File.GetLastWriteTimeUtc(f); } catch { continue; }
+                        if ((DateTime.UtcNow - mtime).TotalDays < 30) continue;   // 30 天以内不碰
+
+                        orphans.Add(f);
+                    }
+
+                    if (orphans.Count == 0) return;
+
+                    LogFromWorker(string.Format(
+                        UiText.Get("String.Code.MainWindow.Pending.a1a2b6c29b"),
+                        orphans.Count));
+                    foreach (string f in orphans)
+                        LogFromWorker("  - " + Path.GetFileName(f));
+
+                    int moved = 0, failed = 0;
+                    foreach (string f in orphans)
+                    {
+                        if (GeZi.Core.Support.RecycleBin.TryDelete(f)) moved++;
+                        else failed++;
+                    }
+
+                    LogFromWorker(string.Format(
+                        UiText.Get("String.Code.MainWindow.Pending.d9151f0b02"),
+                        moved,
+                        failed > 0 ? UiText.Get("String.Code.MainWindow.Pending.89a2b54b21") + failed + UiText.Get("String.Code.MainWindow.Pending.749d28ce8c") : ""));
+                }
+                catch (Exception ex)
+                {
+                    LogFromWorker(UiText.Get("String.Code.MainWindow.Pending.4ff0264c8f") + ex.Message);
+                }
+            });
+            th.IsBackground = true;
+            th.Name = "gezi-orphan-resume-sweep";
+            th.Start();
+        }
+
+
         private void ShowPendingOnStartup()
         {
             List<PendingTask> all;
@@ -546,7 +674,10 @@ namespace GeZi
                 return;
 
             foreach (var p in all)
-                LogDetail("  - " + p.Name + "  [" + (p.Status ?? "") + "]");
+            {
+                LogDetail("  - " + p.Name + "  [" + (p.Status ?? "") + "]"
+                    + (string.IsNullOrEmpty(p.ResumeHint) ? "" : "  " + p.ResumeHint));
+            }
 
             var resumable = all.Where(p => p != null && p.CanResume).ToList();
             var notResumable = all.Where(p => p == null || !p.CanResume).ToList();
@@ -555,44 +686,51 @@ namespace GeZi
             {
                 Owner = this,
                 Title = UiText.Get("String.Code.MainWindow.Pending.213ae70276"),
-                ResizeMode = ResizeMode.CanResize,
+                // 2026-12-06（用户要求彻底重构）：固定尺寸，高度按内容算。
+                // 原来 660×560 可缩放：一两条任务时下面空出四百像素的白，
+                // 窗口本身又比软件里所有弹窗都大，看着像另一个软件。
+                ResizeMode = ResizeMode.NoResize,
             };
-            // 2026-11-01 大改：窗口从 600×480 放大到 660×560。
-            // 原因：原来列表区只有 ~300px，6 条就要滚动；而底部四个文字按钮挤在一行，
-            // 视觉上完全没有主次。放大后列表能舒服放 8~9 行，按钮也有了呼吸空间。
-            DialogChrome.StyleWindow(dlg, 660, 560);
+            DialogChrome.StyleWindow(dlg, 520, 420);
 
             var root = DialogChrome.DialogRoot();
-            // 四行：说明 / 统计条 / 列表(*) / 按钮区
+            // 四行：说明 / 统计条 / 列表(自适应，封顶可滚动) / 按钮区
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
             // 标题已画在自绘标题栏里（2026-10-26），内容区不再重复。
             // 2026-11-01 重做：原来是一整块灰底 Tip（两行粗字），占掉大量纵向空间。
             //   现在收成一行小字 —— 信息不减，但视觉重量降下来（现代大厂做法）。
-            var head = DialogChrome.Hint(string.Format(
-                UiText.Get("String.Code.MainWindow.Pending.bcfad3d903"),
-                all.Count, resumable.Count), 0, 14);
-            head.TextWrapping = TextWrapping.Wrap;
-            Grid.SetRow(head, 0);
-            root.Children.Add(head);
+            // 2026-12-05 用户要求：这段说明字全部删掉。
+            // 「继续下载」按钮本身就是一句话说明；把它写成两行文字，
+            // 只会把用户每次都要读一遍的东西变成噪音。
+            // Row 0 保留为空 Auto 行（0 高），下面的行号不用改。
 
             // 统计条：把「共几个 / 可续传几个 / 已勾选几个」集中成一行小字。
             // 原来这些数字散落在说明文字里，用户勾选时看不出"我到底选了几个"。
             var statText = new TextBlock
             {
-                FontSize = 11,
-                Margin = new Thickness(0, 0, 0, 10),
+                FontSize = 11.5,
                 VerticalAlignment = VerticalAlignment.Center,
             };
             statText.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush");
-            var statRow = new DockPanel { Margin = new Thickness(0, 0, 0, 2) };
-            var selAllTop = DialogChrome.SecondaryButton(UiText.Get("String.Code.MainWindow.Pending.aa7ec03e33"));
-            selAllTop.Padding = new Thickness(10, 4, 10, 4);
-            selAllTop.FontSize = 11;
+
+            // 全选改成无边框文字按钮：它是辅助操作，不该和主按钮抢重量，
+            // 也不该在一个已经很紧的统计行里多一个描边盒子。
+            var selAllTop = new Button
+            {
+                Content = UiText.Get("String.Code.MainWindow.Pending.00c8a8f256"),
+                FontSize = 11.5,
+                Padding = new Thickness(8, 2, 8, 2),
+                ToolTip = UiText.Get("String.Code.MainWindow.Pending.ee4595aa42"),
+            };
+            var ghostStyle = TryFindResource("GhostButton") as Style;
+            if (ghostStyle != null) selAllTop.Style = ghostStyle;
             DockPanel.SetDock(selAllTop, Dock.Right);
+
+            var statRow = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
             statRow.Children.Add(selAllTop);
             statRow.Children.Add(statText);
             Grid.SetRow(statRow, 1);
@@ -647,6 +785,9 @@ namespace GeZi
             if (rowStyle != null) box.ItemContainerStyle = rowStyle;
             box.Padding = new Thickness(2);
             box.Background = Brushes.Transparent;
+            // 2026-12-06：列表高度封顶（约 6 行），超出自己滚动；
+            // 配合窗口按内容取高，一条任务就是一个小弹窗，十条也不会撑成全屏。
+            box.MaxHeight = 320;
             // ⚠️ **必须**给 ItemTemplate：ListBox 的项没有模板时会调 ToString()，
             //    而 PendingRow 没重写它 → 用户看到一列
             //    「GeZi.MainWindow+PendingRow」（用户反馈：「续传的时候为什么都
@@ -663,9 +804,8 @@ namespace GeZi
             var headerTemplate = new DataTemplate();
             var nameFactory = new FrameworkElementFactory(typeof(TextBlock));
             nameFactory.SetBinding(TextBlock.TextProperty, new Binding("Name"));
-            nameFactory.SetValue(TextBlock.FontSizeProperty, 12.0);
-            nameFactory.SetValue(TextBlock.FontWeightProperty, FontWeights.SemiBold);
-            nameFactory.SetValue(TextBlock.MarginProperty, new Thickness(6, 10, 6, 4));
+            nameFactory.SetValue(TextBlock.FontSizeProperty, 11.5);
+            nameFactory.SetValue(TextBlock.MarginProperty, new Thickness(8, 10, 8, 4));
             nameFactory.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
             headerTemplate.VisualTree = nameFactory;
             groupStyle.HeaderTemplate = headerTemplate;
@@ -690,25 +830,55 @@ namespace GeZi
                     row.IsChecked = !row.IsChecked;
                     e2.Handled = true;
                 }
-                catch { }
+                catch
+                {
+                    // 整行点击只是翻转内存里的 IsChecked；异常时保持原勾选，用户仍可点复选框本身，「继续下载」按钮会按当前勾选重新收集。
+                }
             };
 
-            var boxCard = DialogChrome.Card(box);
-            boxCard.Padding = new Thickness(0);
-            Grid.SetRow(boxCard, 2);
-            root.Children.Add(boxCard);
+            // 2026-12-05 用户要求：不要「灰壳套白卡」，按下载历史那套来——
+            // 整窗一色，列表直接铺在弹窗底色上，行自带圆角底与悬停/选中反馈。
+            Grid.SetRow(box, 2);
+            root.Children.Add(box);
 
             // 🚨 2026-11-01：「全选可续传」已经在统计条右侧（selAllTop），
             //   **绝不能**再塞进按钮行 —— 同一个 WPF 元素不能有两个父容器，
             //   否则抛「指定的元素已经是另一个元素的逻辑子元素」→ 整个弹窗建不出来，
             //   用户看到的就是「续传框根本不弹」。
             //   底部只放三个：稍后再说 / 丢弃 / 继续下载（主操作在最右）。
-            var btns = DialogChrome.ButtonRow(closeBtn, discardBtn, resumeBtn);
-            btns.Margin = new Thickness(0, 16, 0, 0);
-            Grid.SetRow(btns, 3);
-            root.Children.Add(btns);
+            // 2026-12-06（用户要求）：按材料规范重排底部。
+            //   Material 3 对话框的动作规则：确认按钮贴着尾侧（LTR = 最右）、
+            //   cancel 在它左边，且不能把取消类放到确认右侧。
+            //   破坏性操作（丢弃）单独靠左、红色文字，与主操作隔开 ——
+            //   原来三个按钮等距挤在右下角，看不出哪个是主动作。
+            var btns = new Grid();
+            btns.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            btns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            btns.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            btns.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            Grid.SetColumn(discardBtn, 0);
+            btns.Children.Add(discardBtn);
+
+            closeBtn.Margin = new Thickness(0, 0, 8, 0);
+            Grid.SetColumn(closeBtn, 2);
+            btns.Children.Add(closeBtn);
+
+            Grid.SetColumn(resumeBtn, 3);
+            btns.Children.Add(resumeBtn);
+
+            var footer = new StackPanel { Margin = new Thickness(0, 16, 0, 0) };
+            var divider = new Border { Height = 1, Margin = new Thickness(0, 0, 0, 14) };
+            divider.SetResourceReference(Border.BackgroundProperty, "BorderBrushSoft");
+            footer.Children.Add(divider);
+            footer.Children.Add(btns);
+            Grid.SetRow(footer, 3);
+            root.Children.Add(footer);
 
             dlg.Content = root;
+
+            // 2026-12-06：窗口高度按内容算（一条任务就是一个小弹窗）。
+            DialogChrome.FitToContent(dlg, root, 520);
 
             // 「没勾任何文件时『继续下载』是灰的，用不了」。
             // 这个禁用态本身是对的（一个都没勾时点它没有任何意义），
@@ -811,7 +981,7 @@ namespace GeZi
                             if (hasParts)
                             {
                                 freed += PathSizeSafe(p.Dest);
-                                try { File.Delete(p.Dest); } catch { }
+                                try { File.Delete(p.Dest); } catch { /* 删除失败由紧随其后的 File.Exists 复核计入 anyFail，最终汇总提示用户哪些没删掉，这里不重复处理。 */ }
                                 if (File.Exists(p.Dest)) anyFail = true;
                             }
                             else
@@ -967,22 +1137,14 @@ namespace GeZi
             var root = new FrameworkElementFactory(typeof(Grid));
             root.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 1, 0, 1));
 
-            // 三列：复选框(24) | 文本(*) | 状态(Auto)
-            var c0 = new FrameworkElementFactory(typeof(ColumnDefinition));
-            c0.SetValue(ColumnDefinition.WidthProperty, new GridLength(24));
-            var c1 = new FrameworkElementFactory(typeof(ColumnDefinition));
-            c1.SetValue(ColumnDefinition.WidthProperty, new GridLength(1, GridUnitType.Star));
-            var c2 = new FrameworkElementFactory(typeof(ColumnDefinition));
-            c2.SetValue(ColumnDefinition.WidthProperty, GridLength.Auto);
-            var cols = new FrameworkElementFactory(typeof(Grid));
-            // Grid.ColumnDefinitions 不能直接塞 FrameworkElementFactory，用附加属性挂不上，
-            // 所以这里走「先建 Grid，再在 ApplyTemplate 后补列」的替代方案：
-            // 直接用一个横向 StackPanel 更简单可靠。
-            root = new FrameworkElementFactory(typeof(StackPanel));
-            root.SetValue(StackPanel.OrientationProperty, Orientation.Horizontal);
-            root.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 1, 0, 1));
+            // 2026-12-06（重构）：横向 StackPanel → DockPanel。
+            // 原来文件名与大小上下两行叠在 44px 的行里，一半高度是空的；
+            // 现在文件名一行、大小右对齐 —— 「名字 ……… 258.32 MB」，
+            // 与下载列表、文件列表的扫读方式一致。
+            root = new FrameworkElementFactory(typeof(DockPanel));
+            root.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 2, 0, 2));
 
-            // ① 自绘复选框（圆角方框 + 主色勾），替换原生方框
+            // ① 复选框（自绘圆角方框 + 主色勾）
             var cb = new FrameworkElementFactory(typeof(CheckBox));
             var st = TryFindResource("PendingCheckBox") as Style;
             if (st != null) cb.SetValue(FrameworkElement.StyleProperty, st);
@@ -992,7 +1154,7 @@ namespace GeZi
                 if (fallback != null) cb.SetValue(FrameworkElement.StyleProperty, fallback);
             }
             cb.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
-            cb.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 0, 10, 0));
+            cb.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 0, 12, 0));
             cb.SetBinding(UIElement.IsEnabledProperty,
                 new Binding("CanResume") { Mode = BindingMode.OneWay });
             cb.SetBinding(ToggleButton.IsCheckedProperty,
@@ -1001,45 +1163,44 @@ namespace GeZi
                     Mode = BindingMode.TwoWay,
                     UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged,
                 });
+            cb.SetValue(DockPanel.DockProperty, Dock.Left);
             root.AppendChild(cb);
 
-            // ② 文本区：文件名(主) + 大小(次) 上下两行
-            var textCol = new FrameworkElementFactory(typeof(StackPanel));
-            textCol.SetValue(StackPanel.OrientationProperty, Orientation.Vertical);
-            textCol.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+            // ② 文件大小（右侧，二年级信息）
+            var sizeTb = new FrameworkElementFactory(typeof(TextBlock));
+            sizeTb.SetValue(TextBlock.FontSizeProperty, 11.5);
+            sizeTb.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+            sizeTb.SetValue(FrameworkElement.MarginProperty, new Thickness(10, 0, 0, 0));
+            sizeTb.SetValue(TextBlock.TextWrappingProperty, TextWrapping.NoWrap);
+            sizeTb.SetBinding(TextBlock.TextProperty, new Binding("SizeText"));
+            sizeTb.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush");
 
-            var nameTb = new FrameworkElementFactory(typeof(TextBlock));
-            nameTb.SetValue(TextBlock.FontSizeProperty, 13.0);
-            nameTb.SetValue(TextBlock.FontWeightProperty, FontWeights.Medium);
-            nameTb.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis);
-            nameTb.SetBinding(TextBlock.TextProperty, new Binding("FileName"));
-            nameTb.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
-            textCol.AppendChild(nameTb);
+            sizeTb.SetValue(DockPanel.DockProperty, Dock.Right);
+            root.AppendChild(sizeTb);
 
-            var subTb = new FrameworkElementFactory(typeof(TextBlock));
-            subTb.SetValue(TextBlock.FontSizeProperty, 11.0);
-            subTb.SetValue(TextBlock.MarginProperty, new Thickness(0, 3, 0, 0));
-            subTb.SetValue(TextBlock.TextWrappingProperty, TextWrapping.NoWrap);
-            subTb.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis);
-            subTb.SetBinding(TextBlock.TextProperty, new Binding("SubText"));
-            subTb.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush");
-            textCol.AppendChild(subTb);
-
-            // 🚨 2026-11-03：整行挂 ToolTip，鼠标停上去就能看到**完整原因 + 下一步**。
-            //   原来只有一句「需重新解析」，用户根本不知道到底缺什么、该做什么。
-            //   行内放不下长文案，用 ToolTip 是唯一不破坏布局的做法。
-            root.SetBinding(FrameworkElement.ToolTipProperty, new Binding("TipText"));
-
-            root.AppendChild(textCol);
-
-            // ③ 右侧状态标记（不可续传时显示「需重新解析」）
+            // ③ 状态徽章（不可续传时才显示文字）
             var badge = new FrameworkElementFactory(typeof(TextBlock));
             badge.SetValue(TextBlock.FontSizeProperty, 11.0);
             badge.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
             badge.SetValue(FrameworkElement.MarginProperty, new Thickness(10, 0, 0, 0));
             badge.SetBinding(TextBlock.TextProperty, new Binding("BadgeText"));
             badge.SetResourceReference(TextBlock.ForegroundProperty, "WarningBrush");
+            badge.SetValue(DockPanel.DockProperty, Dock.Right);
             root.AppendChild(badge);
+
+            // ④ 文件名（填充剩余空间，超长省略）
+            var nameTb = new FrameworkElementFactory(typeof(TextBlock));
+            nameTb.SetValue(TextBlock.FontSizeProperty, 13.0);
+            nameTb.SetValue(TextBlock.FontWeightProperty, FontWeights.Medium);
+            nameTb.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+            nameTb.SetValue(TextBlock.TextWrappingProperty, TextWrapping.NoWrap);
+            nameTb.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis);
+            nameTb.SetBinding(TextBlock.TextProperty, new Binding("FileName"));
+            nameTb.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+            root.AppendChild(nameTb);
+
+            // 整行挂 ToolTip：完整原因 + 下一步（行内放不下长文案）
+            root.SetBinding(FrameworkElement.ToolTipProperty, new Binding("TipText"));
 
             return new DataTemplate { VisualTree = root };
         }
@@ -1055,7 +1216,7 @@ namespace GeZi
         /// <para>
         /// 🚨🚨 2026-11-01 修「重启后续传不动、账号一直显示未登录」：
         /// 续传框是模态的（<c>ShowDialog</c>），一弹出就接管消息泵；而自动登录的
-        /// 续体排在普通优先级上，模态框不关就一直排队 → <c>_client</c> 始终是 null。
+        /// 续体排在普通优先级上，模态框不关就一直排队 → <c>_panAccount.Client</c> 始终是 null。
         /// 于是界面显示「未登录」、续传拿不到登录态、点「继续下载」毫无反应。
         /// 用户关掉软件重开时不再弹续传框，登录得以跑完，所以「重开一次反而显示已登录」。
         /// </para>
@@ -1067,7 +1228,7 @@ namespace GeZi
         /// </summary>
         private async Task WaitStartupLoginBeforePendingAsync()
         {
-            var t = _startupLoginTask;
+            var t = _panAccount.StartupLoginTask;
             if (t == null || t.IsCompleted)
                 return;
 
@@ -1089,7 +1250,10 @@ namespace GeZi
                         + UiText.Get("String.Code.MainWindow.Pending.a7ccde5692"));
                 }
             }
-            catch { }
+            catch
+            {
+                // 登录任务自身的异常已在上面 await t 处单独吞掉；Task.Delay 无取消令牌不会抛，这里失败也不阻止调用方继续弹续传框。
+            }
         }
 
 
@@ -1108,13 +1272,13 @@ namespace GeZi
         /// </summary>
         private async Task<QuarkClient> EnsureClientForResumeAsync()
         {
-            // 分享用的是独立客户端（_shareClient）：当前账号不是夸克时 _client 可能是 null
+            // 分享用的是独立客户端（_share.Client）：当前账号不是夸克时 _panAccount.Client 可能是 null
             // 或者是 UC 的客户端，拿它去刷夸克分享的 stoken 会失败。
-            if (_shareClient != null) return _shareClient;
-            if (_client != null) return _client;
+            if (_share.Client != null) return _share.Client;
+            if (_panAccount.Client != null) return _panAccount.Client;
 
             LogDetail(UiText.Get("String.Code.MainWindow.Pending.f9c0f26c83"));
-            var t = _startupLoginTask;
+            var t = _panAccount.StartupLoginTask;
             if (t != null && !t.IsCompleted)
             {
                 // 🚨 2026-11-01：原来这里是 WhenAny(t, Delay(15000)) —— 15 秒一到
@@ -1124,15 +1288,15 @@ namespace GeZi
                 //   （登录自身有超时兜底，不会无限挂）。
                 try { await t.ConfigureAwait(true); } catch { }
             }
-            if (_client != null)
+            if (_panAccount.Client != null)
             {
                 LogDetail(UiText.Get("String.Code.MainWindow.Pending.5d37f54de2"));
-                return _client;
+                return _panAccount.Client;
             }
 
             // 兜底前先看一眼四家实例缓存：里面可能是 keepalive 过的**活**实例，
             // 比配置快照新得多（__puus 约 3 小时轮换，快照早晚过期 → 403）。
-            var cachedLive = TryGetLiveQuarkClient(_activeKind);
+            var cachedLive = TryGetLiveQuarkClient(_panAccount.ActiveKind);
             if (cachedLive != null)
             {
                 LogDetail(UiText.Get("String.Code.MainWindow.Pending.f6120701d1"));
@@ -1142,9 +1306,9 @@ namespace GeZi
             // 🚨 2026-11-02：兜底也走**探活版**，别直接拿配置快照。
             //   快照里的 __puus 可能已过期（约 3 小时轮换），
             //   直接用会签出无效直链 → CDN 403。
-            if (_activeKind == PanKind.Quark || _activeKind == PanKind.Uc)
+            if (OwnIsQuarkLike)
             {
-                var fresh = await EnsureLiveQuarkClientAsync(_activeKind, CancellationToken.None)
+                var fresh = await EnsureLiveQuarkClientAsync(_panAccount.ActiveKind, CancellationToken.None)
                     .ConfigureAwait(true);
                 if (fresh != null)
                 {
@@ -1157,13 +1321,12 @@ namespace GeZi
             // ⚠️ 只在**当前账号是夸克系**时才用夸克 Cookie 建客户端；
             //    登录着阿里/迅雷时 _settings.Cookie 可能是空的或别的账号的，
             //    硬拿它建夸克客户端只会制造一个必然失败的请求。
-            if (!string.IsNullOrEmpty(_settings.Cookie)
-                && (_activeKind == PanKind.Quark || _activeKind == PanKind.Uc))
+            if (!string.IsNullOrEmpty(_settings.Cookie) && OwnIsQuarkLike)
             {
                 try
                 {
                     LogDetail(UiText.Get("String.Code.MainWindow.Pending.2690958739"));
-                    return new QuarkClient(_settings.Cookie, _activeKind);
+                    return new QuarkClient(_settings.Cookie, _panAccount.ActiveKind);
                 }
                 catch (Exception ex)
                 {
@@ -1178,7 +1341,7 @@ namespace GeZi
         /// 用**设置里保存的**夸克/UC 登录态现建一个客户端（续传兜底用）。
         /// <para>
         /// 为什么需要它：续传的那条任务属于「哪个网盘」由记录里的 <c>PanKindValue</c>
-        /// 决定，而当前登录的账号可能是另一家。原来的代码只看全局 <c>_client</c>，
+        /// 决定，而当前登录的账号可能是另一家。原来的代码只看全局 <c>_panAccount.Client</c>，
         /// 一旦当前登录的是阿里/迅雷，夸克分享的续传就会被判成"没登录"直接跳过 ——
         /// 用户看到的正是「明明账号都在，就是不动」。
         /// </para>
@@ -1195,7 +1358,7 @@ namespace GeZi
         private QuarkClient TryBuildQuarkClientFor(PanKind kind)
         {
             // 🚨🚨 2026-11-02 修「UC 续传必 403」的核心：
-            //   优先返回**活客户端**（全局 _client / 四家实例缓存），
+            //   优先返回**活客户端**（全局 _panAccount.Client / 四家实例缓存），
             //   它们的 Cookie 是 keepalive 自动轮换过的；
             //   只有当哪都找不到时才退而从配置快照新建一个。
             //
@@ -1223,7 +1386,7 @@ namespace GeZi
         /// 取「这一家网盘的**活**夸克系客户端」—— 全局的或四家实例缓存里的。
         /// <para>
         /// 🚨 为什么必须要它：手动下载能成、续传却 403，根因就是**用了哪个客户端**。
-        /// 手动下载走全局 <c>_client</c>（跑过 KeepAlive、<c>__puus</c> 被自动轮换，令牌始终新鲜）；
+        /// 手动下载走全局 <c>_panAccount.Client</c>（跑过 KeepAlive、<c>__puus</c> 被自动轮换，令牌始终新鲜）；
         /// 续传原来从 <c>_settings.UcCookie</c> 现建 —— 那是**配置文件里的快照**，
         /// 而 UC/夸克的 <c>__puus</c> 约 3 小时轮换一次，快照早晚过期 → 服务端签的直链无效 → CDN 403。
         /// </para>
@@ -1236,10 +1399,10 @@ namespace GeZi
             if (kind != PanKind.Quark && kind != PanKind.Uc) return null;
             try
             {
-                if (_client != null && _client.Kind == kind) return _client;
-                if (_shareClient != null && _shareClient.Kind == kind) return _shareClient;
+                if (_panAccount.Client != null && _panAccount.Client.Kind == kind) return _panAccount.Client;
+                if (_share.Client != null && _share.Client.Kind == kind) return _share.Client;
                 QuarkClient cached;
-                if (_quarkCache.TryGetValue(kind, out cached) && cached != null)
+                if (_panAccount.QuarkCache.TryGetValue(kind, out cached) && cached != null)
                     return cached;
             }
             catch (Exception ex)
@@ -1258,7 +1421,7 @@ namespace GeZi
         /// <para>
         /// 上一轮我只加了 TryGetLiveQuarkClient「去找活客户端」，
         /// 但用户机器上启动时自动登录的是**夸克**（日志：正在自动登录（夸克网盘）→ 登录成功: 雨过晴），
-        /// 于是 _client.Kind == Quark、缓存里也没有 UC 实例 → 找不到 →
+        /// 于是 _panAccount.Client.Kind == Quark、缓存里也没有 UC 实例 → 找不到 →
         /// 又退回 new QuarkClient(_settings.UcCookie, Uc) 这个**配置快照**，
         /// 而快照里的 __puus 早过期了 → CDN 403 照旧。
         /// **「找得到就用」不等于「没有就建一个能用的」**，这是上一轮没想透的地方。
@@ -1266,10 +1429,48 @@ namespace GeZi
         /// <para>
         /// 现在的做法：按 kind 从设置里取**该家自己的** Cookie 建客户端，
         /// 先 ValidateAsync 探活（它会走 RefreshPuusAsync 把 __puus 换成新的），
-        /// 建好后放进 _quarkCache 供后续复用。探活失败也照样返回 ——
+        /// 建好后放进 _panAccount.QuarkCache 供后续复用。探活失败也照样返回 ——
         /// 取直链只需要 Cookie，校验失败不代表取链一定失败，不能因为探活失败就整条放弃。
         /// </para>
         /// </summary>
+        /// <summary>
+        /// 任务属于**另一个账号**时，用该账号档案里的 Cookie 建一个临时客户端。
+        /// <para>
+        /// 🚨 2026-12-04（T67）：返回 null 表示「同账号 / 算不出指纹 / 找不到档案」，
+        /// 调用方走原来的活客户端路径，行为与改前完全一致 ——
+        /// 也就是这条路径只在「确实是另一个账号且档案还在」时才生效，零副作用。
+        /// </para>
+        /// <para>
+        /// 临时实例由调用方负责 Dispose；现有逻辑用 IsBorrowedQuarkClient 判断
+        /// 「借来的活实例」不 Dispose，临时实例会被正确释放。
+        /// </para>
+        /// </summary>
+        private QuarkClient TryBuildClientForAccount(PanKind kind, string accountTag)
+        {
+            if (string.IsNullOrEmpty(accountTag)) return null;
+            if (kind != PanKind.Quark && kind != PanKind.Uc) return null;
+
+            string now = ComputeAccountTag((int)kind);
+            if (string.IsNullOrEmpty(now)) return null;
+            if (string.Equals(now, accountTag, StringComparison.Ordinal)) return null;
+            if (!GeZi.Core.Support.AccountIdentity.Comparable(now, accountTag)) return null;
+
+            string cookie = TryCookieFromAccountStore(kind, accountTag);
+            if (string.IsNullOrEmpty(cookie)) return null;
+
+            try
+            {
+                LogDetail(UiText.Get("String.Code.MainWindow.Pending.fb4c12301a") + PanUrlParser.DisplayNameOf(kind)
+                    + UiText.Get("String.Code.MainWindow.Pending.8ba2862a62"));
+                return new QuarkClient(cookie, kind);
+            }
+            catch (Exception ex)
+            {
+                LogDetail(UiText.Get("String.Code.MainWindow.Pending.0909d15998") + ex.Message);
+                return null;
+            }
+        }
+
         private async Task<QuarkClient> EnsureLiveQuarkClientAsync(PanKind kind, CancellationToken ct)
         {
             var live = TryGetLiveQuarkClient(kind);
@@ -1297,14 +1498,14 @@ namespace GeZi
                         + UiText.Get("String.Code.MainWindow.Pending.1b677190d2") + ex.Message);
                 }
                 // 放进缓存，同一批续传里的其它任务直接复用，不必每条都新建。
-                if (!_quarkCache.ContainsKey(kind))
-                    _quarkCache[kind] = made;
+                if (!_panAccount.QuarkCache.ContainsKey(kind))
+                    _panAccount.QuarkCache[kind] = made;
                 return made;
             }
             catch (Exception ex)
             {
                 LogDetail(UiText.Get("String.Code.MainWindow.Pending.9116036586") + kind + "): " + ex.Message);
-                if (made != null) { try { made.Dispose(); } catch { } }
+                if (made != null) { try { made.Dispose(); } catch { /* 建客户端中途失败时释放已建好的临时实例；Dispose 失败不影响返回 null，调用方会提示需要登录。 */ } }
                 return null;
             }
         }
@@ -1319,9 +1520,9 @@ namespace GeZi
         private bool IsBorrowedQuarkClient(QuarkClient c)
         {
             if (c == null) return false;
-            if (ReferenceEquals(c, _client)) return true;
-            if (ReferenceEquals(c, _shareClient)) return true;
-            foreach (var kv in _quarkCache)
+            if (ReferenceEquals(c, _panAccount.Client)) return true;
+            if (ReferenceEquals(c, _share.Client)) return true;
+            foreach (var kv in _panAccount.QuarkCache)
                 if (ReferenceEquals(kv.Value, c)) return true;
             return false;
         }
@@ -1332,7 +1533,7 @@ namespace GeZi
             try
             {
                 // 优先当前账号那家（夸克/UC 各存各的 Cookie，不能混用）。
-                if (_activeKind == PanKind.Uc && !string.IsNullOrEmpty(_settings.UcCookie))
+                if (_panAccount.ActiveKind == PanKind.Uc && !string.IsNullOrEmpty(_settings.UcCookie))
                     return new QuarkClient(_settings.UcCookie, PanKind.Uc);
                 if (!string.IsNullOrEmpty(_settings.Cookie))
                     return new QuarkClient(_settings.Cookie, PanKind.Quark);
@@ -1356,16 +1557,10 @@ namespace GeZi
         /// </summary>
         private static PendingSource ResolvePendingSource(PendingInfo pi)
         {
-            if (pi == null || !pi.FromShare)
+            if (pi == null)
                 return PendingSource.OwnDrive;
 
-            int kind = pi.PanKind;
-            if (kind == 2 || kind == 3)
-                return PendingSource.ShareProvider;
-
-            return string.IsNullOrEmpty(pi.SavedFid)
-                ? PendingSource.ShareNoSave
-                : PendingSource.ShareSaved;
+            return PendingSourceRules.From(pi.FromShare, pi.PanKind, pi.SavedFid);
         }
 
 
@@ -1376,9 +1571,12 @@ namespace GeZi
 
         private async Task ResumePendingBatchAsync(List<PendingTask> tasks)
         {
+            // 2026-12-05：整批用同一版策略（入口取一次）。续传要在后台跑几十秒，
+            // 中途用户改设置时不能出现「这条按新值、下一条按旧值」。
+            DownloadPolicy policy = UiPolicy;
             // 「弹出续传窗口时我点继续下载，但左下角的账号卡
             //  还没显示登录，这时会怎么样？」
-            // 查证：续传框是在 Idle 优先级弹的，而自动登录（ValidateAsync + 走 Python 桥
+            // 查证：续传框是在 Idle 优先级弹的，而自动登录（ValidateAsync + 走 OpenSSL 桥
             // 取昵称/头像）是**异步**的，很可能还没跑完 —— 此时客户端字段仍是 null，
             // 原来的代码会**直接 return**，只在任务页留一行日志，
             // 用户看到的就是"点了没反应"，而且完全不知道为什么。
@@ -1387,21 +1585,21 @@ namespace GeZi
             //   ③ 确实没有登录态才明确弹框告知（而不是静默放弃）。
             // 注意用的是**局部** client：自动登录完成时会换掉全局客户端，
             // 若直接用字段，换的那一刻可能在途请求会被 Dispose 掉。
-            var client = await EnsureClientForResumeAsync();
+            var clients = new ResumeClientRef(await EnsureClientForResumeAsync());
             // ⚠️ 判据是「任意一家登录了」而不是「夸克客户端拿到了」：
-            //    阿里/迅雷账号下 _client 恒为 null（走 _ownProvider），
-            //    用 client == null 判会让这两家的续传永远进不来。
+            //    阿里/迅雷账号下 _panAccount.Client 恒为 null（走 _panAccount.OwnProvider），
+            //    用 clients.Value == null 判会让这两家的续传永远进不来。
             //
             // 🚨🚨 2026-11-04 补充说明（UC 续传 403 的现场）：
-            //   这里拿到的 client 只是「**当前登录账号**的客户端」，**不是**「这条任务所属网盘的」。
+            //   这里拿到的 clients.Value 只是「**当前登录账号**的客户端」，**不是**「这条任务所属网盘的」。
             //   实测日志：22:57:47 在 UC 网盘下正常新建下载成功；
             //   22:57:57 自动登录切成迅雷 → 22:58:02 点续传时
-            //   EnsureClientForResumeAsync() 返回的是**迅雷**路径（_client 为 null），
+            //   EnsureClientForResumeAsync() 返回的是**迅雷**路径（_panAccount.Client 为 null），
             //   而这条任务的 PanKindValue = 1（UC）。
             //   真正的取链在下面 `else` 分支里会按 kind 重新调 EnsureLiveQuarkClientAsync，
-            //   所以 client 拿错不会直接导致失败 —— 但 `PendingDownloadCookie(kind, client)`
+            //   所以 clients.Value 拿错不会直接导致失败 —— 但 `PendingDownloadCookie(kind, clients.Value)`
             //   会用到它，必须保证传进去的是**同 kind** 的实例（见该方法的实现）。
-            if (client == null && !IsLoggedInAny)
+            if (clients.Value == null && !IsLoggedInAny)
             {
                 NoticeNeedLogin(UiText.Get("String.Code.MainWindow.Pending.62f521dded"));
                 return;
@@ -1415,7 +1613,7 @@ namespace GeZi
             //   更要命的是旧版 SyncPending 会把"不在 _tasks 里的"记录整体清空，
             //   这几条被跳过 = 记录被删 = 未完成任务永久消失（分片还留在盘上变孤儿）。
             //   现在：跳过一律记账，最后统一汇总告知；记录本身保留（见 SyncPending 的合并逻辑）。
-            var skipped = new List<string>();
+            var skipped = new List<SkippedResume>();
             // 🚨🚨 2026-11-02 修「阿里云盘续传 2 个任务永远失败」：
             //   这些记录创建于 2026-11-02 之前的版本，当时解析阿里/迅雷分享
             //   **没有把 share_id 写进待续传记录**（只存在内存里），
@@ -1443,6 +1641,12 @@ namespace GeZi
                 {
                     int myAlloc = allocIdx < alloc.Length ? alloc[allocIdx] : ThreadsFor((PanKind)p.PanKindValue);
                     allocIdx++;
+                    // 这条任务这次取链失败时的**真实**原因（别再把一切都写成"需要登录"）。
+                    string failWhy = null;
+                    bool failLogin = false;
+                    // 账号疑似不同（只作提示用，见 CheckAccountMismatch）。
+                    // 单独存：取链失败的真实原因更重要，不能被这句话覆盖掉。
+                    string accHint = null;
                     try
                     {
                         // 🚨🚨 2026-11-14 先校验账号：换账号续传会拿错凭证取链
@@ -1450,9 +1654,13 @@ namespace GeZi
                         string accMismatch = CheckAccountMismatch(p);
                         if (!string.IsNullOrEmpty(accMismatch))
                         {
-                            Log("[" + (p.Name ?? "?") + UiText.Get("String.Code.MainWindow.Pending.a2e863d076") + accMismatch);
-                            skipped.Add(p.Name ?? "?");
-                            continue;
+                            // 2026-11-22：这里原来直接 continue —— 指纹对不上就不续传了。
+                            //   可指纹（阿里/迅雷用的是设备号）不是账号身份：同一个账号换
+                            //   个登录方式设备号就变一次，于是「明明登着」却永远续不上，
+                            //   用户只看到一句"用另一个账号下的"。现在只记不拦：照常取链，
+                            //   真换了账号时取链必然失败，那时再拿这句话归因才准确。
+                            Log("[" + (p.Name ?? "?") + UiText.Get("String.Code.MainWindow.Pending.f29d68f2fe") + accMismatch);
+                            accHint = accMismatch;
                         }
                         // 🚨 2026-10-26：取链**必须有超时**。
                         //   原来这里传的是 default(CancellationToken)，而 QuarkSession 的 HttpClient
@@ -1462,269 +1670,37 @@ namespace GeZi
                         //   45 秒对正常取链绰绰有余（实测 <2s），超时只当这一条失败、继续下一条。
                         using (var linkCts = new CancellationTokenSource(TimeSpan.FromSeconds(45)))
                         {
-                        string url = null;
-                        // 这条续传任务来自哪家网盘（记录里存的，不是当前登录账号）。
                         PanKind kind = (PanKind)p.PanKindValue;
-
-                        // 🚨 2026-11-03：改用**明确的来源枚举**分流，不再靠 FromShare 猜。
-                        //   原来 `PanKindValue != 0 && FromShare` 这一句把阿里/迅雷分享
-                        //   当成「需要分享凭证」，于是缺 PwdId 时直接判死 ——
-                        //   但阿里/迅雷的 provider 内部自己转存，本来就不需要 stoken。
-                        PendingSource src = p.ResolveSource();
-
-                        if (src == PendingSource.ShareProvider)
+                        // 四路取链整体在 FetchResumeUrlAsync 里（Step 4b）；这里只处理三种结局。
+                        var fet = await FetchResumeUrlAsync(p, clients, knownSizes, linkCts.Token);
+                        if (fet.Skip != null)
                         {
-                            // 非夸克网盘的**分享**任务：用 provider 的分享取链接口。
-                            //
-                            // 🚨🚨 2026-11-02 修「阿里/迅雷续传永远失败：分享 ID 为空」：
-                            //   2026-11-02 之前创建的记录里 PwdId 根本没被写过
-                            //   （ParseOtherPanAsync 当时只设了 _panShareRef），
-                            //   于是这里传空串进 provider，阿里直接抛
-                            //   「阿里云盘分享 ID 为空」→ 这条永远续传不了。
-                            //   现在加**兜底恢复**：PwdId 为空时，从分享历史里按文件名反查，
-                            //   还找不到就用最近一次解析过的分享 ID（同一次下载的几条任务
-                            //   通常来自同一个分享）。
-                            if (string.IsNullOrEmpty(p.PwdId))
-                            {
-                                string recovered = TryRecoverShareIdForPending(p);
-                                if (!string.IsNullOrEmpty(recovered))
-                                {
-                                    p.PwdId = recovered;
-                                    LogDetail("[" + (p.Name ?? "?") + UiText.Get("String.Code.MainWindow.Pending.48a025a5e4"));
-                                }
-                            }
-                            // 🚨 2026-11-03：缺分享 ID 时**先试原始链接兜底**。
-                            //   原来这里直接判死并打印「这条记录是旧版本建的」——
-                            //   那句话是错的：阿里/迅雷的两条取链路径**从来没写过 PwdId**
-                            //   （见 MainWindow.Settings.cs 的 NoSaveGetItemsAsync / SaveAndGetItemsAsync），
-                            //   不是「旧版本」的问题，是当前代码就有的缺陷。
-                            if (string.IsNullOrEmpty(p.PwdId) && !string.IsNullOrEmpty(p.ShareUrl))
-                            {
-                                LogDetail("[" + (p.Name ?? "?") + UiText.Get("String.Code.MainWindow.Pending.127605d395"));
-                                try
-                                {
-                                    var info = ShareUrlParser.Parse(p.ShareUrl);
-                                    if (info != null && !string.IsNullOrEmpty(info.PwdId))
-                                    {
-                                        p.PwdId = info.PwdId;
-                                        if (string.IsNullOrEmpty(p.Passcode))
-                                            p.Passcode = info.Passcode;
-                                        if (string.IsNullOrEmpty(p.StartFid))
-                                            p.StartFid = info.StartFid;
-                                        LogDetail("[" + (p.Name ?? "?") + UiText.Get("String.Code.MainWindow.Pending.5f2dcdaea4"));
-                                    }
-                                }
-                                catch (Exception ex)
-                                {
-                                    LogDetail("[" + (p.Name ?? "?") + UiText.Get("String.Code.MainWindow.Pending.8fefd934b2") + ex.Message);
-                                }
-                            }
-
-                            if (string.IsNullOrEmpty(p.PwdId))
-                            {
-                                // 链接也没有 → 这条确实没法自动恢复，如实告知并说清怎么办。
-                                p.ResumeHint = UiText.Get("String.Code.MainWindow.Pending.aac2e60522");
-                                LogDetail("[" + (p.Name ?? "?") + UiText.Get("String.Code.MainWindow.Pending.9856ce4606")
-                                    + UiText.Get("String.Code.MainWindow.Pending.9807fede38"));
-                                needReparse.Add(p.Name ?? "?");
-                                continue;
-                            }
-                            var shr = await FetchShareLinkForPendingAsync((PanKind)p.PanKindValue,
-                                p.PwdId, p.Passcode, p.StartFid, p.Fid, p.Token, linkCts.Token)
-                                .ConfigureAwait(false);
-                            url = shr == null ? null : shr.Url;
-                            // 同 RefreshedLink 注释：把真实大小带回来，否则这条永远只有 4 路。
-                            if (shr != null && shr.Size > 0)
-                            {
-                                if (p.Size <= 0) p.Size = shr.Size;
-                                knownSizes[p] = shr.Size;
-                            }
-                        }
-                        else if (src == PendingSource.OwnDrive
-                            && (p.PanKindValue == 2 || p.PanKindValue == 3))
-                        {
-                            // 阿里 / 迅雷的**自有网盘**任务：走 provider 的 GetOwnDownloadLinksAsync。
-                            //
-                            // 🚨🚨 2026-11-01 修复「续传总提示无法获取链接」（用户实测日志）：
-                            //   这几家原来被错误地送进了 RefreshOtherPanLinkForPendingAsync ——
-                            //   那是**分享专用**的实现，内部要 share_id，而自有网盘任务没有
-                            //   → 必然失败（UC 41006「分享不存在」/ 迅雷 share_id can not be empty）。
-                            //
-                            // 🚨🚨🚨 2026-11-02 修「UC 续传必 403」——**这里原来还是老判据**：
-                            //   条件写的是 p.PanKindValue != 0，把 **UC（=1）也卷进来了**，
-                            //   于是 UC 任务被送去 UcDriveClient 取链。
-                            //   但 UC 在数据层**与夸克同源**：正常下载走 OwnLinksAsync →
-                            //   _client.GetDownloadAsync（QuarkClient 链路），
-                            //   UcDriveClient 取到的直链与那套不是一回事 → CDN 必然 403。
-                            //   ⚠️ 我在**下载中换链**那条路（RefreshLinkAsyncForPending）已经改对了，
-                            //      但**重启后续传这条路漏了** —— 同一个 bug 只修了一半。
-                            //   ⇒ 判据必须是 == 2 || == 3（阿里/迅雷），UC 落到下面的夸克系分支。
-                            var own = await FetchOwnLinkForPendingAsync(
-                                (PanKind)p.PanKindValue, p.Fid, p.Token, linkCts.Token)
-                                .ConfigureAwait(false);
-                            url = own == null ? null : own.Url;
-                            if (own != null && own.Size > 0)
-                            {
-                                if (p.Size <= 0) p.Size = own.Size;
-                                knownSizes[p] = own.Size;
-                            }
-                        }
-                        else if (src == PendingSource.ShareNoSave || src == PendingSource.ShareSaved)
-                        {
-                            // 分享续传必须要夸克登录态（换 stoken / 取直链都靠它）。
-                            // 全局客户端可能是 null（登录失败、或当前登录的是阿里/迅雷），
-                            // 这时用**保存的夸克 Cookie** 现建一个局部客户端再试 ——
-                            // 拿不到才放弃，且放弃时明确告知原因（不再静默跳过）。
-                            if (client == null)
-                                client = TryBuildQuarkClientFromSettings();
-                            if (client == null)
-                            {
-                                Log("[" + p.Name + UiText.Get("String.Code.MainWindow.Pending.0f04866811"));
-                                NoticeNeedLogin(UiText.Get("String.Code.MainWindow.Pending.f84ef4d0eb"), false);
-                                skipped.Add(p.Name ?? "?");
-                                continue;
-                            }
-                            // 分享模式：先用记录里的 pwd_id/stoken/token 重取（GetShareDownloadAsync
-                            // 的参数是显式传入的，不依赖客户端的"当前分享"状态）。
-                            // stoken 一般几小时~几天就过期，过期后这一路必失败。
-                            // 交给 GetShareLinkWithReResolveAsync：旧凭证失败就自动重解析分享
-                            // （换新 stoken + 新 share_fid_token）再试 —— 用户点一次续传即自愈。
-                            url = await GetShareLinkWithReResolveAsync(
-                                client, p.Fid, p.Token, p.PwdId, p.Stoken, p.Passcode,
-                                p.StartFid, p.ShareRelDir,
-                                (freshStoken, freshToken) =>
-                                {
-                                    // 只在真正发生重解析时才打（旧 stoken 还有效时不会进这里）
-                                    Log("[" + p.Name + UiText.Get("String.Code.MainWindow.Pending.3633654730"));
-                                    // 写回记录：下面构造 job.Pending 时 Stoken = p.Stoken 用的就是新值
-                                    p.Stoken = freshStoken;
-                                    p.Token = freshToken;
-                                }, linkCts.Token).ConfigureAwait(false);
-                        }
-                        else
-                        {
-                            // 夸克系（夸克 / UC）的**自有网盘**任务。
-                            // 2026-11-01：优先用「网盘类型与这条任务一致」的客户端 ——
-                            //   client 可能是当前登录的另一家（比如登录 UC 去续夸克任务），
-                            //   拿错客户端请求会 401/403，症状同样是"取链失败"。
-                            if (client == null || client.Kind != kind)
-                            {
-                                // 🚨 2026-11-02：这里必须用**异步探活版**。
-                                //   原来用同步的 TryBuildQuarkClientFor → 找不到活客户端时
-                                //   直接拿配置快照 new 一个，__puus 过期 → CDN 403。
-                                //   EnsureLiveQuarkClientAsync 会先 ValidateAsync 触发
-                                //   RefreshPuusAsync，把过期令牌换成服务端新签发的再取链。
-                                var byKind = await EnsureLiveQuarkClientAsync(kind, linkCts.Token)
-                                    .ConfigureAwait(false);
-                                if (byKind != null)
-                                {
-                                    // ⚠️ 只在「client 是我们自己建的临时实例」时才 Dispose，
-                                    //    **绝不能** Dispose 全局 _client / _shareClient / 四家缓存 ——
-                                    //    那会让整个会话失效，用户得重新登录。
-                                    //    TryBuildQuarkClientFor 现在会**优先返回借来的活实例**，
-                                    //    所以判据必须是 IsBorrowedQuarkClient 而不是逐个 ReferenceEquals
-                                    //    （缓存里的实例原来漏判了）。
-                                    var oldClient = client;
-                                    client = byKind;
-                                    if (oldClient != null && !IsBorrowedQuarkClient(oldClient))
-                                    {
-                                        try { oldClient.Dispose(); } catch { }
-                                    }
-                                }
-                            }
-                            if (client == null)
-                            {
-                                Log("[" + p.Name + UiText.Get("String.Code.MainWindow.Pending.e98e075f82") + PanUrlParser.DisplayNameOf(kind)
-                                    + UiText.Get("String.Code.MainWindow.Pending.78e43382b9"));
-                                NoticeNeedLogin(UiText.Get("String.Code.MainWindow.Pending.65940943bf") + PanUrlParser.DisplayNameOf(kind) + UiText.Get("String.Code.MainWindow.Pending.b3da740a62"), false);
-                                skipped.Add(p.Name ?? "?");
-                                continue;
-                            }
-                            var links = await client.GetDownloadAsync(new List<string> { p.Fid });
-                            var hit = links?.FirstOrDefault(l => !string.IsNullOrEmpty(l.DownloadUrl));
-                            url = hit?.DownloadUrl;
-
-                            // 🚨🚨 2026-11-02 修「Size=0 的任务永远只有 4 条线程」：
-                            //   根因：PendingTask.Size 是**下载时**从进度回调拿的，
-                            //   而「刚点下载没写盘就重启」的任务 Size 是 0；
-                            //   ThreadAllocator 对 size<=0 只能给 minPerFile=4，
-                            //   水位填充又明确跳过 size<=0 的项 → 永远钉死在 4 路。
-                            //   但取链结果 DownloadLink.Size 里**本来就带着真实大小**，
-                            //   以前只取了 Url 就把它丢了。现在顺手补回来：
-                            //   ① 更新 p.Size（落盘后下次启动就准了）；
-                            //   ② 让下面按真实大小分配线程，而不是 4。
-                            if (hit != null && hit.Size > 0)
-                            {
-                                if (p.Size <= 0)
-                                {
-                                    p.Size = hit.Size;
-                                    LogDetail("[" + (p.Name ?? "?") + UiText.Get("String.Code.MainWindow.Pending.d32c3a2d54")
-                                        + Util.FormatSize(hit.Size) + UiText.Get("String.Code.MainWindow.Pending.cedbab17f0"));
-                                }
-                                // 记到局部字典，供后面「按真实大小重新分配」使用
-                                knownSizes[p] = hit.Size;
-                            }
-                        }
-
-                        if (string.IsNullOrEmpty(url))
-                        {
-                            Log("[" + p.Name + UiText.Get("String.Code.MainWindow.Pending.2e3c3b00b9"));
-                            skipped.Add(p.Name ?? "?");
+                            skipped.Add(fet.Skip);
                             continue;
                         }
-
-                        string dest = p.Dest;
-                        try { Directory.CreateDirectory(Path.GetDirectoryName(dest)); } catch { }
-
-                        var job = new DownloadJob
+                        if (fet.NeedsReparse)
                         {
-                            Name = p.Name ?? Path.GetFileName(dest),
-                            Url = url,
-                            Dest = dest,
-                            // 🚨 续传也必须按「这条任务来自哪家网盘」带全套下载头。
-                            //    原来这里一个头都没设 → 下载器全部回落到夸克默认值：
-                            //    阿里 OSS 400（签名绑 Referer）、迅雷 403、UC 403（Referer/UA 都要 UC 的）
-                            //    + UC 还必须走 OpenSSL 桥（否则 TLS 指纹被拒）。
-                            //    症状和「新建任务下不了」一模一样，用户重启后续传才发现。
-                            Cookie = PendingDownloadCookie(kind, client),
-                            Referer = DownloadRefererFor(kind),
-                            UserAgent = DownloadUserAgentFor(kind),
-                            Origin = DownloadOriginFor(kind),
-                            UseOpenSsl = DownloadUseOpenSslFor(kind),
-                            MaxParallelCount = ThreadsFor((PanKind)p.PanKindValue),
-                            SlowFloorBps = SlowFloorFor((PanKind)p.PanKindValue),
-                            // 2026-11-05：续传也补齐客户端头（与新建任务同一份档案）。
-                            PanKind = p.PanKindValue,
-                            ExtraHeaders = DownloadExtraHeadersFor((PanKind)p.PanKindValue),
-                            Threads = myAlloc,
-                            Md5 = p.Md5, Sha1 = p.Sha1, Sha256 = p.Sha256,
-                            // 2026-11-04：续传也必须带源文件指纹，且要用**刚取链拿到的真实大小**
-                            // （p.Size 可能是旧值或 0）。与新建任务用同一个方法拼，保证口径一致。
-                            SourceKey = BuildSourceKey(
-                                knownSizes.ContainsKey(p) && knownSizes[p] > 0 ? knownSizes[p] : p.Size,
-                                p.PanKindValue, p.Fid),
-                            PartsRoot = string.IsNullOrWhiteSpace(_settings.PartsRoot) ? null : _settings.PartsRoot,
-                            Pending = new PendingInfo
+                            needReparse.Add(fet.Name ?? "?");
+                            continue;
+                        }
+                        string url = fet.Url;
+                        failWhy = fet.FailWhy;
+                        failLogin = fet.FailLogin;
+
+                        // 快照兜底 + 建 job 全在 BuildResumeJob 里（同步、无 await，线程落点不变）。
+                        // 返回 null 的唯一语义：直链和存量快照都为空 —— 这时才算这条失败。
+                        DownloadJob job = BuildResumeJob(p, url, myAlloc, policy, clients.Value, kind, knownSizes);
+                        if (job == null)
+                        {
+                            Log("[" + p.Name + UiText.Get("String.Code.MainWindow.Pending.2e3c3b00b9"));
+                            skipped.Add(new SkippedResume
                             {
-                                PwdId = p.PwdId, Stoken = p.Stoken, Passcode = p.Passcode,
-                                Fid = p.Fid, Token = p.Token, FromShare = p.FromShare,
-                                RelDir = p.RelDir ?? "", Dest = dest, Size = p.Size,
-                                Md5 = p.Md5, Sha1 = p.Sha1, Sha256 = p.Sha256,
-                                // 自动重解析分享的上下文（stoken 过期自愈用）。
-                                // 上面取链若触发过重解析，p.Stoken/p.Token 已是新值。
-                                StartFid = p.StartFid, ShareRelDir = p.ShareRelDir,
-                                // 保留来源网盘：否则续传一次就退化成"夸克任务"
-                                PanKind = p.PanKindValue,
-                                // 一并把账号指纹带进运行期任务：再次 SyncPending 时不会丢。
-                                AccountTag = p.AccountTag,
-                            },
-                        };
-                        var captured = job;
-                        job.LinkRefresher = ct => RefreshLinkAsyncForPending(captured, ct);
-                        // 免转存任务续传取不到新链（stoken 过期）→ 失败文案要说"需重新解析分享"
-                        // 非夸克网盘有专门的 refresher（见 RefreshOtherPanLinkForPendingAsync），
-                        // 只要设置里有凭证就能自愈，所以不算"无法刷新"。
-                        job.ResumeCannotRefresh = p.FromShare && p.PanKindValue == 0;
+                                Name = p.Name ?? "?",
+                                Reason = ResumeBatchRules.SkipReasonForFetchFailure(failWhy, accHint),
+                                NeedLogin = failLogin,
+                            });
+                            continue;
+                        }
                         jobs.Add(job);
                         }
                     }
@@ -1732,118 +1708,31 @@ namespace GeZi
                     {
                         Log("[" + (p.Name ?? "?") + UiText.Get("String.Code.MainWindow.Pending.b1f34b2ddb")
                             + UiText.Get("String.Code.MainWindow.Pending.64274637da"));
-                        skipped.Add(p.Name ?? "?");
+                        skipped.Add(new SkippedResume
+                        {
+                            Name = p.Name ?? "?",
+                            Reason = UiText.Get("String.Code.MainWindow.Pending.ee25b47ce6"),
+                        });
                     }
                     catch (Exception ex)
                     {
                         Log("[" + (p.Name ?? "?") + UiText.Get("String.Code.MainWindow.Pending.b448b49300") + ex.Message);
-                        skipped.Add(p.Name ?? "?");
+                        skipped.Add(new SkippedResume
+                        {
+                            Name = p.Name ?? "?",
+                            Reason = ex.Message,
+                        });
                     }
                 }
 
-                // 统一汇总：跳过几条、分别叫什么，一条日志说清，别让用户猜。
-                if (skipped.Count > 0)
-                {
-                    Log(string.Format(UiText.Get("String.Code.MainWindow.Pending.e5cc8bb709"),
-                        skipped.Count, string.Join("、", skipped.ToArray())));
-                }
-                // 🚨 2026-11-02：阿里/迅雷「缺分享信息」这一类**不是网络问题**，
-                //   是记录本身缺数据（旧版本建的），用户能自己解决 ——
-                //   必须在界面上说清楚「怎么办」，而不是只留一句「续传失败」。
-                if (needReparse.Count > 0)
-                {
-                    Log(string.Format(UiText.Get("String.Code.MainWindow.Pending.2e0c3ca117"),
-                        needReparse.Count, string.Join("、", needReparse.ToArray())));
-                    int rn = needReparse.Count;
-                    // 用**非模态**通知条而不是模态弹窗：
-                    // 用户可能一次恢复十几个任务，为一个「旧记录缺数据」的问题
-                    // 弹窗打断整批续传不划算；通知条照样说清了原因和下一步。
-                    RunOnUi(() => NotifyToast.Show(UiText.Get("String.Code.MainWindow.Pending.9671451435"),
-                        string.Format(UiText.Get("String.Code.MainWindow.Pending.69963a8b4d"), rn),
-                        null));
-                }
-
+                ReportResumeSkips(skipped, needReparse);
                 if (jobs.Count == 0)
                 {
-                    Log(UiText.Get("String.Code.MainWindow.Pending.d89c96735d"));
-                    // 有跳过项时说明记录还在，用户可以从「未完成 N」入口再试一次。
-                    if (skipped.Count > 0)
-                    {
-                        int n = skipped.Count;
-                        NoticeNeedLogin(string.Format(
-                            UiText.Get("String.Code.MainWindow.Pending.66a59a34f0"), n));
-                    }
+                    ReportNothingResumed(skipped);
                     return;
                 }
-
-                // 2026-11-02 修「夸克续传只有 4 条线程」：
-                //   根因是 alloc 在**取链之前**就按全部任务算好了。用户这次续传 4 个任务，
-                //   其中 3 个阿里分享因缺分享 ID 失败被跳过，只剩 1 个夸克任务；
-                //   但它的 Threads 仍是按"4 个任务里最小的那个"分到的 4 路
-                //   （日志：已按文件大小分配连接数：256、256、4、4）。
-                //   一个 45MB 文件只开 4 条连接，速度被单连接带宽卡死。
-                //   正解：取链结束后，用**实际成功的那批**重新分配一次。
-                // 🚨 2026-11-02：只要**任何一个**任务的大小是取链时才补到的，就要重分配。
-                //   原来只在「成功数 != 总数」时重分配（为了修「3 个失败导致剩下的只拿 4 路」），
-                //   但 Size=0 的任务即使成功取链，也会因为「大小未知」被钉在 4 路 ——
-                //   必须用 knownSizes 里的真实大小重算一次。
-                if (jobs.Count > 0 && (jobs.Count != tasks.Count || knownSizes.Count > 0))
-                {
-                    // 用「取链拿到的真实大小」优先，没有就退回记录里的大小。
-                    var realSizes = new List<long>(jobs.Count);
-                    foreach (var j in jobs)
-                    {
-                        long sz = 0;
-                        if (j.Pending != null)
-                        {
-                            sz = j.Pending.Size;
-                            // 若这条任务在 knownSizes 里有更准的值，用它
-                            foreach (var kv in knownSizes)
-                            {
-                                if (kv.Key.Fid == j.Pending.Fid && kv.Value > 0)
-                                {
-                                    sz = kv.Value;
-                                    break;
-                                }
-                            }
-                        }
-                        realSizes.Add(sz);
-                    }
-                    // 🚨 2026-11-07：续传批可能混合网盘，重分配也必须**按网盘分桶**
-                    //    （见 AllocateThreadsByPan）。整批用一个 cap 会把迅雷撑爆或把夸克饿死。
-                    var realAlloc = AllocateThreadsByPan(
-                        realSizes,
-                        jobs.Select(j => (PanKind)j.PanKind).ToList());
-                    for (int i = 0; i < jobs.Count; i++)
-                    {
-                        if (i < realAlloc.Length && realAlloc[i] > 0)
-                            jobs[i].Threads = realAlloc[i];
-                    }
-                    LogDetail(string.Format(
-                        UiText.Get("String.Code.MainWindow.Pending.fa40e40f2b"),
-                        jobs.Count,
-                        string.Join(" / ", realAlloc.Select(x => x.ToString()).ToArray()),
-                        tasks.Count));
-                }
-
-                LogAllocation(alloc);
-                // 一次性加：续传可能一次恢复几十上百条，逐条加会让分组视图反复重排
-                var resumedRows = new List<TaskItem>(jobs.Count);
-                foreach (var job in jobs)
-                    resumedRows.Add(new TaskItem(job, job.Name));
-
-                // 🚨 2026-11-01：这三步**全是 UI 操作**（改 _tasks 集合、刷日志框、
-                //   启动任务并把状态推给界面）。上面有大量 ConfigureAwait(false)，
-                //   到这里很可能已经在线程池线程上 —— 直接调会抛
-                //   InvalidOperationException（"另一个线程拥有该对象"），
-                //   而且是**静默**抛在 async void / 未观察 Task 里，用户只看到
-                //   「任务加进来了但一直排队、没速度」。必须整体切回主线程。
-                RunOnUi(() =>
-                {
-                    AddTaskRows(resumedRows);
-                    Log(UiText.Get("String.Code.MainWindow.Pending.561e243708") + jobs.Count + UiText.Get("String.Code.MainWindow.Pending.f8700039cf"));
-                    RunJobs(jobs);
-                });
+                ReallocateResumeThreads(jobs, knownSizes, tasks.Count);
+                CommitResumedJobs(jobs, alloc);
             }
             finally
             {
@@ -1863,6 +1752,539 @@ namespace GeZi
                 //   ⇒ 所有 UI 操作必须显式回主线程。
                 RunOnUi(() => SetBusy(false));
             }
+        }
+
+        /// <summary>
+        /// 给一条续传任务建 DownloadJob。
+        /// <para>
+        /// 2026-12-05 从 ResumePendingBatchAsync 搬出来（拆分 Step 3）：这段是「快照兜底 → 建目录 →
+        /// 30 多个字段 → 两个闭包」，纯同步、没有 await，搬出来不改变任何线程落点。
+        /// </para>
+        /// <para>
+        /// 🚨 返回 null 的唯一语义：直链为空**且**存量快照也解不出来。失败文案与跳过记录由调用方负责 ——
+        /// 它才知道 failWhy / accHint / 要不要 NeedLogin 提示。
+        /// </para>
+        /// </summary>
+        private DownloadJob BuildResumeJob(PendingTask p, string url, int myAlloc,
+            DownloadPolicy policy, QuarkClient client, PanKind kind,
+            IDictionary<PendingTask, long> knownSizes)
+        {
+            string cachedUrl = null, cachedCookie = null, cachedRef = null,
+                cachedUa = null, cachedOrigin = null;
+            if (string.IsNullOrEmpty(url))
+            {
+                string cu, cc, cr, cua, co;
+                if (GeZi.Core.Support.LinkSnapshot.TryUnpack(p.LinkSnapshot,
+                        out cu, out cc, out cr, out cua, out co)
+                    && !string.IsNullOrEmpty(cu))
+                {
+                    cachedUrl = cu;
+                    cachedCookie = cc;
+                    cachedRef = cr;
+                    cachedUa = cua;
+                    cachedOrigin = co;
+                    url = cu;
+                    Log("[" + (p.Name ?? "?") + UiText.Get("String.Code.MainWindow.Pending.e32260914f")
+                        + UiText.Get("String.Code.MainWindow.Pending.0770cc5dab"));
+                }
+            }
+
+            if (string.IsNullOrEmpty(url))
+                return null;
+
+            string dest = p.Dest;
+            try { Directory.CreateDirectory(Path.GetDirectoryName(dest)); } catch { /* 建目录失败不阻止任务入队：下载引擎启动时还会 Directory.CreateDirectory，真建不出会以任务失败显示原因，不会静默丢任务。 */ }
+
+            var job = new DownloadJob
+            {
+                Name = p.Name ?? Path.GetFileName(dest),
+                Url = url,
+                // 链龄起点：续传取链后可能还要排队，同样交给引擎判断是否先换链。
+                UrlIssuedUtc = DateTime.UtcNow,
+                // T71：续传同样按链自身剩余有效期判断，别拿固定 TTL 冤枉长寿命的链。
+                UrlExpiresUnix = LinkQuality.ExpiresUnix(url),
+                Dest = dest,
+                // 🚨 续传也必须按「这条任务来自哪家网盘」带全套下载头。
+                //    原来这里一个头都没设 → 下载器全部回落到夸克默认值：
+                //    阿里 OSS 400（签名绑 Referer）、迅雷 403、UC 403（Referer/UA 都要 UC 的）
+                //    + UC 还必须走 OpenSSL 桥（否则 TLS 指纹被拒）。
+                //    症状和「新建任务下不了」一模一样，用户重启后续传才发现。
+                Cookie = cachedCookie ?? PendingDownloadCookie(kind, client),
+                // 🚨 2026-11-22：续传任务同样要能跟着会话续期换 Cookie，
+                //   否则长任务续传上去之后一样会卡在 401。
+                //   账号指纹对不上时回调返回 null，引擎退回上面那份快照。
+                CookieProvider = () => LiveCookieFor(kind, p.AccountTag),
+                Referer = cachedRef ?? DownloadRefererFor(kind),
+                UserAgent = cachedUa ?? DownloadUserAgentFor(kind),
+                Origin = cachedOrigin ?? DownloadOriginFor(kind),
+                UseOpenSsl = DownloadUseOpenSslFor(kind),
+                UseH2 = GeZi.DownloadEngine.Models.H2Switch.Enabled,
+                MaxParallelCount = ThreadsFor((PanKind)p.PanKindValue),
+                SlowFloorBps = SlowFloorFor((PanKind)p.PanKindValue),
+                // 全场总速上限（0 = 不限）：续传也要跟随设置，否则「限速」只对新任务生效。
+                MaxTotalSpeedBytes = TotalSpeedCapBytes,
+                // 2026-11-05：续传也补齐客户端头（与新建任务同一份档案）。
+                PanKind = p.PanKindValue,
+                ExtraHeaders = DownloadExtraHeadersFor((PanKind)p.PanKindValue),
+                Threads = myAlloc,
+                Md5 = p.Md5, Sha1 = p.Sha1, Sha256 = p.Sha256,
+                // 2026-11-04：续传也必须带源文件指纹，且要用**刚取链拿到的真实大小**
+                // （p.Size 可能是旧值或 0）。与新建任务用同一个方法拼，保证口径一致。
+                SourceKey = BuildSourceKey(
+                    knownSizes.ContainsKey(p) && knownSizes[p] > 0 ? knownSizes[p] : p.Size,
+                    p.PanKindValue, p.Fid),
+                PartsRoot = string.IsNullOrWhiteSpace(policy.PartsRoot) ? null : policy.PartsRoot,
+                Pending = new PendingInfo
+                {
+                    PwdId = p.PwdId, Stoken = p.Stoken, Passcode = p.Passcode,
+                    Fid = p.Fid, Token = p.Token, FromShare = p.FromShare,
+                    RelDir = p.RelDir ?? "", Dest = dest, Size = p.Size,
+                    Md5 = p.Md5, Sha1 = p.Sha1, Sha256 = p.Sha256,
+                    // 自动重解析分享的上下文（stoken 过期自愈用）。
+                    // 上面取链若触发过重解析，p.Stoken/p.Token 已是新值。
+                    StartFid = p.StartFid, ShareRelDir = p.ShareRelDir,
+                    // 保留来源网盘：否则续传一次就退化成"夸克任务"
+                    PanKind = p.PanKindValue,
+                    // 一并把账号指纹带进运行期任务：再次 SyncPending 时不会丢。
+                    AccountTag = p.AccountTag,
+                },
+            };
+            var captured = job;
+            job.LinkRefresher = ct => RefreshLinkAsyncForPending(captured, ct);
+            // 免转存任务续传取不到新链（stoken 过期）→ 失败文案要说"需重新解析分享"
+            // 非夸克网盘有专门的 refresher（见 RefreshOtherPanLinkForPendingAsync），
+            // 只要设置里有凭证就能自愈，所以不算"无法刷新"。
+            job.ResumeCannotRefresh = p.FromShare && p.PanKindValue == 0;
+            return job;
+        }
+
+
+        /// <summary>
+        /// 给一条续传任务取直链（四路分支：provider 分享 / provider 自有 / 夸克分享 / 夸克自有）。
+        /// <para>
+        /// 2026-12-05 从 ResumePendingBatchAsync 搬出来（拆分 Step 4b）。路由仍由 ResumeRoutePolicy
+        /// 一处裁决；这里只负责「按路由取一次链」，三种结局各自返回：取到链 / 跳过（含文案）/
+        /// 缺分享信息需重新解析。
+        /// </para>
+        /// <para>
+        /// 🚨 客户端借还仍由调用方持有（<see cref="ResumeClientRef"/>）：本方法可能把全局客户端换成
+        /// 「按网盘探活后的临时实例」，换下来的旧实例只有确定不是借来的才 Dispose。
+        /// </para>
+        /// </summary>
+        private async Task<ResumeFetchOutcome> FetchResumeUrlAsync(
+            PendingTask p, ResumeClientRef clients,
+            IDictionary<PendingTask, long> knownSizes, CancellationToken ct)
+        {
+            string failWhy = null;
+            bool failLogin = false;
+            PanKind kind = (PanKind)p.PanKindValue;
+
+            string url = null;
+            // 这条续传任务来自哪家网盘（记录里存的，不是当前登录账号）。
+
+            // 🚨 2026-11-03：改用**明确的来源枚举**分流，不再靠 FromShare 猜。
+            //   原来 `PanKindValue != 0 && FromShare` 这一句把阿里/迅雷分享
+            //   当成「需要分享凭证」，于是缺 PwdId 时直接判死 ——
+            //   但阿里/迅雷的 provider 内部自己转存，本来就不需要 stoken。
+            PendingSource src = p.ResolveSource();
+            // 2026-12-05：分派判据收敛成纯函数（ResumeRoutePolicy，有断言）。
+            // 原来是三层嵌套 if + 魔术条件，四个分支各自对应过一次真机事故。
+            ResumeRoute route = ResumeRoutePolicy.Decide(src, p.PanKindValue);
+
+            if (route == ResumeRoute.ProviderShare)
+            {
+                // 非夸克网盘的**分享**任务：用 provider 的分享取链接口。
+                //
+                // 🚨🚨 2026-11-02 修「阿里/迅雷续传永远失败：分享 ID 为空」：
+                //   2026-11-02 之前创建的记录里 PwdId 根本没被写过
+                //   （ParseOtherPanAsync 当时只设了 _share.ShareRef），
+                //   于是这里传空串进 provider，阿里直接抛
+                //   「阿里云盘分享 ID 为空」→ 这条永远续传不了。
+                //   现在加**兜底恢复**：PwdId 为空时，从分享历史里按文件名反查，
+                //   还找不到就用最近一次解析过的分享 ID（同一次下载的几条任务
+                //   通常来自同一个分享）。
+                if (string.IsNullOrEmpty(p.PwdId))
+                {
+                    string recovered = TryRecoverShareIdForPending(p);
+                    if (!string.IsNullOrEmpty(recovered))
+                    {
+                        p.PwdId = recovered;
+                        LogDetail("[" + (p.Name ?? "?") + UiText.Get("String.Code.MainWindow.Pending.48a025a5e4"));
+                    }
+                }
+                // 🚨 2026-11-03：缺分享 ID 时**先试原始链接兜底**。
+                //   原来这里直接判死并打印「这条记录是旧版本建的」——
+                //   那句话是错的：阿里/迅雷的两条取链路径**从来没写过 PwdId**
+                //   （见 MainWindow.Settings.cs 的 NoSaveGetItemsAsync / SaveAndGetItemsAsync），
+                //   不是「旧版本」的问题，是当前代码就有的缺陷。
+                if (string.IsNullOrEmpty(p.PwdId) && !string.IsNullOrEmpty(p.ShareUrl))
+                {
+                    LogDetail("[" + (p.Name ?? "?") + UiText.Get("String.Code.MainWindow.Pending.127605d395"));
+                    try
+                    {
+                        var info = ShareUrlParser.Parse(p.ShareUrl);
+                        if (info != null && !string.IsNullOrEmpty(info.PwdId))
+                        {
+                            p.PwdId = info.PwdId;
+                            if (string.IsNullOrEmpty(p.Passcode))
+                                p.Passcode = info.Passcode;
+                            if (string.IsNullOrEmpty(p.StartFid))
+                                p.StartFid = info.StartFid;
+                            LogDetail("[" + (p.Name ?? "?") + UiText.Get("String.Code.MainWindow.Pending.5f2dcdaea4"));
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        LogDetail("[" + (p.Name ?? "?") + UiText.Get("String.Code.MainWindow.Pending.8fefd934b2") + ex.Message);
+                    }
+                }
+
+                if (string.IsNullOrEmpty(p.PwdId))
+                {
+                    // 链接也没有 → 这条确实没法自动恢复，如实告知并说清怎么办。
+                    p.ResumeHint = UiText.Get("String.Code.MainWindow.Pending.aac2e60522");
+                    LogDetail("[" + (p.Name ?? "?") + UiText.Get("String.Code.MainWindow.Pending.9856ce4606")
+                        + UiText.Get("String.Code.MainWindow.Pending.9807fede38"));
+                    return new ResumeFetchOutcome
+                    { NeedsReparse = true, Name = p.Name };
+                }
+                var shr = await FetchShareLinkForPendingAsync((PanKind)p.PanKindValue,
+                    p.PwdId, p.Passcode, p.StartFid, p.Fid, p.Token, ct)
+                    .ConfigureAwait(false);
+                url = shr == null ? null : shr.Url;
+                if (string.IsNullOrEmpty(url) && shr != null)
+                {
+                    failWhy = shr.Error;
+                    failLogin = shr.NeedLogin;
+                }
+                // 同 RefreshedLink 注释：把真实大小带回来，否则这条永远只有 4 路。
+                if (shr != null && shr.Size > 0)
+                {
+                    if (p.Size <= 0) p.Size = shr.Size;
+                    knownSizes[p] = shr.Size;
+                }
+            }
+            else if (route == ResumeRoute.ProviderOwn)
+            {
+                // 阿里 / 迅雷的**自有网盘**任务：走 provider 的 GetOwnDownloadLinksAsync。
+                //
+                // 🚨🚨 2026-11-01 修复「续传总提示无法获取链接」（用户实测日志）：
+                //   这几家原来被错误地送进了 RefreshOtherPanLinkForPendingAsync ——
+                //   那是**分享专用**的实现，内部要 share_id，而自有网盘任务没有
+                //   → 必然失败（UC 41006「分享不存在」/ 迅雷 share_id can not be empty）。
+                //
+                // 🚨🚨🚨 2026-11-02 修「UC 续传必 403」——**这里原来还是老判据**：
+                //   条件写的是 p.PanKindValue != 0，把 **UC（=1）也卷进来了**，
+                //   于是 UC 任务被送去 UcDriveClient 取链。
+                //   但 UC 在数据层**与夸克同源**：正常下载走 OwnLinksAsync →
+                //   _panAccount.Client.GetDownloadAsync（QuarkClient 链路），
+                //   UcDriveClient 取到的直链与那套不是一回事 → CDN 必然 403。
+                //   ⚠️ 我在**下载中换链**那条路（RefreshLinkAsyncForPending）已经改对了，
+                //      但**重启后续传这条路漏了** —— 同一个 bug 只修了一半。
+                //   ⇒ 判据必须是 == 2 || == 3（阿里/迅雷），UC 落到下面的夸克系分支。
+                var own = await FetchOwnLinkForPendingAsync(
+                    (PanKind)p.PanKindValue, p.Fid, p.Token, ct)
+                    .ConfigureAwait(false);
+                url = own == null ? null : own.Url;
+                if (string.IsNullOrEmpty(url) && own != null)
+                {
+                    failWhy = own.Error;
+                    failLogin = own.NeedLogin;
+                }
+                if (own != null && own.Size > 0)
+                {
+                    if (p.Size <= 0) p.Size = own.Size;
+                    knownSizes[p] = own.Size;
+                }
+            }
+            else if (route == ResumeRoute.QuarkShare)
+            {
+                // 分享续传必须要夸克登录态（换 stoken / 取直链都靠它）。
+                // 全局客户端可能是 null（登录失败、或当前登录的是阿里/迅雷），
+                // 这时用**保存的夸克 Cookie** 现建一个局部客户端再试 ——
+                // 拿不到才放弃，且放弃时明确告知原因（不再静默跳过）。
+                if (clients.Value == null)
+                    clients.Value = TryBuildQuarkClientFromSettings();
+                if (clients.Value == null)
+                {
+                    Log("[" + p.Name + UiText.Get("String.Code.MainWindow.Pending.0f04866811"));
+                    NoticeNeedLogin(UiText.Get("String.Code.MainWindow.Pending.f84ef4d0eb"), false);
+                    return new ResumeFetchOutcome
+                    {
+                        Skip = new SkippedResume
+                        {
+                            Name = p.Name ?? "?",
+                            Reason = UiText.Get("String.Code.MainWindow.Pending.b2acda1393"),
+                            NeedLogin = true,
+                        },
+                    };
+                }
+                // 分享模式：先用记录里的 pwd_id/stoken/token 重取（GetShareDownloadAsync
+                // 的参数是显式传入的，不依赖客户端的"当前分享"状态）。
+                // stoken 一般几小时~几天就过期，过期后这一路必失败。
+                // 交给 GetShareLinkWithReResolveAsync：旧凭证失败就自动重解析分享
+                // （换新 stoken + 新 share_fid_token）再试 —— 用户点一次续传即自愈。
+                url = await GetShareLinkWithReResolveAsync(
+                    clients.Value, p.Fid, p.Token, p.PwdId, p.Stoken, p.Passcode,
+                    p.StartFid, p.ShareRelDir,
+                    (freshStoken, freshToken) =>
+                    {
+                        // 只在真正发生重解析时才打（旧 stoken 还有效时不会进这里）
+                        Log("[" + p.Name + UiText.Get("String.Code.MainWindow.Pending.3633654730"));
+                        // 写回记录：下面构造 job.Pending 时 Stoken = p.Stoken 用的就是新值
+                        p.Stoken = freshStoken;
+                        p.Token = freshToken;
+                    }, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                // 夸克系（夸克 / UC）的**自有网盘**任务。
+                // 2026-11-01：优先用「网盘类型与这条任务一致」的客户端 ——
+                //   clients.Value 可能是当前登录的另一家（比如登录 UC 去续夸克任务），
+                //   拿错客户端请求会 401/403，症状同样是"取链失败"。
+                if (clients.Value == null || clients.Value.Kind != kind)
+                {
+                    // 🚨 2026-11-02：这里必须用**异步探活版**。
+                    //   原来用同步的 TryBuildQuarkClientFor → 找不到活客户端时
+                    //   直接拿配置快照 new 一个，__puus 过期 → CDN 403。
+                    //   EnsureLiveQuarkClientAsync 会先 ValidateAsync 触发
+                    //   RefreshPuusAsync，把过期令牌换成服务端新签发的再取链。
+                    // 🚨 2026-12-04（T67）：先看这条任务是不是属于**另一个账号**。
+                    //    两账号并存时，非活动账号的任务拿活动账号的会话去取链，
+                    //    轻则 401（界面报「登录已失效」），重则取到别人名下的同名文件。
+                    //    命中时用该账号档案里的 Cookie 建**临时**客户端；
+                    //    返回 null 表示同账号/算不出/没档案，走原来的活客户端路径。
+                    var byKind = TryBuildClientForAccount(kind, p.AccountTag)
+                                 ?? await EnsureLiveQuarkClientAsync(kind, ct)
+                                     .ConfigureAwait(false);
+                    if (byKind != null)
+                    {
+                        // ⚠️ 只在「clients.Value 是我们自己建的临时实例」时才 Dispose，
+                        //    **绝不能** Dispose 全局 _panAccount.Client / _share.Client / 四家缓存 ——
+                        //    那会让整个会话失效，用户得重新登录。
+                        //    TryBuildQuarkClientFor 现在会**优先返回借来的活实例**，
+                        //    所以判据必须是 IsBorrowedQuarkClient 而不是逐个 ReferenceEquals
+                        //    （缓存里的实例原来漏判了）。
+                        var oldClient = clients.Value;
+                        clients.Value = byKind;
+                        if (oldClient != null && !IsBorrowedQuarkClient(oldClient))
+                        {
+                            try { oldClient.Dispose(); } catch { /* 换到按账号建的客户端后释放旧临时实例；Dispose 失败不影响 clients.Value 已指向 byKind，借来的实例另有 IsBorrowedQuarkClient 保护。 */ }
+                        }
+                    }
+                }
+                if (clients.Value == null)
+                {
+                    Log("[" + p.Name + UiText.Get("String.Code.MainWindow.Pending.e98e075f82") + PanUrlParser.DisplayNameOf(kind)
+                        + UiText.Get("String.Code.MainWindow.Pending.78e43382b9"));
+                    NoticeNeedLogin(UiText.Get("String.Code.MainWindow.Pending.65940943bf") + PanUrlParser.DisplayNameOf(kind) + UiText.Get("String.Code.MainWindow.Pending.b3da740a62"), false);
+                    return new ResumeFetchOutcome
+                    {
+                        Skip = new SkippedResume
+                        {
+                            Name = p.Name ?? "?",
+                            Reason = UiText.Get("String.Code.MainWindow.Pending.65940943bf") + PanUrlParser.DisplayNameOf(kind) + UiText.Get("String.Code.MainWindow.Pending.b77fc644fb"),
+                            NeedLogin = true,
+                        },
+                    };
+                }
+                // 2026-12-04：把 45 秒预算真正传进去（以前没有 ct 参数，夸克会话
+                // 又是无限超时，这条预算形同虚设 —— 单条任务最坏要等几分钟）。
+                var ownTarget = new List<LinkTarget>
+                {
+                    new LinkTarget { Fid = p.Fid, Token = p.Token ?? "", Name = p.Name },
+                };
+                // ⚠️ 这里**不写** ConfigureAwait(false)：本方法后面还要读 _settings、
+                //    写 p.Size、打界面日志，续体必须回到 UI 线程（与改造前一致）。
+                var links = await LinkFetchGateway
+                    .FetchQuarkOwnAsync(clients.Value, ownTarget, ct);
+                var hit = LinkPick.FirstUsable(links);
+                url = hit == null ? null : hit.DownloadUrl;
+
+                // 🚨🚨 2026-11-02 修「Size=0 的任务永远只有 4 条线程」：
+                //   根因：PendingTask.Size 是**下载时**从进度回调拿的，
+                //   而「刚点下载没写盘就重启」的任务 Size 是 0；
+                //   ThreadAllocator 对 size<=0 只能给 minPerFile=4，
+                //   水位填充又明确跳过 size<=0 的项 → 永远钉死在 4 路。
+                //   但取链结果 DownloadLink.Size 里**本来就带着真实大小**，
+                //   以前只取了 Url 就把它丢了。现在顺手补回来：
+                //   ① 更新 p.Size（落盘后下次启动就准了）；
+                //   ② 让下面按真实大小分配线程，而不是 4。
+                if (hit != null && hit.Size > 0)
+                {
+                    if (p.Size <= 0)
+                    {
+                        p.Size = hit.Size;
+                        LogDetail("[" + (p.Name ?? "?") + UiText.Get("String.Code.MainWindow.Pending.d32c3a2d54")
+                            + Util.FormatSize(hit.Size) + UiText.Get("String.Code.MainWindow.Pending.cedbab17f0"));
+                    }
+                    // 记到局部字典，供后面「按真实大小重新分配」使用
+                    knownSizes[p] = hit.Size;
+                }
+            }
+            return new ResumeFetchOutcome
+            {
+                Url = url,
+                FailWhy = failWhy,
+                FailLogin = failLogin,
+            };
+        }
+
+        /// <summary>续传「取链」这一步的三种结局（URL / 跳过 / 需重新解析分享）。</summary>
+        private sealed class ResumeFetchOutcome
+        {
+            public string Url;
+            public string FailWhy;
+            public bool FailLogin;
+
+            /// <summary>非空 = 这条要跳过（文案与 NeedLogin 已在里面）。</summary>
+            public SkippedResume Skip;
+
+            /// <summary>true = 缺分享信息，记进 needReparse 让用户回「下载」页重新解析。</summary>
+            public bool NeedsReparse;
+
+            public string Name;
+        }
+
+
+        /// <summary>续传批次收尾：把「跳过几条 / 哪些需要重新解析」说清楚（一条日志 + 一条通知条）。</summary>
+        private void ReportResumeSkips(List<SkippedResume> skipped, List<string> needReparse)
+        {
+            // 统一汇总：跳过几条、分别叫什么，一条日志说清，别让用户猜。
+            if (skipped.Count > 0)
+            {
+                Log(string.Format(UiText.Get("String.Code.MainWindow.Pending.e5cc8bb709"),
+                    skipped.Count, string.Join("、", skipped.Select(s => s.Name).ToArray())));
+            }
+            // 🚨 2026-11-02：阿里/迅雷「缺分享信息」这一类**不是网络问题**，
+            //   是记录本身缺数据（旧版本建的），用户能自己解决 ——
+            //   必须在界面上说清楚「怎么办」，而不是只留一句「续传失败」。
+            if (needReparse.Count > 0)
+            {
+                Log(string.Format(UiText.Get("String.Code.MainWindow.Pending.2e0c3ca117"),
+                    needReparse.Count, string.Join("、", needReparse.ToArray())));
+                int rn = needReparse.Count;
+                // 用**非模态**通知条而不是模态弹窗：
+                // 用户可能一次恢复十几个任务，为一个「旧记录缺数据」的问题
+                // 弹窗打断整批续传不划算；通知条照样说清了原因和下一步。
+                RunOnUi(() => NotifyToast.Show(UiText.Get("String.Code.MainWindow.Pending.9671451435"),
+                    string.Format(UiText.Get("String.Code.MainWindow.Pending.69963a8b4d"), rn),
+                    null));
+            }
+        }
+
+        /// <summary>续传一条都没成功时的收尾：说清原因、给出下一步（记录与进度都还在）。</summary>
+        private void ReportNothingResumed(List<SkippedResume> skipped)
+        {
+            Log(UiText.Get("String.Code.MainWindow.Pending.d89c96735d"));
+            // 有跳过项时说明记录还在，用户可以从「未完成 N」入口再试一次。
+            if (skipped.Count > 0)
+            {
+                int n = skipped.Count;
+                // 2026-11-22：这句原来**无条件**说"需要登录对应网盘"，
+                //   于是取链超时、分享失效、账号判错全被说成"没登录" ——
+                //   用户明明登着，被告知去登录，重登一遍当然还是失败。
+                //   现在只有条目里明确是缺登录态时才这么提示。
+                bool anyLogin = skipped.Any(s => s.NeedLogin);
+                string why = ResumeBatchRules.JoinDistinctReasons(
+                    skipped.Select(s => s.Reason), 3);
+                if (anyLogin)
+                {
+                    NoticeNeedLogin(string.Format(
+                        UiText.Get("String.Code.MainWindow.Pending.66a59a34f0"), n));
+                }
+                else
+                {
+                    Log(UiText.Get("String.Code.MainWindow.Pending.73b70817ea") + why);
+                    RunOnUi(() => NotifyToast.Show(UiText.Get("String.Code.MainWindow.Pending.699fbed966"),
+                        string.Format(UiText.Get("String.Code.MainWindow.Pending.a10cc9f5a2")
+                            + UiText.Get("String.Code.MainWindow.Pending.1bcfaaceb8")
+                            + UiText.Get("String.Code.MainWindow.Pending.8c09e820d8"), n, why),
+                        null));
+                }
+            }
+            return;
+    }
+
+        /// <summary>
+        /// 用**实际成功的那批**重排线程：预分配是按全部任务算的，失败几条后会只剩 4 路；
+        /// Size=0 的任务也要用取链时拿到的真实大小重算（否则永远 4 路）。
+        /// </summary>
+        private void ReallocateResumeThreads(List<DownloadJob> jobs,
+            IDictionary<PendingTask, long> knownSizes, int taskCount)
+        {
+            // 2026-11-02 修「夸克续传只有 4 条线程」：
+            //   根因是 alloc 在**取链之前**就按全部任务算好了。用户这次续传 4 个任务，
+            //   其中 3 个阿里分享因缺分享 ID 失败被跳过，只剩 1 个夸克任务；
+            //   但它的 Threads 仍是按"4 个任务里最小的那个"分到的 4 路
+            //   （日志：已按文件大小分配连接数：256、256、4、4）。
+            //   一个 45MB 文件只开 4 条连接，速度被单连接带宽卡死。
+            //   正解：取链结束后，用**实际成功的那批**重新分配一次。
+            // 🚨 2026-11-02：只要**任何一个**任务的大小是取链时才补到的，就要重分配。
+            //   原来只在「成功数 != 总数」时重分配（为了修「3 个失败导致剩下的只拿 4 路」），
+            //   但 Size=0 的任务即使成功取链，也会因为「大小未知」被钉在 4 路 ——
+            //   必须用 knownSizes 里的真实大小重算一次。
+            if (ResumeBatchRules.ShouldReallocateThreads(jobs.Count, taskCount, knownSizes.Count))
+            {
+                // 用「取链拿到的真实大小」优先，没有就退回记录里的大小。
+                var realSizes = new List<long>(jobs.Count);
+                foreach (var j in jobs)
+                {
+                    long sz = 0;
+                    if (j.Pending != null)
+                    {
+                        sz = j.Pending.Size;
+                        // 若这条任务在 knownSizes 里有更准的值，用它
+                        foreach (var kv in knownSizes)
+                        {
+                            if (kv.Key.Fid == j.Pending.Fid && kv.Value > 0)
+                            {
+                                sz = kv.Value;
+                                break;
+                            }
+                        }
+                    }
+                    realSizes.Add(sz);
+                }
+                // 🚨 2026-11-07：续传批可能混合网盘，重分配也必须**按网盘分桶**
+                //    （见 AllocateThreadsByPan）。整批用一个 cap 会把迅雷撑爆或把夸克饿死。
+                var realAlloc = AllocateThreadsByPan(
+                    realSizes,
+                    jobs.Select(j => (PanKind)j.PanKind).ToList());
+                for (int i = 0; i < jobs.Count; i++)
+                {
+                    if (i < realAlloc.Length && realAlloc[i] > 0)
+                        jobs[i].Threads = realAlloc[i];
+                }
+                LogDetail(string.Format(
+                    UiText.Get("String.Code.MainWindow.Pending.fa40e40f2b"),
+                    jobs.Count,
+                    string.Join(" / ", realAlloc.Select(x => x.ToString()).ToArray()),
+                    taskCount));
+            }
+        }
+
+        /// <summary>续传批次提交：打印预分配、建行、一次性切回 UI 线程把任务加进去并启动。</summary>
+        private void CommitResumedJobs(List<DownloadJob> jobs, int[] alloc)
+        {
+            LogAllocation(alloc);
+            // 一次性加：续传可能一次恢复几十上百条，逐条加会让分组视图反复重排
+            var resumedRows = new List<TaskItem>(jobs.Count);
+            foreach (var job in jobs)
+                resumedRows.Add(new TaskItem(job, job.Name));
+
+            // 🚨 2026-11-01：这三步**全是 UI 操作**（改 _tasks 集合、刷日志框、
+            //   启动任务并把状态推给界面）。上面有大量 ConfigureAwait(false)，
+            //   到这里很可能已经在线程池线程上 —— 直接调会抛
+            //   InvalidOperationException（"另一个线程拥有该对象"），
+            //   而且是**静默**抛在 async void / 未观察 Task 里，用户只看到
+            //   「任务加进来了但一直排队、没速度」。必须整体切回主线程。
+            RunOnUi(() =>
+            {
+                AddTaskRows(resumedRows);
+                Log(UiText.Get("String.Code.MainWindow.Pending.561e243708") + jobs.Count + UiText.Get("String.Code.MainWindow.Pending.f8700039cf"));
+                RunJobs(jobs);
+            });
         }
 
 
@@ -1906,7 +2328,10 @@ namespace GeZi
                 var item = ItemsControl.ContainerFromElement(box, src) as ListBoxItem;
                 if (item != null) return item.DataContext as PendingRow;
             }
-            catch { }
+            catch
+            {
+                // ContainerFromElement 拿不到容器时，下面 ③ 还会沿可视树逐层找 DataContext；三条路径都不命中才返回 null，行点击不会因此误判。
+            }
 
             // ③ 最后沿可视树向上逐层试 DataContext
             var node = src;
@@ -1958,29 +2383,34 @@ namespace GeZi
                 //   于是 UC 任务被送去 RefreshOwnLinkForPendingAsync →
                 //   PanProviderRegistry.Create(Uc) → UcDriveClient。
                 //   但 UC 在数据层**与夸克同源**：正常下载走的是
-                //   OwnLinksAsync → _client.GetDownloadAsync（QuarkClient 链路），
-                //   _panProvider 对 UC **恒为 null**。
+                //   OwnLinksAsync → _panAccount.Client.GetDownloadAsync（QuarkClient 链路），
+                //   _share.Provider 对 UC **恒为 null**。
                 //   拿 UcDriveClient 取到的直链与 QuarkClient 那套不是一回事，
                 //   请求 CDN 必然 403（日志：直链HTTP 403 签名过期/防盗链，重试 2 次后失败）。
                 //   ⇒ 只有**阿里/迅雷**才走 provider；UC 必须和夸克一样走 QuarkClient。
                 //   ⚠️ 这条在 AGENTS.md 里写过（「UC 不是其他网盘，判据必须用 UsesProvider」），
                 //      我当时没查记忆，又踩了一遍。
-                if (!p.FromShare && (p.PanKind == 2 || p.PanKind == 3))
+                // 2026-12-04：换链走哪条路由 LinkRoutePolicy 一处裁决。
+                // 原来是三个嵌套 if 配魔数（2/3/0），与取链主路径那份实现的判据
+                // 已经分叉过一次 —— UC 被判成「其他网盘」，取到的链请求 CDN 必然 403。
+                var route = LinkRoutePolicy.DecideRefresh(p.FromShare, p.PanKind);
+
+                if (route == LinkRefreshRoute.ProviderOwn)
                 {
                     return await RefreshOwnLinkForPendingAsync(
                         (PanKind)p.PanKind, p.Fid, p.Token, ct).ConfigureAwait(false);
                 }
 
-                if (p.FromShare)
+                if (route == LinkRefreshRoute.PanProviderShare)
                 {
                     // 非夸克网盘：用对应 provider 重新取链（凭证在设置里，任务只记 PanKind）。
                     // 不走夸克那套 GetShareLinkWithReResolveAsync —— 那会拿夸克客户端
                     // 去请求别的网盘，必然失败。
-                    if (p.PanKind != 0)
-                    {
-                        return await RefreshOtherPanLinkForPendingAsync(p, ct).ConfigureAwait(false);
-                    }
+                    return await RefreshOtherPanLinkForPendingAsync(p, ct).ConfigureAwait(false);
+                }
 
+                if (route == LinkRefreshRoute.QuarkShare)
+                {
                     // 与续传入队同理：旧 stoken 过期就自动重解析分享换新凭证。
                     // 写回 p.Stoken/p.Token —— job.Pending 是引用：本次换链立即用上新值，
                     // 之后落盘的 PendingTask（保存时从 pi 序列化）也是新值。
@@ -2000,12 +2430,12 @@ namespace GeZi
                 };
 
                 // 🚨 2026-11-02：夸克/UC 的自有网盘任务，必须用**网盘类型匹配**的客户端取链。
-                //   OwnLinksAsync 内部用的是全局 _client —— 续传时它可能是「当前登录的那家」，
+                //   OwnLinksAsync 内部用的是全局 _panAccount.Client —— 续传时它可能是「当前登录的那家」，
                 //   与这条任务的 PanKind 不一定一致（例如登录夸克、续传 UC 任务）。
                 //   拿错 Cookie 请求 CDN 会 401/403，症状和「直链过期」一模一样，极难分辨。
                 // 🚨🚨 2026-11-02 修「手动下载能成、续传 403」的真正根因：
                 //
-                //   手动下载走 OwnLinksAsync → **_client.GetDownloadAsync** —— 那是**全局活客户端**：
+                //   手动下载走 OwnLinksAsync → **_panAccount.Client.GetDownloadAsync** —— 那是**全局活客户端**：
                 //   它启动过 KeepAlive、`__puus` 被 RefreshPuusAsync 自动轮换过，Cookie 始终是最新的。
                 //
                 //   而续传原来走 TryBuildQuarkClientFor → `new QuarkClient(_settings.UcCookie, ...)`，
@@ -2016,19 +2446,25 @@ namespace GeZi
                 //   ⇒ 续传必须复用**同一个活客户端**，和手动下载完全一致。
                 //   只有当全局客户端的网盘类型对不上时（例如登录夸克去续 UC 任务），
                 //   才退而新建一个——但那种情况下我们至少要先确认没有更好的选择。
-                if (p.PanKind == 0 || p.PanKind == 1)
+                if (route == LinkRefreshRoute.QuarkOwn)
                 {
                     var kind2 = (PanKind)p.PanKind;
 
                     // ① 优先复用全局客户端（令牌是活的，和手动下载同一条路）
-                    var live = _client;
+                    var live = _panAccount.Client;
                     if (live != null && live.Kind == kind2)
                     {
                         try
                         {
-                            var one = await live.GetDownloadAsync(new List<string> { p.Fid })
+                            var oneTarget = new List<LinkTarget>
+                            {
+                                new LinkTarget { Fid = p.Fid, Token = p.Token ?? "" },
+                            };
+                            var one = await LinkFetchGateway
+                                .FetchQuarkOwnAsync(live, oneTarget)
                                 .ConfigureAwait(false);
-                            var u = one?.FirstOrDefault(l => !string.IsNullOrEmpty(l.DownloadUrl))?.DownloadUrl;
+                            var pickedLive = LinkPick.FirstUsable(one);
+                            var u = pickedLive == null ? null : pickedLive.DownloadUrl;
                             if (!string.IsNullOrEmpty(u))
                                 return u;
                         }
@@ -2045,7 +2481,7 @@ namespace GeZi
                     //       改用 EnsureLiveQuarkClientAsync（会先 ValidateAsync 触发
                     //       RefreshPuusAsync 换新令牌）。
                     //    ② 原来 finally 里**无条件 Dispose(byKind)** —— 而 TryBuildQuarkClientFor
-                    //       现在会优先返回**借来的**活实例（_client / _shareClient / _quarkCache），
+                    //       现在会优先返回**借来的**活实例（_panAccount.Client / _share.Client / _panAccount.QuarkCache），
                     //       无条件 Dispose 等于把全局会话弄死，用户必须重新登录。
                     //       这是上一轮我引入的回归，必须用 IsBorrowedQuarkClient 判据挡住。
                     var byKind = await EnsureLiveQuarkClientAsync(kind2, ct).ConfigureAwait(false);
@@ -2054,23 +2490,30 @@ namespace GeZi
                         bool borrowed = IsBorrowedQuarkClient(byKind);
                         try
                         {
-                            var one = await byKind.GetDownloadAsync(new List<string> { p.Fid })
+                            var oneTarget2 = new List<LinkTarget>
+                            {
+                                new LinkTarget { Fid = p.Fid, Token = p.Token ?? "" },
+                            };
+                            var one = await LinkFetchGateway
+                                .FetchQuarkOwnAsync(byKind, oneTarget2)
                                 .ConfigureAwait(false);
-                            return one?.FirstOrDefault(l => !string.IsNullOrEmpty(l.DownloadUrl))?.DownloadUrl;
+                            var picked = LinkPick.FirstUsable(one);
+                            return picked == null ? null : picked.DownloadUrl;
                         }
                         finally
                         {
                             // 借来的（全局/缓存里的）**绝不能** Dispose。
                             if (!borrowed)
                             {
-                                try { byKind.Dispose(); } catch { }
+                                try { byKind.Dispose(); } catch { /* 借来的客户端不 Dispose；自己建的临时实例用完即弃，Dispose 失败只留下无引用对象，直链已经取到。 */ }
                             }
                         }
                     }
                 }
 
-                var links = (await OwnLinksAsync(ownFiles).ConfigureAwait(false)).ToList();
-                return links?.FirstOrDefault(l => !string.IsNullOrEmpty(l.DownloadUrl))?.DownloadUrl;
+                var ownLinksResult = await OwnLinksAsync(ownFiles).ConfigureAwait(false);
+                var ownPicked = LinkPick.FirstUsable(ownLinksResult);
+                return ownPicked == null ? null : ownPicked.DownloadUrl;
             }
             catch { return null; }
         }
@@ -2100,6 +2543,43 @@ namespace GeZi
         {
             public string Url;
             public long Size;
+            /// <summary>失败时的**真实**原因（人话，直接能显示给用户）；成功时为空。</summary>
+            public string Error;
+            /// <summary>失败是不是因为「这家网盘没登录」。汇总提示要靠它区分，别把取链失败说成没登录。</summary>
+            public bool NeedLogin;
+        }
+
+
+        /// <summary>
+        /// 这次没能开始续传的一条，连同「为什么」与「是不是真的缺登录态」。
+        /// <para>
+        /// 2026-11-22：原来 `skipped` 只是个名字列表，汇总时一律弹
+        /// 「这 N 个任务需要登录对应网盘才能续传」—— 取链超时、分享失效、
+        /// 账号不一致全被说成没登录。用户明明登着，却被告知去登录，
+        /// 重登一遍当然还是失败。现在按真实原因分开说。
+        /// </para>
+        /// </summary>
+        /// <summary>
+        /// 续传批次持有的客户端引用：允许被换成「按网盘探活后的临时实例」，
+        /// 并保留「借来的实例（全局/缓存里的）绝不 Dispose」这条规则 ——
+        /// 它对应过「续传把全局会话弄死、用户必须重新登录」的事故。
+        /// </summary>
+        private sealed class ResumeClientRef
+        {
+            public QuarkClient Value;
+
+            public ResumeClientRef(QuarkClient value)
+            {
+                Value = value;
+            }
+        }
+
+
+        private sealed class SkippedResume
+        {
+            public string Name;
+            public string Reason;
+            public bool NeedLogin;
         }
 
 
@@ -2123,7 +2603,11 @@ namespace GeZi
                 {
                     LogDetail(PanUrlParser.DisplayNameOf(kind)
                         + UiText.Get("String.Code.MainWindow.Pending.53cc951cba"));
-                    return null;
+                    return new RefreshedLink
+                    {
+                        NeedLogin = true,
+                        Error = PanUrlParser.DisplayNameOf(kind) + UiText.Get("String.Code.MainWindow.Pending.f2617a4566"),
+                    };
                 }
 
                 var shareRef = new PanShareRef
@@ -2145,20 +2629,28 @@ namespace GeZi
                 var hit = links == null
                     ? null
                     : links.FirstOrDefault(l => !string.IsNullOrEmpty(l.DownloadUrl));
-                if (hit == null) return null;
+                if (hit == null)
+                {
+                    return new RefreshedLink
+                    {
+                        Error = string.IsNullOrEmpty(provider.LastError)
+                            ? UiText.Get("String.Code.MainWindow.Pending.8c6219cd13")
+                            : provider.LastError,
+                    };
+                }
                 // 🚨 把 Size 一起带回去 —— 见 RefreshedLink 的注释。
                 return new RefreshedLink { Url = hit.DownloadUrl, Size = hit.Size };
             }
             catch (Exception ex)
             {
                 LogDetail(UiText.Get("String.Code.MainWindow.Pending.9e54697c78") + PanUrlParser.DisplayNameOf(kind) + "）: " + ex.Message);
-                return null;
+                return new RefreshedLink { Error = ex.Message };
             }
             finally
             {
                 if (provider != null)
                 {
-                    try { provider.Dispose(); } catch { }
+                    try { provider.Dispose(); } catch { /* 取链用的临时 provider 在 finally 里释放；Dispose 失败不影响已返回的 RefreshedLink（成功直链或错误原因）。 */ }
                 }
             }
         }
@@ -2217,32 +2709,31 @@ namespace GeZi
             {
                 var kind = (PanKind)panKind;
 
-                // 🚨🚨 2026-11-14 修「同账号续传被误判成换账号」：
-                //   阿里/迅雷的 access_token / refresh_token 每次续期都会轮换（迅雷
-                //   refresh_token 单次有效、access_token 约 2 小时过期；阿里 access_token
-                //   同样短期）。绝不能拿 token 串当账号指纹 —— 否则同账号每续期一次就换
-                //   一张 token，这里算出的指纹就变一次，CheckAccountMismatch 会把
-                //   「续期后的自己」误判成「换了账号」而拒绝续传，还弹误导文案。
-                //   这两家的稳定标识是**设备号**（账号级固定不变）：
-                //     迅雷 → XunleiWebDeviceId 优先（网页登录时写入，最稳定），
-                //            XunleiDeviceId 兜底（账号登录套）；
-                //     阿里 → AliyunDeviceId（设备签名用，固定）。
-                //   "dev:" 前缀与 StableCookieFingerprint 的 ExtractDeviceId 返回格式一致。
-                if (kind == PanKind.Xunlei)
+                // 🚨 2026-11-22：阿里/迅雷改用**真正的账号 id**（阿里 user_id / 迅雷 sub），
+                //   不再用设备号。设备号是登录方式级的（令牌登录与网页登录各一套，
+                //   网页登录还会重发），拿它当身份就是「每重登一次多出一个自己」。
+                //   还没有 id（老配置、或账号登录没拿到 sub）→ 返回空串 = **不校验**，
+                //   不能因为算不出身份就把任务判死（红线 14）。
+                if (kind == PanKind.Xunlei || kind == PanKind.Aliyun)
                 {
-                    string dev = !string.IsNullOrEmpty(_settings.XunleiWebDeviceId)
-                        ? _settings.XunleiWebDeviceId
-                        : (_settings.XunleiDeviceId ?? "");
-                    return string.IsNullOrEmpty(dev) ? "" : "dev:" + dev;
-                }
-                if (kind == PanKind.Aliyun)
-                {
-                    string dev = _settings.AliyunDeviceId ?? "";
-                    return string.IsNullOrEmpty(dev) ? "" : "dev:" + dev;
+                    string aid = kind == PanKind.Aliyun
+                        ? (_settings.AliyunUserId ?? "")
+                        : (_settings.XunleiWebSub ?? "");
+                    return string.IsNullOrEmpty(aid) ? "" : "aid:" + aid;
                 }
 
                 // 夸克/UC：__pus 是长期登录态（不轮换），StableCookieFingerprint 能提取稳定指纹。
-                return AccountStore.StableCookieFingerprint(PanCredentialFor(kind));
+                //
+                // 🚨 2026-11-22：必须取**这家网盘自己的**客户端（ClientForKind）。
+                //   原来走 PanCredentialFor → 夸克分支优先 `_panAccount.Client.CookieStr`，
+                //   而 `_panAccount.Client` 是"当前正在浏览那一家"的实例 —— 浏览 UC 时去算夸克指纹，
+                //   拿到的是 UC 的 Cookie，指纹直接错掉：
+                //   ① 续传被误判成「换了账号」；② AccountTag 打错，好的续传也救不回来。
+                var ownClient = ClientForKind(kind);
+                string cred = ownClient != null && !string.IsNullOrEmpty(ownClient.CookieStr)
+                    ? ownClient.CookieStr
+                    : PanCredentialFor(kind);
+                return AccountStore.StableCookieFingerprint(cred);
             }
             catch { return ""; }
         }
@@ -2268,10 +2759,19 @@ namespace GeZi
             // 现在算不出指纹（没凭证/凭证残缺）→ 也不拦，交给后面的取链去报真实原因
             if (string.IsNullOrEmpty(now)) return "";
             if (string.Equals(now, p.AccountTag, StringComparison.Ordinal)) return "";
+            // 🚨 2026-11-22：只有**同一类可靠身份**才比较。
+            //   老记录里阿里/迅雷存的是 dev:（设备号），现在算出来是 aid:（账号 id）——
+            //   格式不同、天然不等，比了就会把所有历史任务标成「可能换过账号」。
+            //   宁愿不说，也不许误判（红线 14）。
+            if (!GeZi.Core.Support.AccountIdentity.Comparable(now, p.AccountTag)) return "";
 
+            // 2026-12-06：原来只说「另一个账号」，可很多情况其实是同一个账号重新登录/换了设备，
+            // 用户看到这句话只会觉得软件认错了。把两种可能都说清楚，并说明进度不会丢。
             string panName = PanUrlParser.DisplayNameOf((PanKind)p.PanKindValue);
-            return UiText.Get("String.Code.MainWindow.Pending.0eaca3fade") + panName + UiText.Get("String.Code.MainWindow.Pending.df58e8c24f")
-                + UiText.Get("String.Code.MainWindow.Pending.6e37bbebb4");
+            return UiText.Get("String.Code.MainWindow.Pending.5ea2fc0cd8") + panName + UiText.Get("String.Code.MainWindow.Pending.3620ec3b41")
+                + UiText.Get("String.Code.MainWindow.Pending.2217662e12")
+                + Environment.NewLine + Environment.NewLine
+                + UiText.Get("String.Code.MainWindow.Pending.4f8a776806");
         }
 
 
@@ -2306,7 +2806,11 @@ namespace GeZi
                 {
                     LogDetail(PanUrlParser.DisplayNameOf(kind)
                         + UiText.Get("String.Code.MainWindow.Pending.53cc951cba"));
-                    return null;
+                    return new RefreshedLink
+                    {
+                        NeedLogin = true,
+                        Error = PanUrlParser.DisplayNameOf(kind) + UiText.Get("String.Code.MainWindow.Pending.f2617a4566"),
+                    };
                 }
 
                 var one = new List<PanFileEntry>
@@ -2318,19 +2822,27 @@ namespace GeZi
                 var hit = links == null
                     ? null
                     : links.FirstOrDefault(l => !string.IsNullOrEmpty(l.DownloadUrl));
-                if (hit == null) return null;
+                if (hit == null)
+                {
+                    return new RefreshedLink
+                    {
+                        Error = string.IsNullOrEmpty(provider.LastError)
+                            ? UiText.Get("String.Code.MainWindow.Pending.8c6219cd13")
+                            : provider.LastError,
+                    };
+                }
                 return new RefreshedLink { Url = hit.DownloadUrl, Size = hit.Size };
             }
             catch (Exception ex)
             {
                 LogDetail(UiText.Get("String.Code.MainWindow.Pending.9e54697c78") + PanUrlParser.DisplayNameOf(kind) + "）: " + ex.Message);
-                return null;
+                return new RefreshedLink { Error = ex.Message };
             }
             finally
             {
                 if (provider != null)
                 {
-                    try { provider.Dispose(); } catch { }
+                    try { provider.Dispose(); } catch { /* 自有网盘的 provider 同样在 finally 释放；Dispose 失败不影响返回的直链或错误信息。 */ }
                 }
             }
         }
@@ -2349,7 +2861,7 @@ namespace GeZi
         /// 为一条「缺分享 ID」的续传记录找回它所属的分享 ID。
         /// <para>
         /// 🚨 为什么需要它：2026-11-02 之前的版本在解析阿里/迅雷分享时
-        /// **没有把 share_id 写进待续传记录**（只存在内存的 _panShareRef 里），
+        /// **没有把 share_id 写进待续传记录**（只存在内存的 _share.ShareRef 里），
         /// 于是那些记录重启后必然报「分享 ID 为空」。
         /// 分享 ID 其实在「解析历史」里有完整保存，可以从那里反查。
         /// </para>

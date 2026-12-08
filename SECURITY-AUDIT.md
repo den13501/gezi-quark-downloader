@@ -201,6 +201,52 @@ v2.3.1-zh-Hant.1 發布當天，有使用者回報 Windows Defender 在下載時
 2. 發布包內的二進位執行檔與第三方 DLL（`zxing.dll`、OpenSSL DLL、`WebView2Loader.dll` 等）仍未經 Authenticode 簽章（除 Microsoft 簽章的 `vcruntime140*.dll` 與 WebView2 託管組件外）。
 3. `GeZi.Core`、`GeZi.Providers`、`GeZi.DownloadEngine` 與 `GeZi.Application` 的錯誤訊息與日誌目前仍為簡體中文。
 
+## v2.4.5 繁體中文版整合審查（2026-12-08）
+
+整合上游 `v2.4.5`（提交 `3fbdc86`，自 `v2.4.4` `3a03237` 以來共 310 個提交）時，針對上游介面重構、HTTP/2 傳輸層預設啟用、加密直鏈快照、零空 `catch` 門禁與本分支安全強化進行覆核。
+
+### 上游安全機制與新模組審查
+
+- **`OpenSslTls`**：維持 `SSL_VERIFY_PEER` + `SSL_set1_host` + `SSL_get_verify_result(ssl) == X509_V_OK` 與 Windows 憑證庫匯出驗證，未見降級為 `SSL_VERIFY_NONE` 的路徑。
+- **`SecretProtector`**：維持 `CurrentUser` DPAPI 搭配獨立金鑰檔 `%LOCALAPPDATA%\GeZi\secret.key`（ACL 收緊至目前使用者）與 fail-closed `SecretProtectionException`。
+- **`LinkSnapshot`（`v2.4.5` 新增）**：於 `GeZi.Core/Support/LinkSnapshot.cs` 將續傳備援直鏈與請求頭（含 Cookie／Referer／UA／Origin）以 DPAPI（`SecretProtector.Protect`）加密後才隨 `PendingTask.LinkSnapshot` 寫入 `GeZi.state.json`；加密失敗時回傳空字串，不落盤明文憑證。
+- **`H2ChunkTransport`（`v2.4.5` 預設啟用）**：使用 `System.Net.Http.WinHttpHandler` 進行 HTTP/2 多工傳輸，沿用 Windows 系統預設 TLS 憑證驗證，未設置 `ServerCertificateCustomValidationCallback` 放行無效憑證。
+- **`FileLog`、`LogRedactor` 與 `PackRedactor`**：所有寫入 `GeZi.log` 與診斷包的資料統一收口至 `FileLog.Write`，並經 `LogRedactor`／`PackRedactor` 進行深層脫敏。
+- **空 `catch` 與文件門禁**：上游新增 `tools/audit_empty_catch.py`（基線 `0` 處無說明空 `catch`）與 `tools/check_handoff.py`，已納入本分支打包檢查流程。
+
+### 固化的 `lib/net48/*.dll` 供應鏈與簽章檢查（`v2.4.5` 新增）
+
+為支援 .NET Framework 4.8 上的 HTTP/2 ALPN，上游於 `lib/net48/` 新增 5 個固化 DLL。經 PowerShell `Get-AuthenticodeSignature` 與 `Get-FileHash` 實測，**5 個檔案皆具備有效的 Microsoft Authenticode 簽章（`Status=Valid`）**：
+
+| 檔案 | 簽章狀態 | SHA-256 |
+|---|---|---|
+| `System.Buffers.dll` | `Valid`（Microsoft Windows） | `accccfbe45d9f08ffeed9916e37b33e98c65be012cfff6e7fa7b67210ce1fefb` |
+| `System.Memory.dll` | `Valid`（Microsoft Windows） | `bf3fb84664f4097f1a8a9bc71a51dcf8cf1a905d4080a4d290da1730866e856f` |
+| `System.Net.Http.WinHttpHandler.dll` | `Valid`（Microsoft Corporation） | `055662f587a076e33c80487b44f9a12c711493fa134fae7a0870269b499c9449` |
+| `System.Numerics.Vectors.dll` | `Valid`（Microsoft Corporation） | `1d3ef8698281e7cf7371d1554afef5872b39f96c26da772210a33da041ba1183` |
+| `System.Runtime.CompilerServices.Unsafe.dll` | `Valid`（Microsoft Windows Hardware Compatibility Publisher） | `37768488e8ef45729bc7d9a2677633c6450042975bb96516e186da6CB9CD0DCF` |
+
+### 重新套用本分支的安全強化與差異維護
+
+- **`ShellLaunch.OpenUrl`**：保留絕對 `http://` / `https://` 白名單驗證，拒絕含 `UserInfo` 的網址。
+- **`.bak` 備份與損毀自動復原**：在 `GeZi.Core.Storage.AtomicFile`、`GeZi.AtomicFile`、`SettingsStore`、`AccountStore`（含 `v2.4.5` 新增的 `UpdateAvatar` 寫入點與重複檔案清理）、`HistoryStore`（保留 `SanitizeShares`／`DecryptSecrets`）與 `FavoriteStore`（保留 `SanitizeItems`）全面保留 `.bak` 備份與損毀自動讀取復原，並於所有防禦性 `catch` 補上理由註解以維持 `0` 空 `catch`。
+- **檢查更新與版本（`GitHubReleaseChecker`、`UpdateVersion`、`UpdatePromptWindow`、`AboutWindow`、`MainWindow.Misc`）**：指向 `den13501/gezi-quark-downloader`、遵循 `NetworkOptions.ApplyTo(request)`、以 `IsSafeHttpsUrl` 過濾連結、保留 `-zh-Hant.N` 解析／比較與 UI `ToDisplayString()` 顯示；5 個 `.csproj` 版本升至 `2.4.5.1`。
+- **繁中在地化安全防護（`tools/localize_zh_hant.py`、`ErrorText.cs`）**：保護 WebView2 內嵌 JS、`ErrorText.cs`、`GeZi.Core`/`Providers`/`DownloadEngine`/`ShellReveal`/`FileLog` 的簡中比對關鍵字（`/* keep-zh-hans */`）與新 UI 元件（`MainWindow.Tips`、`HorizontalWheelPicker`、`UiSeams` 等）。
+- **打包腳本（`tools/package_release.py`）**：整合上游 `H2_DEPENDENCIES`（5 個 H2 DLL）、頂層 `GeZi/` 目錄結構、`bindingRedirect` 檢查、過期產物檢查、zip 清單／時間戳自檢與倉庫健康門禁，同時保留 `-zh-Hant.N` 命名、CycloneDX `AGPL-3.0-or-later` SBOM、隨包附帶 `RELEASE-2.4.5.md` 與 `SECURITY-AUDIT.md`，以及 `FORBIDDEN` 封鎖 `*.bak` 與 `*.broken-*`。
+
+### 驗證結果（2026-12-08）
+
+- **`.NET Framework 4.8` Release 建置**（本機 .NET SDK `8.0.425`）：上游 `Directory.Build.props` 於 Release 啟用 `TreatWarningsAsErrors=true`；上游既有 3 處無 `await` 之 `async` 方法（`ConcurrentStream.cs:525`、`WebLoginWindow.cs:683`、`MainWindow.Browse.cs:740`）在 SDK `8.0.425` 下會觸發 `CS1998`（上游 CI 使用 SDK `11.0.100` 則未觸發）。在不改動引擎與上游 `CS1998` 方法的前提下，以 `-p:NoWarn=1998` 建置 `src/GeZi/GeZi.csproj`（`-t:Rebuild`）與 `tests/GeZi.SelfTest/GeZi.SelfTest.csproj`：**0 錯誤、0 C# 編譯器警告**（僅與上游 CI 相同之 1 筆 MSBuild `MSB3836` `System.Memory` 繫結重導向警告）。
+- **`GeZi.SelfTest.exe`**：執行通過，結束代碼 `0`，輸出 **`PASS=1079 / SKIP=0 / FAIL=0`**，末行 `SELFTEST_OK`（含 DPAPI、`LinkSnapshot`、日誌脫敏、HTTP/2 預算、三網盤契約測試與 `-zh-Hant.N` 版本比較測試）。
+- **倉庫門禁**：`py tools/audit_empty_catch.py --check` 通過（掃描 245 個檔案，空 `catch` 0 處）；`py tools/check_handoff.py` 通過（11 份文件、79 處路徑引用全數有效）。
+- **發布包與 GUI 煙霧測試**：`py tools/package_release.py --from-build --out publish` 通過全部包內檢核，產出 `GeZi-v2.4.5-zh-Hant.1-win-x64.zip`（含 24 個白名單檔案 + `SHA256SUMS.txt` + `sbom.json`，無 `.pdb` 與任何使用者狀態檔）。將壓縮包解壓至獨立臨時目錄後啟動 `GeZi-download.exe` 持續運行 5 秒未崩潰，`GeZi.log` 正常寫入繁中就緒訊息與 `GeZi 2.4.5.1` 啟動記錄。
+
+### 尚存風險與限制
+
+1. 本次未使用真實帳號登入四家網盤，亦未實測大型檔案下載、HTTP/2 實網傳輸、續傳與邊下邊播；多網盤協定與下載引擎行為以上游實測與 `GeZi.SelfTest` 模擬測試為準。
+2. 發布包內的二進位主程式與部分第三方 DLL（`zxing.dll`、OpenSSL DLL、`WebView2Loader.dll` 等）仍未經 Authenticode 簽章（除 Microsoft 簽章的 `vcruntime140*.dll`、WebView2 託管 DLL 與新增 5 個 `lib/net48/*.dll` 外）。
+3. `GeZi.Core`、`GeZi.Providers`、`GeZi.DownloadEngine` 與 `GeZi.Application` 的內部訊息與部分日誌仍為簡體中文。
+
 ## 使用提醒
 
 - 僅從可信來源取得建置包，並核對隨附 SHA-256。

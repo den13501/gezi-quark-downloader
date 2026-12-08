@@ -38,8 +38,18 @@ namespace GeZi.DownloadEngine
                 if (connBudget < 64) connBudget = 64;
                 if (connBudget > 8192) connBudget = 8192;
                 ServicePointManager.DefaultConnectionLimit = connBudget;
-                // 每次新建连接都刷新 DNS：夸克 CDN 有多个 IP，这样才能命中不同节点提速
-                ServicePointManager.DnsRefreshTimeout = 0;
+                // 🚨 2026-11-21：DNS 缓存 5 分钟（原来写 0 = 每次新建连接都重新解析）。
+                //
+                // 写 0 的初衷是「夸克 CDN 有多个 IP，每次重新解析能命中不同节点」，
+                // 但代价被严重低估：慢连接看门狗每 10 秒最多重连 4 次，512 并发下
+                // 就是每秒数十次新建连接 —— 每一次都要走一遍 DNS（.NET Framework 的
+                // 解析还是**同步阻塞**的，占线程）。用户报「开下载时路由器都卡」，
+                // 一部分就是这种查询风暴，而不是带宽。
+                //
+                // 5 分钟仍然能让 IP 轮转（缓存到期后重新解析），代价只是「同一条
+                // ServicePoint 在 5 分钟内固定用一个 CDN IP」—— 实际影响可忽略：
+                // 连接池本来就会把同一 host 的连接集中复用，不会因为换 IP 提速。
+                ServicePointManager.DnsRefreshTimeout = 300000;
                 // 省掉 Expect: 100-continue 的一次往返
                 ServicePointManager.Expect100Continue = false;
                 // 关闭 Nagle 算法，降低小请求（API 调用）延迟
@@ -75,7 +85,7 @@ namespace GeZi.DownloadEngine
                 ThreadPool.GetMinThreads(out _, out ioMin);
                 ThreadPool.SetMinThreads(min, Math.Max(ioMin, min));
             }
-            catch { }
+            catch { /* 这些是进程级吞吐调优（连接上限 / DNS 缓存 / 线程池下限），平台拒绝某项设置只影响性能，不影响下载正确性。 */ }
         }
     }
 }

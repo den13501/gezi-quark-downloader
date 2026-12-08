@@ -3,6 +3,9 @@
 > 一个 Windows 桌面端的**四网盘下载器** —— 夸克 / UC / 阿里云盘 / 迅雷云盘，
 > 分享链接解析、免转存直链、高并发多连接下载、边下边播、多账号管理、深色模式。
 > 基于 **.NET Framework 4.8 + WPF** 开发，第三方库固化随仓库分发（仅内嵌登录需还原 1 个 NuGet 包）。
+>
+> 当前版本 **v2.4.5** —— 界面按现代简约风整体重做，账号体系改用网盘真实 ID 识别。
+> 本版改了什么见 [RELEASE-2.4.5.md](RELEASE-2.4.5.md)。
 
 <p align="center">
   <img src="src/GeZi/Resources/app-logo.png" width="120" alt="鸽子下载">
@@ -21,21 +24,21 @@
 這個倉庫是上游 [huaotem-bot/GeZi-downloader](https://github.com/huaotem-bot/GeZi-downloader)（原名 `gezi-quark-downloader`）的**繁體中文（台灣）分支**。
 上游的功能與修正會持續整合進來，並在此基礎上提供下列額外內容：
 
-| | 本分支（`v2.4.4-zh-Hant.1`） | 上游簡體版（`v2.4.4`） |
+| | 本分支（`v2.4.5-zh-Hant.1`） | 上游簡體版（`v2.4.5`） |
 |---|---|---|
-| **介面語言** | 完整繁體中文（台灣）：主視窗、設定、登入（含內嵌／簡訊／QR Code 視窗）、收藏夾、風控參謀、工作、歷史、系統匣、對話框、工具提示與動態狀態，用語採台灣慣用詞 | 簡體中文 |
-| **OpenSSL 憑證驗證** | ✅ 沿用並實測驗證上游 `v2.4` 改寫的 `SSL_VERIFY_PEER` + `SSL_set1_host` + Windows 憑證庫驗證（絕不降級 `SSL_VERIFY_NONE`） | ✅ 已於 v2.4 改為 `SSL_VERIFY_PEER` + Windows 憑證庫 |
-| **登入資料保護** | ✅ DPAPI + 獨立金鑰檔（`secret.key` 收緊目前使用者 ACL），加密失敗中止儲存（`SecretProtectionException`），絕不降級明文 | ✅ 已於 v2.4 改為獨立 `secret.key` + fail-closed |
+| **介面語言** | 完整繁體中文（台灣）：主視窗、設定、登入（含內嵌／簡訊／QR Code 視窗）、收藏夾、小提示卡片、需續期狀態、橫向滾輪選擇器、工作、歷史、系統匣、對話框、工具提示與動態狀態，用語採台灣慣用詞 | 簡體中文 |
+| **OpenSSL 憑證驗證** | ✅ 沿用並實測驗證上游 `v2.4` 改寫的 `SSL_VERIFY_PEER` + `SSL_set1_host` + Windows 憑證庫驗證（絕不降級 `SSL_VERIFY_NONE`）；`H2ChunkTransport` 亦走 `WinHttpHandler` 預設憑證驗證 | ✅ 已於 v2.4 改為 `SSL_VERIFY_PEER` + Windows 憑證庫 |
+| **登入資料與快照保護** | ✅ DPAPI + 獨立金鑰檔（`secret.key` 收緊目前使用者 ACL），加密失敗中止儲存（`SecretProtectionException`），絕不降級明文；`LinkSnapshot` 亦採 DPAPI 加密落盤 | ✅ 已於 v2.4 改為獨立 `secret.key` + fail-closed + `LinkSnapshot` |
 | **設定／帳號／歷史／收藏檔** | ✅ 唯一暫存檔 + `Flush(true)` + `File.Replace` 原子更新，**額外保留 `.bak` 備份**，主檔損毀時自動改讀 `.bak` 復原 | 單向 `File.Replace(..., null)`，不保留 `.bak` 備份 |
 | **開啟網址** | ✅ 只接受 HTTP／HTTPS，拒絕帶帳密（user-info）的網址 | 任意字串交給 Windows Shell |
 | **檢查更新** | ✅ 指向本分支的 Releases；認得 `-zh-Hant.N` 修訂號；過濾僅接受安全 HTTPS 連結；遵循「跟隨系統代理」 | 指向上游倉庫且寫死直連 |
-| **打包與安全審查** | ✅ [SECURITY-AUDIT.md](SECURITY-AUDIT.md) 逐版記錄審查結果；打包白名單額外封鎖 `.bak`、`.broken-*` 與新增狀態檔 | 基礎白名單打包 |
+| **打包與安全審查** | ✅ [SECURITY-AUDIT.md](SECURITY-AUDIT.md) 逐版記錄審查結果（並隨包附上上游 [RELEASE-2.4.5.md](RELEASE-2.4.5.md)）；SBOM 標示 `AGPL-3.0-or-later`；打包白名單額外封鎖 `.bak` 與 `.broken-*` | 基礎白名單打包（SBOM 仍寫 `GPL-3.0-or-later`） |
 
 ### 版本與下載命名
 
 - 版本號 `vX.Y.Z-zh-Hant.N`：`X.Y.Z` 對應整合的上游版本，`N` 是繁中版自己的修訂號。
-  例如 `v2.4.4-zh-Hant.1` 是以上游 `v2.4.4` 為基礎的第一個繁中版（組件版本 `2.4.4.1`）。
-- 執行檔與壓縮檔跟隨上游命名：主程式 `GeZi-download.exe`，發布包 `GeZi-vX.Y.Z-zh-Hant.N-win-x64.zip`（內附 `SHA256SUMS.txt`、`sbom.json` 與 `SECURITY-AUDIT.md`）。
+  例如 `v2.4.5-zh-Hant.1` 是以上游 `v2.4.5` 為基礎的第一個繁中版（組件版本 `2.4.5.1`）。
+- 執行檔與壓縮檔跟隨上游命名：主程式 `GeZi-download.exe`，發布包 `GeZi-vX.Y.Z-zh-Hant.N-win-x64.zip`（內附 `SHA256SUMS.txt`、`sbom.json`、`RELEASE-2.4.5.md` 與 `SECURITY-AUDIT.md`）。
 - 每個 Release 都會註明整合的**上游提交／標籤**，方便對照差異。
 
 ### 與上游的關係
@@ -63,13 +66,20 @@
 - **断点续传**：中途暂停、软件重启、直链失效，都能接着下，不会从头重下（免转存任务同样支持）
 - **限速自适应**：被服务端限流时自动退避，空闲后自动恢复
 - **取消即清理**：取消任务会立刻删除本地残留（想保留进度请用「暂停」）
+- **机械盘保护**：下载目录在机械盘上时自动压低并发、改走大批量合并写入，机械盘上不提供边下边播（会说明原因，不是点了没反应）
+- **下载前空间检查**：目标盘放不下时先提示，不会下到一半才发现写不进
+- **失败自动重试**：连接类失败 3 分钟后自动再来一轮，最多 2 轮，不用一直守着点重试
 
 ### 解析与登录
 - **分享链接解析**：支持四网盘分享链接（含带口令的链接），按域名自动判断网盘
 - **免转存直链**：文件右键可选「免转存下载」，不占用网盘空间
 - **二维码识别**：分享页只给二维码图片时，可截图识别（Ctrl+V / 选文件 / 拖拽）
 - **扫码登录**：内置 OpenSSL 通道完成扫码登录与账号信息获取
-- **多账号**：可保存多个账号，一键切换；账号档案按网盘隔离
+- **多账号**：可保存多个账号，一键切换；账号档案按网盘隔离，列表里显示账号头像与昵称
+- **账号身份按真实 ID 识别**：以网盘自己的账号 ID 为准（不是昵称，也不是设备号）——同名不同号不会串，同一账号也不会重复建档
+- **登录态四家并发校验**：启动与切换网盘时四家同时校验，不再依次等待
+- **「需续期」状态**：阿里云盘 / 迅雷云盘授权到期时，「当前状态」显示「需续期」并在「切换」旁给出「续期」按钮，续期成功自动恢复为已登录
+- **扫码登录不依赖 Python**：走内置 OpenSSL 通道，失败时按真实原因提示
 
 ### 多网盘
 统一在 `IPanProvider` 之下，新增网盘不影响下载引擎：
@@ -91,9 +101,12 @@
 - **边下边播**：未下完也能用 VLC 播放已下载部分
 - **深色模式**：亮色 / 深色 / 跟随系统
 - **托盘常驻 + 悬浮小窗**：关掉主窗口也继续下载
-- **导出直链**：纯直链 / curl / aria2c / Motrix 界面四种格式
+- **导出直链**：纯直链 / curl / aria2c 三种格式
 - **拖拽添加**：支持拖拽链接、文件到窗口
-- **检查更新**：启动时查询本仓库的 Releases，有新版本时在「关于」页亮红点（只通知，不会自动下载或覆盖安装）
+- **小贴士**：侧栏底部常驻卡片，12 秒自动轮换一条使用提示，右侧箭头可手动看下一条
+- **灵动岛提示**：解析、入队、登录等结果在窗口顶部以岛状提示反馈，不打断当前操作
+- **统一的弹窗样式**：续传、获取直链、下载历史、账号列表、网盘连接数、识别二维码等窗口按同一套样式重做（整窗一色、按钮分主次、危险操作靠右）
+- **连接数横向滚轮**：中心高亮、两侧透视、松手吸附，支持键盘与点选，带轻微选择音
 
 ---
 
@@ -115,11 +128,12 @@
 
 ### 方式一：下载发行版（推荐）
 
-1. 从 [Releases](https://github.com/den13501/gezi-quark-downloader/releases) 下载 `GeZi-v2.4.4-zh-Hant.1-win-x64.zip` 并解压到任意目录
+1. 从 [Releases](https://github.com/den13501/gezi-quark-downloader/releases) 下载 `GeZi-v2.4.5-zh-Hant.1-win-x64.zip` 并解压到任意目录
 2. 双击 `GeZi-download.exe` 即可运行
 3. 若系统缺少 .NET Framework 4.8，Windows 会弹窗提示，按引导安装即可
 
-> 无需安装 Python —— 扫码登录所需的 OpenSSL 已内置，随程序一并放在 `GeZi.exe` 同一目录。
+> 无需安装 Python —— 扫码登录所需的 OpenSSL 已内置于 `lib/OpenSSL/` 目录。
+> 下载完成后可以对照包内 `SHA256SUMS.txt` 校验文件完整性。
 
 ### 方式二：从源码构建
 
@@ -187,14 +201,13 @@ GeZi/
 │       ├── lib/ZXing/            # 固化的 ZXing DLL（二维码解码）
 │       └── lib/OpenSSL/          # 固化的 OpenSSL 3.5.7（扫码登录通道）
 ├── tests/GeZi.SelfTest/          # 零 NuGet 自测宿主（控制台断言 + 退出码）
-├── tools/
-│   ├── localize_zh_hant.py       # 繁中版：重複套用繁體中文在地化的開發工具（程式執行時不會用到）
-│   └── package_release.py        # 发布打包：白名单 + LICENSE + 校验和 + SBOM
+├── tools/package_release.py      # 发布打包：白名单 + LICENSE + 校验和 + SBOM
 ├── docs/                         # 测试说明 / 发布清单 / 多网盘实测
 ├── .github/workflows/build.yml   # CI 门禁（构建 + 自测 + 打包）
-├── SECURITY-AUDIT.md             # 繁中版：安全審查紀錄
 ├── LICENSE                       # AGPL-3.0
-└── THIRD-PARTY-NOTICES.md        # 第三方组件声明
+├── THIRD-PARTY-NOTICES.md        # 第三方组件声明
+├── SECURITY-AUDIT.md             # 繁中版逐版安全審查報告
+└── RELEASE-2.4.5.md              # 本版发布说明
 ```
 
 ---

@@ -87,7 +87,7 @@ namespace GeZi.DownloadEngine.Transport
             else if (request.Start > 0)
                 req.AddRange(request.Start);
 
-            using (cancel.Register(() => { try { req.Abort(); } catch { } }))
+            using (cancel.Register(() => { try { req.Abort(); } catch { /* 取消回调可能落在请求已结束之后，此时 Abort 可能抛；取消本身已经生效。 */ } }))
             {
                 WebResponse resp = await req.GetResponseAsync().ConfigureAwait(false);
                 var http = resp as HttpWebResponse;
@@ -122,6 +122,9 @@ namespace GeZi.DownloadEngine.Transport
                     result.LastModified = http.Headers["Last-Modified"];
                 }
 
+                // 只读诊断：记一条活跃连接，ChunkResponse.Dispose 里配对减掉。
+                ConnectionCounter.OnOpened();
+                result.Counted = true;
                 return result;
             }
         }

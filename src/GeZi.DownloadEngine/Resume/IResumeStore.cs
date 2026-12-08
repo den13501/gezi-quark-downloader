@@ -45,6 +45,21 @@ public sealed class ResumeChunk
 }
 
 /// <summary>
+/// 续传状态与本次任务是不是同一个源文件。<see cref="ResumeState.MatchSource"/> 的返回值。
+/// </summary>
+public enum ResumeSourceMatch
+{
+    /// <summary>能证明是同一个文件（validator 一致，或本次缺 validator 但本地指纹一致）。</summary>
+    Same = 0,
+
+    /// <summary>能证明不是同一个文件（validator 明确不一致）——必须作废。</summary>
+    Different = 1,
+
+    /// <summary>本次拿不到 validator，本地指纹也证明不了 —— 按原严格规则作废。</summary>
+    Unknown = 2,
+}
+
+/// <summary>
 /// 一次下载的续传状态。
 /// </summary>
 public sealed class ResumeState
@@ -86,6 +101,20 @@ public sealed class ResumeState
     public ResumeChunk[] Chunks { get; set; } = new ResumeChunk[0];
 
     public DateTime SavedAtUtc { get; set; } = DateTime.UtcNow;
+
+    /// <summary>
+    /// 2026-12-04 新增：保存这一刻的现场摘要（分片数、已下载/总长、刷盘字节…）。
+    /// <para>
+    /// 只写进文件、只给人看：<b>不参与</b> <see cref="IsUsable"/> 判定，
+    /// 也不影响续传逻辑。加它的原因很实际 —— 用户报「续传没接上」时，
+    /// 光看分片表只能数出「有没有连续」，看不出「上次到底存到哪、是不是只存了一半」。
+    /// </para>
+    /// <para>
+    /// 格式是 <c>key=value;key=value</c>，不含换行（写成一个 <c>diag</c> 行）。
+    /// 旧版本读到不认识的行会直接跳过，所以不需要升版本号。
+    /// </para>
+    /// </summary>
+    public string Diagnostics { get; set; } = "";
 
     /// <summary>
     /// 保存前**吃掉分片表里的空洞**（2026-11-01，续传可靠性方案 B）。
@@ -271,6 +300,56 @@ public sealed class ResumeState
 
             return sum;
         }
+    }
+
+    /// <summary>
+    /// 本次探测到的资源标识与服务端记录相比，是不是同一个源文件。
+    ///
+    /// <para>
+    /// 🚨 2026-12-04（T10 第三关「失败可续」）修：原来的判据是「本次没取到 validator
+    /// 就直接作废」。可 <c>Validator</c> 是**服务端**给的 —— CDN 不回 ETag、探测超时、
+    /// 走 OpenSSL 桥时响应头缺失，都会让它变成空串。一次网络抖动就丢掉整份进度，
+    /// 恰恰把 <see cref="SourceKey"/> 想兜住的「Validator 探测不到」场景漏掉了
+    /// （见 SourceKey 的注释），自相矛盾。
+    /// </para>
+    ///
+    /// <para>
+    /// 现在的规则（宁可重下也不出错，但不做无依据的丢弃）：
+    /// </para>
+    /// <list type="bullet">
+    /// <item>两边都有 validator → 必须完全一致，否则 <see cref="ResumeSourceMatch.Different"/>；</item>
+    /// <item>本次没有、记录有 → 只有**本地指纹**（SourceKey）能证明同一源文件时才放行，
+    ///   否则 <see cref="ResumeSourceMatch.Unknown"/>（仍按原行为作废）；</item>
+    /// <item>记录没有、本次有 / 两边都没有 → 交给 TotalBytes 判，状态本身不反对。</item>
+    /// </list>
+    ///
+    /// <para>
+    /// SourceKey 是本地算的（总长 + 网盘类型 + 源文件 Fid），不依赖网络，正好补这个空档；
+    /// 旧版本写的状态没有这一行（空串）→ 继续按原来的严格规则作废，向后兼容。
+    /// </para>
+    /// </summary>
+    public ResumeSourceMatch MatchSource(string currentValidator, string currentSourceKey)
+    {
+        bool hasNow = !string.IsNullOrEmpty(currentValidator);
+        bool hasOld = !string.IsNullOrEmpty(Validator);
+
+        if (hasNow && hasOld)
+        {
+            return string.Equals(Validator, currentValidator, StringComparison.Ordinal)
+                ? ResumeSourceMatch.Same
+                : ResumeSourceMatch.Different;
+        }
+
+        if (!hasNow && hasOld)
+        {
+            // 本次探测没拿到资源标识：退回本地指纹。两边都有且一致才算证明。
+            bool sourceKeyProvesSame = !string.IsNullOrEmpty(SourceKey)
+                && !string.IsNullOrEmpty(currentSourceKey)
+                && string.Equals(SourceKey, currentSourceKey, StringComparison.Ordinal);
+            return sourceKeyProvesSame ? ResumeSourceMatch.Same : ResumeSourceMatch.Unknown;
+        }
+
+        return ResumeSourceMatch.Same;
     }
 
     /// <summary>

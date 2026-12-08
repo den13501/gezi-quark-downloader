@@ -80,11 +80,14 @@ namespace GeZi
             try
             {
                 var ver = Assembly.GetExecutingAssembly().GetName().Version;
-                VersionPillText.Text = ver == null ? "v2.4.4"
+                VersionPillText.Text = ver == null ? "v2.4.5"
                     : ver.Revision > 0 ? "v" + ver.ToString(3) + "-zh-Hant." + ver.Revision
                     : "v" + ver.ToString(3);
             }
-            catch { }
+            catch
+            {
+                // 读不到程序集版本时保留 XAML 里的 v? 默认文案，窗口照常显示
+            }
 
             BuildFeatureList();
             RefreshUpdateDot();
@@ -110,7 +113,10 @@ namespace GeZi
                     ? Visibility.Visible
                     : Visibility.Collapsed;
             }
-            catch { }
+            catch
+            {
+                // UpdateDot 由 XAML 实例化，这里只防测试宿主没走 InitializeComponent，红点不显示不影响其它内容
+            }
         }
 
         /// <summary>
@@ -141,7 +147,7 @@ namespace GeZi
                     && UpdateService.IsIgnored(m.Version))
                 {
                     var resume = AppDialog.Show(this,
-                        UiText.Get("String.Code.AboutWindow.xaml.e577ea38cd") + m.Version + UiText.Get("String.Code.AboutWindow.xaml.6a6b1f0deb"),
+                        UiText.Get("String.Code.AboutWindow.xaml.e577ea38cd") + m.Version.ToDisplayString() + UiText.Get("String.Code.AboutWindow.xaml.6a6b1f0deb"),
                         UiText.Get("String.Code.AboutWindow.xaml.69a389e735"), MessageBoxButton.YesNo, MessageBoxImage.Information);
                     if (resume != MessageBoxResult.Yes) return;
 
@@ -166,15 +172,15 @@ namespace GeZi
                 {
                     // 有新版本但被用户忽略了 —— 不能谎称"已是最新"，要说清楚是被忽略的
                     AppDialog.Show(this,
-                        UiText.Get("String.Code.AboutWindow.xaml.a5801bcd42") + UpdateService.Latest.Version + UiText.Get("String.Code.AboutWindow.xaml.d87ed42e02")
-                        + UiText.Get("String.Code.AboutWindow.xaml.fc0e32b4cd") + UpdateService.CurrentVersion + "。\n\n"
+                        UiText.Get("String.Code.AboutWindow.xaml.a5801bcd42") + UpdateService.Latest.Version.ToDisplayString() + UiText.Get("String.Code.AboutWindow.xaml.d87ed42e02")
+                        + UiText.Get("String.Code.AboutWindow.xaml.fc0e32b4cd") + (UpdateService.CurrentVersion != null ? UpdateService.CurrentVersion.ToDisplayString() : "?") + "。\n\n"
                         + UiText.Get("String.Code.AboutWindow.xaml.b365952ca7"),
                         UiText.Get("String.Code.AboutWindow.xaml.69a389e735"));
                 }
                 else
                 {
                     AppDialog.Show(this,
-                        UiText.Get("String.Code.AboutWindow.xaml.7d3b749897") + UpdateService.CurrentVersion + "）。",
+                        UiText.Get("String.Code.AboutWindow.xaml.7d3b749897") + (UpdateService.CurrentVersion != null ? UpdateService.CurrentVersion.ToDisplayString() : "?") + "）。",
                         UiText.Get("String.Code.AboutWindow.xaml.69a389e735"));
                 }
             }
@@ -266,7 +272,7 @@ namespace GeZi
 
         private void OnCloseClick(object sender, RoutedEventArgs e)
         {
-            try { Close(); } catch { }
+            try { Close(); } catch { /* 关闭按钮：窗口已关闭或正在关闭时再调 Close 无害 */ }
         }
 
         private void OnBiliClick(object sender, RoutedEventArgs e)
@@ -276,7 +282,10 @@ namespace GeZi
                 if (!ShellLaunch.OpenUrl(BiliUrl))
                     AppDialog.Show(this, UiText.Get("String.Code.AboutWindow.xaml.18109627c4") + BiliUrl, UiText.Get("String.Code.AboutWindow.xaml.d948bd90f2"));
             }
-            catch { }
+            catch
+            {
+                // ShellLaunch.OpenUrl 内部已捕获并返回 false（下一行就是失败提示），这里只防提示框自身创建失败
+            }
         }
 
         /// <summary>点「开源地址」→ 用默认浏览器打开 GitHub 仓库。</summary>
@@ -287,13 +296,16 @@ namespace GeZi
                 if (!ShellLaunch.OpenUrl(RepoUrl))
                     AppDialog.Show(this, UiText.Get("String.Code.AboutWindow.xaml.18109627c4") + RepoUrl, UiText.Get("String.Code.AboutWindow.xaml.d948bd90f2"));
             }
-            catch { }
+            catch
+            {
+                // 同上：OpenUrl 的失败已经由返回值分支处理，外层只兜提示框异常
+            }
         }
 
         /// <summary>点赞赏码 → 弹一个放大的窗口（和 Flet 版的「赞赏支持」弹窗同一个意思）。</summary>
         private void OnQrClick(object sender, RoutedEventArgs e)
         {
-            try { ShowReward(this); } catch { }
+            try { ShowReward(this); } catch { /* 赞赏窗只是展示，资源缺失或创建失败时最多不弹窗，不影响主流程 */ }
         }
 
         /// <summary>
@@ -351,7 +363,7 @@ namespace GeZi
                 Margin = new Thickness(0, 14, 0, 0),
                 Style = Application.Current.FindResource("PrimaryButton") as Style,
             };
-            close.Click += (s2, e2) => { try { win.Close(); } catch { } };
+            close.Click += (s2, e2) => { try { win.Close(); } catch { /* 赞赏窗关闭按钮：窗口已关闭时再 Close 无害 */ } };
 
             var panel = new StackPanel { Margin = new Thickness(16) };
             panel.Children.Add(new TextBlock

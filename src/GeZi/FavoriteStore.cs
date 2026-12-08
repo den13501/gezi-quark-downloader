@@ -16,6 +16,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
+using GeZi.Providers.Shared;
 
 namespace GeZi
 {
@@ -143,6 +144,8 @@ namespace GeZi
                 var s = ser.ReadObject(fs) as State;
                 if (s == null) return null;
                 if (s.Items == null) s.Items = new List<FavoriteEntry>();
+                // 2026-12-05：清洗旧版 ID 解析 bug 的脏数据（如 aqzecRA1FGBhttps）
+                SanitizeItems(s.Items);
                 return s;
             }
         }
@@ -166,10 +169,88 @@ namespace GeZi
                 }
                 catch
                 {
+                    // 備份檔同樣無法讀取時降級為空收藏，損毀主檔已留檔
                 }
             }
             return new State { Items = new List<FavoriteEntry>() };
         }
+
+        /// <summary>
+        /// 清洗收藏里的脏数据：切掉分享 ID 尾巴的 http…，并按 URL 域名修正 PanKind。
+        /// <para>
+        /// 2026-12-05：旧 <c>ShareUrlParser</c> 会把后一条链接的 <c>https</c> 吞进 ID，
+        /// 于是同一链接收藏两次变两条、且拼出来的链接解析不了。
+        /// 这里把 ID 修正回来；域名也顺手修正（阿里分享被当成夸克拼成 pan.quark.cn 时，
+        /// 用户点开就会报「链接已失效」）。
+        /// </para>
+        /// </summary>
+        private static void SanitizeItems(List<FavoriteEntry> items)
+        {
+            if (items == null) return;
+
+            // 2026-12-05：同一个分享/文件只保留最新一条（旧版 ID 拼写错误造成过重复）。
+            // 判重键与 Add() 一致：PanKind + ShareId + IsFile + RelDir + Name。
+            var seenKeys = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = items.Count - 1; i >= 0; i--)
+            {
+                var e = items[i];
+                if (e == null) { items.RemoveAt(i); continue; }
+                if (string.IsNullOrEmpty(e.ShareId)) continue;
+                int cutId = e.ShareId.IndexOf("http", StringComparison.OrdinalIgnoreCase);
+                if (cutId > 0) e.ShareId = e.ShareId.Substring(0, cutId);
+                string dedupKey = e.PanKind + "|" + (e.ShareId ?? "") + "|" + e.IsFile
+                    + "|" + (e.RelDir ?? "") + "|" + (e.Name ?? "");
+                if (!seenKeys.Add(dedupKey)) items.RemoveAt(i);
+            }
+
+            foreach (var it in items)
+            {
+                if (it == null) continue;
+
+                // 2026-12-05（用户方案）：**Url 是事实源**。
+                // 原来这里反过来用 kind+ShareId 重建 Url，等于拿「可能已经错的 ID」
+                // 覆盖「用户当时能打开的链接」，一直修不回来。
+                // 现在只要 Url 能解析出 share id，就用它覆盖 kind / ShareId / 提取码，
+                // 并**保留原始 Url 個字**（不再重建）。
+                if (!string.IsNullOrEmpty(it.Url))
+                {
+                    int byUrl = KindOfHost(it.Url);
+                    var info = ShareUrlParser.Parse(it.Url);
+                    if (!string.IsNullOrEmpty(info.PwdId))
+                    {
+                        if (byUrl >= 0) it.PanKind = byUrl;
+                        it.ShareId = info.PwdId;
+                        if (!string.IsNullOrEmpty(info.Passcode)) it.Passcode = info.Passcode;
+                        continue;
+                    }
+                    // Url 里解析不出 id（比如只存了一段文案）：至少按域名修正 kind
+                    if (byUrl >= 0 && byUrl != it.PanKind) it.PanKind = byUrl;
+                }
+
+                if (string.IsNullOrEmpty(it.ShareId)) continue;
+
+                int cut = it.ShareId.IndexOf("http", StringComparison.OrdinalIgnoreCase);
+                if (cut > 0) it.ShareId = it.ShareId.Substring(0, cut);
+
+                // 没有 Url 的老记录（旧版本只存了 ID）：按 kind + ShareId 拼一条兜底链接
+                string rebuilt = MainWindow.BuildShareUrl((GeZi.Core.Api.PanKind)it.PanKind,
+                    it.ShareId, it.StartFid);
+                if (!string.IsNullOrEmpty(rebuilt)) it.Url = rebuilt;
+            }
+        }
+
+        /// <summary>按 URL 域名反推网盘序号；认不出返回 -1。</summary>
+        private static int KindOfHost(string url)
+        {
+            if (string.IsNullOrEmpty(url)) return -1;
+            string u = url.ToLowerInvariant();
+            if (u.Contains("alipan.com") || u.Contains("aliyundrive.com")) return 2;
+            if (u.Contains("xunlei.com")) return 3;
+            if (u.Contains("drive.uc.cn")) return 1;
+            if (u.Contains("pan.quark.cn")) return 0;
+            return -1;
+        }
+
 
         private static void QuarantineBroken(Exception cause)
         {
@@ -185,31 +266,41 @@ namespace GeZi
                 LogSink?.Invoke("收藏数据读不动（" + cause.GetType().Name +
                                 "），已留档为 " + Path.GetFileName(target) + "，本次重新开始。");
             }
-            catch { }
-        }
-
-        private static void Save(State s)
-        {
-            string tmp = null;
-            try
-            {
-                string path = StatePath;
-                tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                {
-                    var ser = new DataContractJsonSerializer(typeof(State));
-                    ser.WriteObject(fs, s);
-                    fs.Flush(true);
-                }
-                if (File.Exists(path))
-                    File.Replace(tmp, path, AtomicFile.BackupPath(path), true);
-                else
-                    File.Move(tmp, path);
-            }
             catch
             {
-                try { if (!string.IsNullOrEmpty(tmp)) File.Delete(tmp); } catch { }
+                // 坏文件留档失败（被占用或无权限）时仍降级成空收藏；原文件没删，下次启动再留档
             }
+        }
+
+        /// <summary>
+        /// 保存收藏。返回 false = 没写成功（只读目录/磁盘满/权限）。
+        /// <para>
+        /// 🚨 2026-12-04（T27）：原来失败是**完全静默**的 —— 用户点「收藏」界面显示成功，重启后列表空掉。
+        /// 现在失败写 LogStore，返回值交给调用方，不再假装成功。
+        /// </para>
+        /// </summary>
+        private static bool Save(State s)
+        {
+            Exception err;
+            bool ok = GeZi.Core.Storage.AtomicFile.Write(StatePath, fs =>
+            {
+                var ser = new DataContractJsonSerializer(typeof(State));
+                ser.WriteObject(fs, s);
+            }, out err);
+
+            if (!ok)
+            {
+                try
+                {
+                    FileLog.Write(GeZi.Core.Support.LogLevel.Detail, "[favorite] 保存失败: "
+                        + (err == null ? "未知原因" : err.GetType().Name + " " + err.Message));
+                }
+                catch
+                {
+                    // 保存失败已由返回值告诉调用方，连日志都写不进时无处可写，不能让收藏操作抛
+                }
+            }
+            return ok;
         }
 
         /// <summary>读取全部收藏（按收藏时间正序）。</summary>
@@ -360,7 +451,10 @@ namespace GeZi
                     if (changed) Save(st);
                 }
             }
-            catch { }
+            catch
+            {
+                // 批量校验由 Save 统一记 Detail、Load 读坏会先留档，这里没有需要再处理的异常
+            }
         }
 
         /// <summary>清空全部收藏。</summary>

@@ -34,7 +34,7 @@ namespace GeZi
     /// <para>
     /// <b>这个类只做壳：</b>取码、轮询、换票、落地登录全部仍在
     /// <c>MainWindow.QrLogin.cs</c> 的 <c>OnQrLogin</c> 里 —— 那套逻辑要访问
-    /// <c>_settings</c> / <c>_client</c> / <c>ApplyLoginAsync</c> 等主窗口成员，
+    /// <c>_settings</c> / <c>_panAccount.Client</c> / <c>ApplyLoginAsync</c> 等主窗口成员，
     /// 整体搬进窗口会把主窗口的登录流程拆成两半。所以这里只暴露控件，
     /// 由主窗口直接操作（与 <see cref="WebLoginWindow"/> 的分工相反，但改动面最小、风险最低）。
     /// </para>

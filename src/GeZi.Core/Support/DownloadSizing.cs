@@ -69,6 +69,27 @@ namespace GeZi.Core.Support
         }
 
         /// <summary>
+        /// 顺序写的内存重排窗口（字节）：全局唯一公式，规划层与落盘层共用同一份。
+        /// </summary>
+        /// <remarks>
+        /// 2026-11-22：这个值原来只长在 FusionDownloader.BuildOptions 里，分片规划完全
+        /// 不知道窗口有多大 —— 512 路 + 13.8GB 时算出 3.21MB 片长，窗口只装得下 40 片，
+        /// 其余 472 个 worker 全卡在背压里，实测 1.47 MB/s。抽出来是为了让
+        /// 「片长 <= 窗口 / 并发」这条约束能在规划阶段就成立。
+        /// </remarks>
+        public static long SequentialWindowBytes(int parallel)
+        {
+            int eff = parallel > 0 ? parallel : 1;
+            long win = (long)eff * 512L * 1024L;
+            if (win < 32L * 1024 * 1024) win = 32L * 1024 * 1024;
+            long cap = eff <= 512 ? 128L * 1024 * 1024
+                : eff <= 1024 ? 256L * 1024 * 1024
+                : 384L * 1024 * 1024;
+            if (win > cap) win = cap;
+            return win;
+        }
+
+        /// <summary>
         /// 🚨 2026-11-14：共写落盘的内存写缓冲上限（字节）。0 表示不限（老语义）。
         ///
         /// <para>
@@ -82,13 +103,58 @@ namespace GeZi.Core.Support
         /// 不卡、不 OOM，且进度与磁盘真实写入一致。
         /// </para>
         /// </summary>
+        /// <summary>
+        /// 这个任务在磁盘上要预留多少字节。
+        /// </summary>
+        /// <remarks>
+        /// 2026-11-22：顺序写换成分片落盘后，同一时刻磁盘上同时存在
+        /// 「已合并的目标文件」和「还没合并的临时分片」，峰值是文件大小的 2 倍
+        /// （合并完一片就删一片，稳态回落到 1 倍）。共写是预分配，1 倍就够。
+        /// 磁盘提示按这个数算，否则用户看到「空间够」却在合并时写失败。
+        /// </remarks>
+        public static long RequiredDiskBytes(long fileBytes, bool sequential)
+        {
+            if (fileBytes <= 0) return 0;
+            if (!sequential) return fileBytes;
+            // 极端大文件也不至于溢出：long 上限 9.22e18，两倍到不了。
+            return fileBytes * 2;
+        }
+
         /// <param name="isHdd">目标文件所在盘是否为机械盘。</param>
         public static long MemoryBufferBytes(bool isHdd)
         {
-            // 机械盘 512 MB（批次 64 MB，留 8 批余量，足够吸收突发）
-            // 固态盘 256 MB（写得更快，队列本来堆不高）
-            return isHdd ? 512L * 1024 * 1024 : 256L * 1024 * 1024;
+            // 2026-11-19 改：从「每任务固定 512 / 256 MB」改成「全局预算按任务切分」。
+            //
+            // 原来的账：机械盘每任务 512 MB，默认 3 个任务 = 1.5 GB 的队列上限，
+            // 调到 6 个任务 = 3 GB。用户报「内存占用太大」的大头就是这里 ——
+            // 而成熟下载器的磁盘缓存是几十 MB 量级（aria2 默认 16 MiB，
+            // qBittorrent 建议 64~128 MiB），我们比它们高一个数量级。
+            //
+            // 现在：全场共享 128 MB 写入队列，按同时在跑的任务数均分，
+            // 机械盘单任务上限 64 MB（吸收突发仍然够：机械盘写 6 MB/s 时
+            // 64 MB 相当于 10 秒的缓冲），固态 32 MB，下限 16 MB（再小会频繁背压）。
+            //
+            // 为什么敢砍：队列的作用只是「网络快过磁盘时先存一下」，
+            // 真正决定吞吐的是磁盘顺序写速度，不是队列深度。深度翻倍换不来速度，
+            // 只会把内存搬到托管堆里排队、被 GC 提升到 gen2、回收后也不还给系统 ——
+            // 表现就是工作集只涨不降。
+            int tasks = PlannedTasks < 1 ? 1 : PlannedTasks;
+            long total = TotalMemoryBudgetBytes;
+            long perTask = total / tasks;
+            long cap = isHdd ? 64L * 1024 * 1024 : 32L * 1024 * 1024;
+            if (perTask > cap) perTask = cap;
+            if (perTask < 16L * 1024 * 1024) perTask = 16L * 1024 * 1024;
+            return perTask;
         }
+
+        /// <summary>全场写入队列的总内存预算（字节）。128 MB 是 aria2/qBittorrent 量级的上沿。</summary>
+        public const long TotalMemoryBudgetBytes = 128L * 1024 * 1024;
+
+        /// <summary>
+        /// 计划同时运行的任务数，用来切分写入队列预算。默认 3（与
+        /// <c>Settings.ConcurrentTasks</c> 默认值一致），由界面在开批前写入。
+        /// </summary>
+        public static int PlannedTasks = 3;
 
         /// <summary>
         /// <summary>
@@ -105,21 +171,54 @@ namespace GeZi.Core.Support
         }
 
         /// <summary>
-        /// 🚨 2026-11-07：把配置里的「落盘方式」旧值归一到共写(1)。
-        /// 用户明确「不要顺序写了」；老 GeZi.config.xml 里可能存 0 / -1 / Sequential / Auto，
-        /// 一律归一，绝不抛异常（这个函数存在的意义就是不让一份老配置毁掉其他字段）。
+        /// 🚨 2026-11-07 初版：把配置里的「落盘方式」旧值归一到共写(1)。
+        /// 2026-11-19 起行为已变：0（顺序写）**原样保留**，未知值/老枚举名归一为 2（自动，
+        /// 按介质选），见下方正文注释。老 GeZi.config.xml 里可能存 0 / -1 / Sequential / Auto，
+        /// 无论哪种都不抛异常（这个函数存在的意义就是不让一份老配置毁掉其他字段）。
         /// 抽到 Core 是为了让自检能直接覆盖，不依赖 WPF 主程序。
         /// </summary>
         public static int NormalizeStorageMode(string raw)
         {
-            if (string.IsNullOrWhiteSpace(raw)) return 1;
+            // 2026-11-19 改：0 = 顺序写、1 = 共写、2 = 自动（按介质选）。
+            //
+            // 原来把 0（顺序）归一成 1（共写），是 2026-11-07「用户不要顺序写」那次
+            // 一刀切的结果。现在用户明确要求把顺序写加回来给机械盘用，
+            // 所以 0 必须原样保留；未知值/老枚举名也不再强行归到共写，而是归到「自动」——
+            // 自动在机械盘上选顺序、固态上选共写，两边都拿到各自最优。
+            if (string.IsNullOrWhiteSpace(raw)) return 2;
             string v = raw.Trim();
+
+            if (v.Equals("Sequential", System.StringComparison.OrdinalIgnoreCase)
+                || v.Equals("SequentialFile", System.StringComparison.OrdinalIgnoreCase)
+                || v.Equals("Ordered", System.StringComparison.OrdinalIgnoreCase)) return 0;
+            if (v.Equals("SharedFile", System.StringComparison.OrdinalIgnoreCase)
+                || v.Equals("Shared", System.StringComparison.OrdinalIgnoreCase)) return 1;
+            if (v.Equals("Auto", System.StringComparison.OrdinalIgnoreCase)) return 2;
+
             int n;
             if (int.TryParse(v, System.Globalization.NumberStyles.Integer,
                     System.Globalization.CultureInfo.InvariantCulture, out n))
-                return n <= 0 ? 1 : n;
-            // 所有老枚举名 / Auto / 未知值一律共写。
-            return 1;
+            {
+                if (n <= 0) return 0;
+                if (n == 1) return 1;
+                return 2;
+            }
+            return 2;
+        }
+
+        /// <summary>
+        /// 把设置值 + 目标盘介质解析成最终落盘方式：0 = 顺序写，1 = 共写。
+        ///
+        /// <para>
+        /// 顺序写给机械盘：全程按偏移递增写，磁头几乎不用跳；
+        /// 共写给固态：没有寻道代价，共写还能边下边看。
+        /// </para>
+        /// </summary>
+        public static int ResolveStorageMode(int setting, bool isHdd)
+        {
+            if (setting == 0) return 0;
+            if (setting == 1) return 1;
+            return isHdd ? 0 : 1;
         }
 
         /// <summary>

@@ -94,6 +94,7 @@ namespace GeZi
                 if (hres == 0 && !string.IsNullOrEmpty(path) && Directory.Exists(path))
                     return path;
             }
+            // SHGetKnownFolderPath 失败（老系统/权限）就退回 UserProfile\Downloads，调用方仍拿到可用目录
             catch { }
             return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
         }

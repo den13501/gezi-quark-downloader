@@ -6,9 +6,9 @@
     <Nullable>disable</Nullable>
     <AssemblyName>GeZi.DownloadEngine</AssemblyName>
     <RootNamespace>GeZi.DownloadEngine</RootNamespace>
-    <Product>鴿子下載</Product>
-    <AssemblyTitle>鴿子下載</AssemblyTitle>
-    <Version>2.4.4.1</Version>
+    <Product>鸽子下载</Product>
+    <AssemblyTitle>鸽子下载</AssemblyTitle>
+    <Version>2.4.5.1</Version>
     <PlatformTarget>x64</PlatformTarget>
     <Prefer32Bit>false</Prefer32Bit>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
@@ -20,7 +20,20 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- 自检要直接验证「合并写的切片算术」（ConcurrentStream.CopyRunSlice）：
+         走公共 API 无法稳定构造出「一批里有多个相邻包」的场景，只能测纯函数。 -->
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
+      <_Parameter1>GeZi.SelfTest</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+  <ItemGroup>
     <Reference Include="System.Net.Http" />
+    <!-- HTTP/2 通道：.NET Framework 上没有别的方式拿到 h2（SslStream 不暴露 ALPN）。 -->
+    <Reference Include="System.Net.Http.WinHttpHandler">
+      <HintPath>..\..\lib\net48\System.Net.Http.WinHttpHandler.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
   </ItemGroup>
 
 </Project>

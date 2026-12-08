@@ -19,6 +19,25 @@ internal static class ExceptionHelper
         if (error.HasTypeOf(typeof(WebException), typeof(SocketException)))
             return true;
 
+        // 🚨🚨 2026-11-21：**h2 通道此前根本进不了这张白名单。**
+        //
+        // h2 走 WinHttpHandler，它在 lib/net48 里是独立程序集
+        // System.Net.Http.WinHttpHandler.dll，抛出的 HttpRequestException 的
+        // Source 就是 "System.Net.Http.WinHttpHandler"。而上面 HasSource 用的是
+        // 精确相等（string.Equals），"System.Net.Http.WinHttpHandler" 不等于
+        // "System.Net.Http" ⇒ 第一条落空；HttpRequestException 直接继承 Exception，
+        // 既不是 WebException/SocketException，也不是 IOException ⇒ 后两条也落空。
+        // 三条判据全不成立，异常一路走到 ChunkDownloader 的兜底 catch：
+        //     LogCritical("分片 N 发生致命错误") + throw
+        // ⇒ 整个融合引擎失败 ⇒ 全部 1024 个分片作废、连接池清空、重新取链重来。
+        // 用户看到的就是"速度突然掉到 0 再爬起来"，而 h1 抛的是 WebException，
+        // 在白名单里，所以从来没出现过这个现象 —— 不是 h2 不稳定，是它的异常没人接。
+        if (error.HasSourcePrefix("System.Net."))
+            return true;
+
+        if (error.HasTypeOf(typeof(System.Net.Http.HttpRequestException)))
+            return true;
+
         // 🚨🚨 2026-11-14 修：把**传输层 IOException** 也算作「可重试的网络错误」。
         //
         // 原来这里只认 Source 是 System.Net.* 或类型是 WebException/SocketException，
@@ -63,6 +82,31 @@ internal static class ExceptionHelper
                 if (innerException.GetType() == type)
                     return true;
             }
+
+            innerException = innerException.InnerException;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// 与 <see cref="HasSource"/> 相同，但按**前缀**匹配异常链上每一层的 Source。
+    /// <para>
+    /// 为什么需要：程序集和异常的 Source 天然带子命名空间
+    /// （<c>System.Net.Http.WinHttpHandler</c>、<c>System.Net.Http.Formatting</c> …），
+    /// 精确相等会把它们全部漏掉。异常归因这种事宁可宽一点 —— 多认一个网络异常
+    /// 最多多一次重试，少认一个就是整个任务作废。
+    /// </para>
+    /// </summary>
+    internal static bool HasSourcePrefix(this Exception exp, string prefix)
+    {
+        Exception innerException = exp;
+        while (innerException != null)
+        {
+            string src = innerException.Source;
+            if (!string.IsNullOrEmpty(src) &&
+                src.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                return true;
 
             innerException = innerException.InnerException;
         }

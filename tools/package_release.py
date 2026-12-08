@@ -25,6 +25,7 @@ import os
 import re
 import shutil
 import sys
+import time
 import zipfile
 
 # ---------------------------------------------------------------------------
@@ -56,6 +57,27 @@ REQUIRED_BINARIES = [
     "GeZi.Application.dll",
     "GeZi.DownloadEngine.dll",
     "GeZi.Providers.dll",
+]
+
+# 🚨🚨 2026-11-21：h2 传输层依赖，**必须打进包**。
+#
+# 漏掉它们的后果是「包能启动、点下载就崩」：
+#   分片 0 发生致命错误，未能加载文件或程序集
+#   "System.Net.Http.WinHttpHandler, Version=4.0.5.0" 或它的某一个依赖项。
+# 用户看到的是「写盘失败」，完全指不到真正原因。
+#
+# 为什么以前没在列表里：h2 是 2026-11-21 才默认开启的，之前 GEZI_H2=1 只在作者本地跑，
+# bin 目录里有这些 DLL，所以「作者机上一切正常」。一旦别人拿到包、h2 走默认开启，
+# 就必然踩空。四行 assemblyBinding 早就写在 exe.config 里，白名单却没人同步。
+#
+# ⚠️ 以后往 exe.config 加 bindingRedirect，这个列表必须同步 ——
+#    下面 build_stage 里的 check_binding_targets 会硬性拦截漏配。
+H2_DEPENDENCIES = [
+    "System.Net.Http.WinHttpHandler.dll",
+    "System.Buffers.dll",
+    "System.Memory.dll",
+    "System.Numerics.Vectors.dll",
+    "System.Runtime.CompilerServices.Unsafe.dll",
 ]
 
 OPTIONAL_BINARIES = [
@@ -97,8 +119,24 @@ DOC_FILES = [
     "LICENSE",
     "THIRD-PARTY-NOTICES.md",
     "README.md",
+    "RELEASE-2.4.5.md",
     "SECURITY-AUDIT.md",
 ]
+
+# ---------------------------------------------------------------------------
+# 🚨🚨 zip 内的顶层目录名（2026-11-15 用户拍板，**从今往后所有发布包都用这个结构**）。
+#
+# 用户原话：「写一下记忆你要记住从今以后的打包文件都要是这个结构」。
+#
+# 结构：解压出来是一个 **GeZi/** 文件夹，exe / dll / LICENSE 等全部在它里面。
+# 之前是「散文件直接铺在 zip 根目录」—— 用户解压时会满地散开、还容易和
+# 用户自己别的文件混在一起；带一层文件夹更干净、也更像正经软件包。
+#
+# ⚠️ 注意：**只有 zip 内部路径带前缀**，落到 out 目录的 SHA256SUMS.txt 里
+#    仍然是**裸文件名**（不带 GeZi/）。这样用户进到 GeZi/ 目录后可以直接
+#    `sha256sum -c SHA256SUMS.txt` 校验，与用户已经验收过的那份包保持一致。
+# ---------------------------------------------------------------------------
+TOP_LEVEL_DIR = "GeZi"
 
 
 def log(msg: str) -> None:
@@ -143,6 +181,54 @@ def collect(stage_files: dict[str, str], src: str, name: str, required: bool) ->
     return True
 
 
+# .NET Framework 自带、不需要随包分发的程序集。
+# 只有出现在这个集合里才会被 bindingRedirect 校验放行。
+FRAMEWORK_ASSEMBLIES = {
+    "System.Net.Http",
+    "System.Runtime",
+    "System.Runtime.Serialization",
+    "System.ServiceModel",
+    "mscorlib",
+    "System",
+    "System.Core",
+    "System.Xml",
+    "System.Web",
+    "System.Windows.Forms",
+    "PresentationFramework",
+    "PresentationCore",
+    "WindowsBase",
+}
+
+
+def check_binding_targets(config_path: str, staged_names: set[str]) -> list[str]:
+    """返回「exe.config 里声明了、但包里没有」的程序集文件名列表。
+
+    只校验 ``<assemblyBinding>`` 段内的 ``<assemblyIdentity name="...">``。
+    框架自带程序集（见 ``FRAMEWORK_ASSEMBLIES``）不参与校验 ——
+    它们由 .NET Framework 提供，不该进发布包。
+    """
+    try:
+        with open(config_path, "r", encoding="utf-8-sig") as f:
+            text = f.read()
+    except OSError:
+        return []
+
+    marker = "<assemblyBinding"
+    idx = text.find(marker)
+    if idx < 0:
+        return []
+
+    missing: list[str] = []
+    for m in re.finditer(r'<assemblyIdentity[^>]*\bname="([^"]+)"', text[idx:]):
+        name = m.group(1).strip()
+        if not name or name in FRAMEWORK_ASSEMBLIES:
+            continue
+        dll = name if name.lower().endswith(".dll") else name + ".dll"
+        if dll not in staged_names and dll not in missing:
+            missing.append(dll)
+    return missing
+
+
 def build_sbom(version: str, staged: list[str]) -> dict:
     """最小可用的 CycloneDX 1.5 SBOM：主程序 + 每个随包二进制。"""
     components = []
@@ -172,6 +258,98 @@ def build_sbom(version: str, staged: list[str]) -> dict:
     }
 
 
+def verify_zip_package(zip_path: str, stage_files: dict, prefix: str, out_dir: str) -> None:
+    """包内清单与时间戳自检（2026-12-04，T01）。
+
+    zip 是发布物，漏文件/多文件是最难发现的一类问题：用户装完以为「改了没生效」，
+    实际是包里少了一个 dll。时间戳同理 —— zip 是 DOS 2 秒粒度，差 1 秒正常，
+    差 20 秒说明打进去的是旧文件。
+
+    任何一条不满足都直接失败（退出码非 0），不产出「看起来成功」的包。
+    """
+    expected = set(prefix + os.path.basename(p) for p in stage_files.values())
+    expected.add(prefix)  # 显式目录条目
+    for extra in ("SHA256SUMS.txt", "sbom.json"):
+        expected.add(prefix + extra)
+
+    with zipfile.ZipFile(zip_path) as z:
+        names = set(z.namelist())
+        missing = expected - names
+        extra_names = names - expected
+        if missing:
+            raise SystemExit("包内缺少文件: " + ", ".join(sorted(missing)))
+        if extra_names:
+            raise SystemExit("包内多出文件: " + ", ".join(sorted(extra_names)))
+
+        bad = []
+        for name in sorted(names):
+            if not name.lower().endswith((".exe", ".dll", ".config")):
+                continue
+            src = stage_files.get(os.path.basename(name))
+            if not src or not os.path.isfile(src):
+                continue
+            zi = z.getinfo(name)
+            # DOS 时间按本地时区解释；mktime 用结构体，末位夏令时标记留 -1 让系统判断
+            zip_ts = time.mktime(zi.date_time + (0, 0, -1))
+            src_ts = os.path.getmtime(src)
+            if abs(zip_ts - src_ts) > 2:
+                bad.append("%s（包内 %s / 源 %s）" % (
+                    name,
+                    time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(zip_ts)),
+                    time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(src_ts))))
+        if bad:
+            raise SystemExit("包内时间戳与源文件相差超过 2 秒:\n" + "\n".join(bad[:10]))
+
+    print("包内清单与时间戳自检通过（%d 项）" % len(expected))
+
+
+def run_repo_health_checks(repo_root: str, strict: bool = True) -> list:
+    """跑仓库自检脚本；默认**拦包**（失败即非 0 退出）。
+
+    这两个脚本本来就能独立运行，放在打包流程里是为了**确保每次发布都被看一眼**：
+    空 catch 增加了、台账引用的文件改名了 —— 这两类腐坏如果没人看，
+    下次排查就会照着错的线索走。
+
+    2026-12-05：从「只告警」改成「默认硬失败」。理由：只告警等于没检查 ——
+    我从 12-04 到 12-05 出了十几个包，每次都是一边警告一边产出发布物，
+    警告在滚动输出里根本看不见。确需应急出包时用 --allow-health-warnings。
+    """
+    import subprocess as _sp
+
+    checks = [
+        ("空 catch 门禁", "audit_empty_catch.py", ["--check"]),
+        ("交接文档一致性", "check_handoff.py", []),
+    ]
+    failed = []
+    for name, script, extra in checks:
+        path = os.path.join(repo_root, "tools", script)
+        if not os.path.isfile(path):
+            continue
+        try:
+            proc = _sp.run(
+                [sys.executable, path] + extra,
+                cwd=repo_root, capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=120)
+            tail = ""
+            if proc.stderr:
+                lines = [ln for ln in proc.stderr.strip().splitlines() if ln.strip()]
+                tail = lines[-1] if lines else ""
+            if proc.returncode == 0:
+                log("{0}：通过（{1}）".format(name, tail))
+            else:
+                log("{0}：未通过 —— {1}".format(name, tail))
+                failed.append(name)
+        except Exception as exc:  # noqa: BLE001 - 体检脚本自身崩溃也要能让发布继续（除非 strict）
+            log("{0}：跑不起来（{1}）".format(name, exc))
+            failed.append(name)
+
+    if failed and strict:
+        log("FAIL 仓库体检未通过：" + "、".join(failed)
+            + "（确需出包请加 --allow-health-warnings，并在发布说明里写清原因）")
+        raise SystemExit(1)
+    return failed
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="打包 GeZi 发布产物")
     parser.add_argument("--from-build", action="store_true",
@@ -180,6 +358,8 @@ def main() -> int:
                         help="显式指定构建输出目录")
     parser.add_argument("--out", default="artifacts", help="输出目录（默认 artifacts）")
     parser.add_argument("--no-zip", action="store_true", help="只生成清单，不打包 zip")
+    parser.add_argument("--allow-health-warnings", action="store_true",
+                        help="仓库体检未通过也照常出包（应急用，发布说明里要写清原因）")
     args = parser.parse_args()
 
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -195,6 +375,8 @@ def main() -> int:
 
     for name in REQUIRED_BINARIES:
         ok &= collect(stage_files, src, name, required=True)
+    for name in H2_DEPENDENCIES:
+        ok &= collect(stage_files, src, name, required=True)
     for name in OPTIONAL_BINARIES + SYMBOL_FILES:
         ok &= collect(stage_files, src, name, required=False)
     for name in DOC_FILES:
@@ -202,6 +384,76 @@ def main() -> int:
 
     if not ok:
         return 1
+
+    # 🚨 2026-12-03（T01）：产物必须比源码新。
+    # 2026-11-21 的教训：白名单补了 h2 依赖，但打出来的包还是旧的 ——
+    # 因为脚本只看「文件在不在」，不看「是不是这次构建的」。用户装到旧包，
+    # 报的错和修复前一样，于是又被当成"没修好"。
+    stale = []
+    newest_src = 0.0
+    src_tree = os.path.join(repo_root, "src")
+    for root, dirs, files in os.walk(src_tree):
+        low = root.replace("/", os.sep).lower()
+        if os.sep + "bin" in low or os.sep + "obj" in low:
+            continue
+        for fn in files:
+            if fn.endswith((".cs", ".xaml", ".csproj", ".config", ".manifest")):
+                try:
+                    newest_src = max(newest_src, os.path.getmtime(os.path.join(root, fn)))
+                except OSError:
+                    pass
+    if newest_src > 0:
+        for name, path in stage_files.items():
+            low = name.lower()
+            if not low.startswith("gezi"):
+                continue
+            if low.endswith((".pdb", ".xml", ".md")):
+                continue
+            try:
+                if os.path.getmtime(path) + 1 < newest_src:
+                    stale.append(name)
+            except OSError:
+                stale.append(name)
+    if stale:
+        log("ERROR 以下产物比源码旧，说明用的是上次构建的 bin，不是这次编译的结果：")
+        for name in stale[:12]:
+            log("        " + name)
+        log("       先重新构建（dotnet build GeZi.slnx -c Release -t:Rebuild），再打包。")
+        return 1
+
+    # 2026-12-04（T62）：参数门禁 —— 改了并发/超时/阈值却没有对应自检改动时给出告警。
+    # 只告警不拦：真正拦下来会把「先改参数、下一轮补断言」这种正常节奏也堵死；
+    # CI 里用 `python tools/param_gate.py --strict` 自己升级成硬门禁。
+    try:
+        import subprocess as _sp
+        gate = _sp.run([sys.executable, os.path.join(repo_root, "tools", "param_gate.py"), "--quiet"],
+                       capture_output=True, text=True)
+        if gate.returncode != 0:
+            log("WARN 参数门禁：本次相对上个 tag 改了参数但没有自检改动。")
+            for line in (gate.stdout or "").splitlines()[:8]:
+                log("        " + line)
+    except Exception as exc:  # 门禁自己出错不能拖垮打包
+        log("WARN 参数门禁未执行：" + str(exc))
+
+    # 🚨 硬校验：exe.config 里每一条 bindingRedirect，对应的 DLL 都必须在包里。
+    #
+    # 2026-11-21 的教训：h2 传输层（WinHttpHandler + 4 个 System.* 依赖）默认开启，
+    # exe.config 里四条 assemblyBinding 早就写好了，白名单却没同步 ——
+    # 打出来的包能启动、能登录、能浏览，一点下载就报
+    # 「未能加载文件或程序集 System.Net.Http.WinHttpHandler, Version=4.0.5.0」，
+    # 而且错误归类成了「写盘失败」，排查方向完全被带偏。
+    #
+    # 有了这道门，下次谁再往 exe.config 加依赖却忘了改白名单，打包会直接失败，
+    # 而不是产出一个「作者能跑、用户崩溃」的包。
+    config_path = stage_files.get("GeZi-download.exe.config")
+    if config_path:
+        missing_bindings = check_binding_targets(config_path, set(stage_files.keys()))
+        if missing_bindings:
+            log("ERROR exe.config 声明了绑定重定向，但包里没有对应 DLL：")
+            for name in missing_bindings:
+                log("        " + name)
+            log("       把它们加进 tools/package_release.py 的白名单，否则用户点下载会崩。")
+            return 1
 
     # 🚨🚨 敏感文件防线（2026-11-04 新增）。
     # 白名单机制本身就不会带上它们，但白名单是**人维护的列表** ——
@@ -211,10 +463,10 @@ def main() -> int:
     FORBIDDEN = [
         "GeZi.config.xml",      # 登录态（DPAPI 加密的 Cookie / 令牌）
         "GeZi.state.json",      # 下载历史 + 未完成任务
-        "GeZi.favorites.json",  # 收藏夹
-        "GeZi.advisor.json",    # 风控参谋样本
         "GeZi.cleanup.txt",     # 转存副本清理登记
         "GeZi.log",             # 运行日志（含账号昵称、直链）
+        "GeZi.favorites.json",  # 收藏（含分享链接与账号路径）
+        "GeZi.advisor.json",    # 风控参谋采集数据
     ]
     FORBIDDEN_PREFIX = [
         "accounts/",            # 账号档案目录
@@ -223,6 +475,11 @@ def main() -> int:
         "webview2-data\\",
         "profile-",             # 按网盘分的 WebView2 profile
         "Downloads/",           # 误落进构建目录的下载文件
+        # 2026-12-05：配置写坏时会留下 .broken-时间戳 副本（里面同样有凭证），
+        # 以及写盘中的 .tmp。用前缀把整个族都盖住，不靠人记得新后缀。
+        "GeZi.config.xml.",
+        "GeZi.state.json.",
+        "GeZi.favorites.json.",
     ]
     leaked = []
     for name in stage_files.keys():
@@ -269,23 +526,57 @@ def main() -> int:
         return 0
 
     # 3) zip（先写临时文件再改名，避免中断留下半个包）
+    #    🚨 2026-11-15：所有文件都放进顶层目录 GeZi/（用户拍板的包结构）。
     zip_path = os.path.join(out_dir, package_name + ".zip")
     tmp_zip = zip_path + ".tmp"
+    prefix = TOP_LEVEL_DIR + "/"
     with zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_DEFLATED) as z:
+        # 先写一条显式的目录条目，让包内结构与用户验收过的那份完全一致
+        z.writestr(prefix, b"")
         for name in ordered:
-            z.write(stage_files[name], arcname=name)
+            z.write(stage_files[name], arcname=prefix + name)
         for extra in ("SHA256SUMS.txt", "sbom.json"):
             full = os.path.join(out_dir, extra)
             if os.path.isfile(full):
-                z.write(full, arcname=extra)
+                z.write(full, arcname=prefix + extra)
     shutil.move(tmp_zip, zip_path)
+
+    # 2026-12-04（T01）：包内清单与时间戳自检。失败会删掉这个包，绝不产出「看起来成功」的发布物。
+    try:
+        verify_zip_package(zip_path, stage_files, prefix, out_dir)
+    except SystemExit:
+        try:
+            os.remove(zip_path)
+        except OSError:
+            pass
+        raise
     log("写出 " + zip_path)
+
+    # 2026-12-05：两项体检改成**拦包**（见 run_repo_health_checks 说明）。
+    # 它们检查的是仓库健康度：空 catch 有没有增加、交接文档引用是否失效。
+    run_repo_health_checks(repo_root, strict=not args.allow_health_warnings)
 
     # 4) zip 自身的哈希，供发布页展示
     digest = sha256_of(zip_path)
     with open(zip_path + ".sha256", "w", encoding="utf-8", newline="\n") as f:
         f.write(digest + "  " + os.path.basename(zip_path) + "\n")
     log("zip SHA-256 = " + digest)
+
+    # 🚨 2026-12-03（T01）：仓库里若还有别的同名包，明确提示 —— 
+    # 用户装错包是"改了却没生效"的常见来源（artifacts/ 与 artifacts/test/ 各一份）。
+    others = []
+    for root, dirs, files in os.walk(repo_root):
+        if ".git" in root.split(os.sep):
+            continue
+        for fn in files:
+            if fn == package_name + ".zip":
+                p = os.path.join(root, fn)
+                if os.path.abspath(p) != os.path.abspath(zip_path):
+                    others.append(p)
+    if others:
+        log("WARN 仓库内还有同名包（内容可能不同，发布时只上传本目录这份）：")
+        for p in others[:8]:
+            log("        " + os.path.relpath(p, repo_root))
 
     log("完成: " + package_name)
     return 0

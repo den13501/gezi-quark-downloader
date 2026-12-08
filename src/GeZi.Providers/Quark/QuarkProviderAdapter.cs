@@ -21,6 +21,7 @@ using System.Threading.Tasks;
 using GeZi.Core.Models;
 using GeZi.Core.Api;
 using GeZi.Core.Support;
+using GeZi.Providers.Shared;
 
 namespace GeZi.Providers.Quark
 {
@@ -33,7 +34,7 @@ namespace GeZi.Providers.Quark
     /// 适配器只做字段翻译，一行网络逻辑都不碰。
     /// </para>
     /// </summary>
-    public sealed class QuarkProviderAdapter : IPanProvider
+    public sealed class QuarkProviderAdapter : IPanProvider, IPanLoginStateSource
     {
         private readonly QuarkClient _client;
         private readonly bool _ownsClient;
@@ -95,10 +96,22 @@ namespace GeZi.Providers.Quark
         /// </summary>
         public string AccountName { get; set; } = "";
 
+        /// <summary>夸克/UC 的账号身份取自 Cookie（<c>__pus</c>），由 AccountIdentity 解析，这里不给。</summary>
+        public string AccountId
+        {
+            get { return ""; }
+        }
+
         /// <summary>头像直接读底层夸克客户端的探测结果（<c>avatarUri</c>），没有就是空串。</summary>
         public string AvatarUrl
         {
             get { return _client.AvatarUrl ?? ""; }
+        }
+
+        /// <summary>最近一次校验的统一结论（见 <see cref="PanLoginState"/>）。</summary>
+        public PanLoginState LoginState
+        {
+            get { return _client.LoginState; }
         }
 
         public async Task<IReadOnlyList<PanFileEntry>> ListShareAsync(
@@ -107,13 +120,13 @@ namespace GeZi.Providers.Quark
             if (shareRef == null)
                 throw new QuarkApiException("分享引用为空。");
 
-            string stoken = await _client.GetStokenAsync(shareRef.ShareId, shareRef.Passcode ?? "")
+            string stoken = await _client.GetStokenAsync(shareRef.ShareId, shareRef.Passcode ?? "", cancel)
                 .ConfigureAwait(false);
             if (string.IsNullOrEmpty(stoken))
                 throw new QuarkApiException("分享链接无效或提取码错误（未取到分享凭证）。");
 
             string pdir = string.IsNullOrEmpty(parentFid) ? "0" : parentFid;
-            var entries = await _client.ShareDetailAsync(shareRef.ShareId, stoken, pdir)
+            var entries = await _client.ShareDetailAsync(shareRef.ShareId, stoken, pdir, cancel)
                 .ConfigureAwait(false);
 
             var result = new List<PanFileEntry>();
@@ -142,7 +155,7 @@ namespace GeZi.Providers.Quark
             if (files == null || files.Count == 0)
                 return new List<DownloadLink>();
 
-            string stoken = await _client.GetStokenAsync(shareRef.ShareId, shareRef.Passcode ?? "")
+            string stoken = await _client.GetStokenAsync(shareRef.ShareId, shareRef.Passcode ?? "", cancel)
                 .ConfigureAwait(false);
             if (string.IsNullOrEmpty(stoken))
                 throw new QuarkApiException("分享链接无效或提取码错误（未取到分享凭证）。");
@@ -155,7 +168,7 @@ namespace GeZi.Providers.Quark
                 tokens.Add(f.Token ?? "");
             }
 
-            var links = await _client.GetShareDownloadAsync(fids, tokens, shareRef.ShareId, stoken)
+            var links = await _client.GetShareDownloadAsync(fids, tokens, shareRef.ShareId, stoken, cancel)
                 .ConfigureAwait(false);
 
             var result = new List<DownloadLink>();
@@ -174,7 +187,7 @@ namespace GeZi.Providers.Quark
             foreach (var f in files)
                 fids.Add(f.Fid);
 
-            var links = await _client.GetDownloadAsync(fids).ConfigureAwait(false);
+            var links = await _client.GetDownloadAsync(fids, false, cancel).ConfigureAwait(false);
             var result = new List<DownloadLink>();
             if (links != null)
                 result.AddRange(links);
@@ -258,22 +271,23 @@ namespace GeZi.Providers.Quark
                     .ConfigureAwait(false);
                 if (string.IsNullOrEmpty(stoken))
                 {
+                    // 2026-12-04：换不到凭证**不能**直接判「链接已失效」——
+                    // 限流/风控/服务端抖动都可能返回空。错标失效会让用户白重找一遍链接。
                     return new ShareProbeResult
                     {
-                        Status = ShareProbeStatus.Invalid,
-                        Reason = "链接已失效，或提取码不对",
+                        Status = ShareProbeStatus.Unknown,
+                        Reason = "夸克云盘暂时判断不了（换不到分享凭证），过会儿再试",
                     };
                 }
                 return new ShareProbeResult { Status = ShareProbeStatus.Alive };
             }
             catch (QuarkApiException ex)
             {
-                // 服务端明确说了「链接无效 / 提取码错」这一类 ⇒ 确定失效。
-                return new ShareProbeResult
-                {
-                    Status = ShareProbeStatus.Invalid,
-                    Reason = DescribeProbeError(ex),
-                };
+                // 2026-12-04：原来这里**任何** QuarkApiException 都判「已失效」——
+                // 而它同时带着 429 限流、5xx、超时、401 这些临时错误，
+                // 一次限流就把好好的分享写进 state.json 当「已失效」。
+                // 现在只认「确定失效」的措辞，其余一律 Unknown。
+                return GeZi.Core.Support.ShareProbeClassifier.FromApiException(ex, "夸克云盘");
             }
             catch (Exception)
             {
@@ -309,14 +323,14 @@ namespace GeZi.Providers.Quark
             if (_client == null)
                 throw new QuarkApiException("夸克客户端未就绪，无法删除。");
             await _client.DeleteAsync(fileIds).ConfigureAwait(false);
-            try { await _client.PurgeRecycleAsync(fileIds).ConfigureAwait(false); } catch { }
+            try { await _client.PurgeRecycleAsync(fileIds).ConfigureAwait(false); } catch { /* 删除的第一步（进回收站）已成功；彻底清空回收站是第二步，失败只意味着文件暂留回收站占配额。 */ }
         }
 
         public void Dispose()
         {
             if (_ownsClient && _client != null)
             {
-                try { _client.Dispose(); } catch { }
+                try { _client.Dispose(); } catch { /* Client 释放失败没有补救动作，Dispose 不应抛。 */ }
             }
         }
     }

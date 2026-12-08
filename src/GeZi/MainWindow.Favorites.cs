@@ -44,6 +44,25 @@ namespace GeZi
 {
     public partial class MainWindow : Window
     {
+        /// <summary>
+        /// 收藏 / 历史「探活」时后端抛出的异常 → 三态结论里的一个（0 = 不下结论，2 = 确定失效）。
+        /// <para>
+        /// 🚨 2026-12-04：这里原来只要抓到 <see cref="QuarkApiException"/> 就判 2（确定失效），
+        /// 而这个类型同时带着 429 限流、5xx、请求超时、401 登录态失效 —— 一次限流就把
+        /// 好好的链接标红，而且会经 <c>HistoryStore.SetShareValidity</c> **写进 state.json**，
+        /// 重启后照旧标红，用户只能重找一遍链接。
+        /// </para>
+        /// <para>
+        /// 判据交给 <see cref="ShareProbeClassifier"/>，与四家 <c>ProbeShareAsync</c> 同一份：
+        /// 只有措辞明确指向「分享本身失效」才判 2，分不清一律 0（不下结论、不落盘）。
+        /// </para>
+        /// </summary>
+        private static int DeadShareVerdict(QuarkApiException ex)
+        {
+            return ShareProbeClassifier.FromApiException(ex, UiText.Get("String.Code.MainWindow.Favorites.2614c28f1c")).IsInvalid ? 2 : 0;
+        }
+
+
         /// <summary>收藏夹面板是不是开着（Esc 关闭与打开逻辑都看它）。</summary>
         private bool FavoriteOpen
         {
@@ -93,7 +112,7 @@ namespace GeZi
 
         private void HideFavoritePanel()
         {
-            try { if (FavoriteOverlay != null) FavoriteOverlay.Visibility = Visibility.Collapsed; } catch { }
+            try { if (FavoriteOverlay != null) FavoriteOverlay.Visibility = Visibility.Collapsed; } catch { /* 收起收藏面板只改 Visibility；面板没显示时这一步本来就无事可做，下次点开、按 Esc 或点遮罩都会再走同一条路径。 */ }
         }
 
         /// <summary>点遮罩（面板外的暗色区域）= 关闭。</summary>
@@ -264,10 +283,11 @@ namespace GeZi
                                             .ConfigureAwait(false);
                                         verdict = (files != null && files.Count > 0) ? 1 : 2;
                                     }
-                                    catch (QuarkApiException)
+                                    catch (QuarkApiException ex)
                                     {
-                                        // 服务端明确拒绝（分享被删 / 子目录没了）= 失效。
-                                        verdict = 2;
+                                        // 服务端明确拒绝（分享被删 / 子目录没了）= 失效；
+                                        // 但 429/5xx/超时/登录态不是「明确拒绝」，一律不下结论（0）。
+                                        verdict = DeadShareVerdict(ex);
                                     }
                                     catch
                                     {
@@ -281,11 +301,12 @@ namespace GeZi
                                     verdict = 0;
                                 }
                             }
-                            catch (QuarkApiException)
+                            catch (QuarkApiException ex)
                             {
-                                // QuarkApiException 是服务端**明确拒绝**（分享不存在 / 已过期 /
-                                // 提取码被改 / 文件被删），它恰恰是「失效」最硬的证据。
-                                verdict = 2;
+                                // QuarkApiException 里既有「分享不存在 / 已过期 / 提取码被改」
+                                // 这种**明确拒绝**（失效最硬的证据），也有 429/5xx/超时/401。
+                                // 2026-12-04：交给同一份判据分开 —— 后者不再写进 state.json。
+                                verdict = DeadShareVerdict(ex);
                             }
                             catch
                             {
@@ -320,7 +341,10 @@ namespace GeZi
                                     }
                                 }));
                             }
-                            catch { }
+                            catch
+                            {
+                                // 这是探测线程里点亮失效徽标的 BeginInvoke；代次 gen 已保证过期结果不落地，窗口关闭时抛了也没有界面可更新，下次打开面板会重建徽标。
+                            }
                         }));
                     }
                     await Task.WhenAll(tasks).ConfigureAwait(false);
@@ -330,7 +354,7 @@ namespace GeZi
                 // 落盘之后重开面板/重启软件都能立刻看到「已失效」，不用再等网络。
                 if (verdicts.Count > 0)
                 {
-                    try { FavoriteStore.SetValidity(verdicts); } catch { }
+                    try { FavoriteStore.SetValidity(verdicts); } catch { /* FavoriteStore.SetValidity 内部整段 try/catch（含 Load/Save），异常到不了这里；结论本轮已显示在徽标上，落盘失败则下次打开面板重新探测。 */ }
                 }
             }
             finally
@@ -338,7 +362,7 @@ namespace GeZi
                 foreach (var kv in providers)
                 {
                     if (kv.Value == null) continue;
-                    try { kv.Value.Dispose(); } catch { }
+                    try { kv.Value.Dispose(); } catch { /* 探测用的临时 provider 只是尽释放义务；Dispose 抛了也没有待回滚的状态，未释放的 HttpClient 由进程回收。 */ }
                 }
             }
         }
@@ -579,7 +603,7 @@ namespace GeZi
                         NoticeFavorite(UiText.Get("String.Code.MainWindow.Favorites.b10b3aa067"));
                         return;
                     }
-                    kind = _panKind;
+                    kind = _share.Kind;
                     shareId = info.PwdId;
                     passcode = info.Passcode;
                     startFid = string.IsNullOrEmpty(info.StartFid) ? "0" : info.StartFid;
@@ -636,18 +660,18 @@ namespace GeZi
                     return;
                 }
 
-                string shareId = _panShareRef != null ? _panShareRef.ShareId : _pwdId;
+                string shareId = _share.ShareRef != null ? _share.ShareRef.ShareId : _share.PwdId;
                 if (string.IsNullOrEmpty(shareId))
                 {
                     NoticeFavorite(UiText.Get("String.Code.MainWindow.Favorites.67ba4ae7ba"));
                     return;
                 }
 
-                var kind = _panShareRef != null ? _panShareRef.Kind : _panKind;
-                string passcode = _panShareRef != null ? (_panShareRef.Passcode ?? "") : (_passcode ?? "");
-                string startFid = string.IsNullOrEmpty(_startFid) ? "0" : _startFid;
+                var kind = _share.ShareRef != null ? _share.ShareRef.Kind : _share.Kind;
+                string passcode = _share.ShareRef != null ? (_share.ShareRef.Passcode ?? "") : (_share.Passcode ?? "");
+                string startFid = string.IsNullOrEmpty(_share.StartFid) ? "0" : _share.StartFid;
 
-                // 当前浏览路径在分享内的相对目录（相对分享进入点 _startFid）。
+                // 当前浏览路径在分享内的相对目录（相对分享进入点 _share.StartFid）。
                 // ⚠️ 不能用 _files 里的 RelDir —— 那个字段只在递归收集（CollectFilesAsync）
                 //    时填，列表页显示的行它是空的。
                 string relDir = CurrentShareRelDir();
@@ -784,7 +808,10 @@ namespace GeZi
                     FileList.SelectedItem = item;
                     FileList.ScrollIntoView(item);
                 }
-                catch { }
+                catch
+                {
+                    // 定位只改选中态与滚动位置；目录已经导航过去、列表也加载了，失败只是没自动选中那一行，用户按提示里的文件名自己点开即可。
+                }
                 NoticeFavorite(UiText.Get("String.Code.MainWindow.Favorites.9a3a02575d") + item.Name);
             }
             catch (Exception ex)
@@ -830,7 +857,10 @@ namespace GeZi
                     ShowIslandNotice(message);
                 });
             }
-            catch { }
+            catch
+            {
+                // RunOnUi 内部已 catch 全部异常（注释写明 UI 更新失败不能反过来打断主流程），异常到不了这里；收藏提示丢一条不影响收藏数据。
+            }
         }
     }
 }

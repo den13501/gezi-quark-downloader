@@ -380,8 +380,9 @@ namespace GeZi
 
             if (items.Count == 0)
             {
-                AppDialog.Show(owner, UiText.Get("String.Code.MainWindow.ExportCookie.4a49f43615"),
-                    UiText.Get("String.Code.MainWindow.ExportCookie.45ef8f27d2"), MessageBoxButton.OK, MessageBoxImage.Information);
+                // 2026-12-05 弹窗分级：这是告知型提示，不抢焦点、不需要用户决策 → 灵动岛。
+                // 按下去的分级规则：告知 = 灵动岛；破坏性确认 / 需要决策 = 模态。
+                ShowIslandNotice(UiText.Get("String.Code.MainWindow.ExportCookie.5b3e132729"));
                 return;
             }
 

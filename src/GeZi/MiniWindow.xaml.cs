@@ -108,7 +108,9 @@ namespace GeZi
                 return;
             }
 
-            double speed = active.Sum(t => t.Speed);          // 字节/秒
+            // 收尾（合并/校验）阶段不算速度：Phase 非空的任务计为 0，
+            // 避免小窗总速度在收尾时突然掉到几百 KB/s，让人以为卡住。
+            double speed = active.Where(t => string.IsNullOrEmpty(t.Phase)).Sum(t => t.Speed);   // 字节/秒
             TotalSpeedText.Text = speed > 0 ? Util.FormatSpeed((long)speed) : "0 B/s";
         }
 
@@ -128,7 +130,9 @@ namespace GeZi
         /// <summary>关闭前的收尾（由主窗在退出时调用）。</summary>
         internal void Shutdown()
         {
+            // 迷你窗销毁时停不掉定时器只是让它多跑一次空回调，窗口已关，不影响主窗
             try { _timer.Stop(); } catch { }
+            // 解除集合变更订阅失败时订阅对象随窗口一起被回收，不会重复触发
             try { _all.CollectionChanged -= _onChanged; } catch { }
         }
     }

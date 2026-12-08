@@ -206,9 +206,9 @@ namespace GeZi
                     break;
             }
 
-            try { IconPath.Data = (Geometry)FindResource(geoKey); } catch { }
-            try { IconBox.Background = (Brush)FindResource(bgKey); } catch { }
-            try { IconPath.Stroke = (Brush)FindResource(strokeKey); } catch { }
+            try { IconPath.Data = (Geometry)FindResource(geoKey); } catch { /* 取不到几何资源时保留 XAML 里的 IconInfo 默认图标 */ }
+            try { IconBox.Background = (Brush)FindResource(bgKey); } catch { /* 取不到底色时保留 XAML 默认圆底，图标仍显示 */ }
+            try { IconPath.Stroke = (Brush)FindResource(strokeKey); } catch { /* 取不到描边色时用 Path 默认前景，图标仍看得见 */ }
         }
 
         /// <summary>
@@ -280,7 +280,7 @@ namespace GeZi
         {
             if (e.ButtonState == MouseButtonState.Pressed)
             {
-                try { DragMove(); } catch { }
+                try { DragMove(); } catch { /* 按下与移动之间已松开鼠标时 DragMove 会抛，窗口不移动即可 */ }
             }
         }
 
@@ -346,7 +346,10 @@ namespace GeZi
                 var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(130));
                 RootCard.BeginAnimation(OpacityProperty, fade);
             }
-            catch { }
+            catch
+            {
+                // RootCard 已在 XAML 实例化，动画对有效依赖属性不会失败，保留只为入场动画绝不挡住弹窗
+            }
         }
     }
 }

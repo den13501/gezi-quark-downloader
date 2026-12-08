@@ -110,6 +110,32 @@ public class Chunk
         return Interlocked.Exchange(ref _externalReconnectRequested, 0) != 0;
     }
 
+    /// <summary>「换链全断」专用的强制标记：**不受限速期抑制与全局限速闸门约束**。</summary>
+    private int _forcedReconnectRequested;
+
+    /// <summary>
+    /// 换链全断：打上标记，worker 读到后必须断流重连。
+    /// </summary>
+    /// <remarks>
+    /// 2026-11-22：换链与「这条连接掉队」共用同一个标记时，换链会被限速期的两道闸
+    /// （<c>SuppressSlowReconnect</c> 与 <c>SpeedReconnectGovernor</c>）拦掉 ——
+    /// 而换链恰恰**只在限速期发生**（低速才触发自愈），于是「一次性全断」实际只断了
+    /// 一小部分，其余连接继续挂在旧直链上，用户看到的就是「换了链还是那个速度」。
+    /// 换链是用户/引擎主动换整条地址，不是「某条连接自己慢」，必须绕开那两道闸；
+    /// 重连次数预算仍由 <see cref="ResetSpeedReconnects"/> 重置，不会无限重连。
+    /// </remarks>
+    public void RequestForcedReconnect()
+    {
+        Interlocked.Exchange(ref _forcedReconnectRequested, 1);
+        Interlocked.Exchange(ref _externalReconnectRequested, 1);
+    }
+
+    /// <summary>读取并清除「换链全断」强制标记。</summary>
+    public bool TakeForcedReconnect()
+    {
+        return Interlocked.Exchange(ref _forcedReconnectRequested, 0) != 0;
+    }
+
     /// <summary>
     /// Length of current chunk. 
     /// When the chunk length is zero, the file is open to receive new bytes
@@ -163,6 +189,8 @@ public class Chunk
     {
         Position = 0;
         FailoverCount = 0;
+        NoProgressRounds = 0;
+        ClearCooldown();
     }
 
     /// <summary>
@@ -175,6 +203,21 @@ public class Chunk
     /// </summary>
     public int NoProgressRounds;
 
+    /// <summary>
+    /// 重置「慢连接换连接」的额度（2026-11-22）。
+    /// <para>
+    /// 换链全断时必须调它：原来 <c>RequestExternalReconnect</c> 打上去的标记，
+    /// 在 <c>ReadStream</c> 里要过 <c>MaxSpeedReconnects</c> 这一关 —— 额度用完的分片
+    /// 会把标记丢掉、连接继续挂着旧链，于是「一次性全断」其实断不干净
+    /// （日志里「第 2/3 次」「第 3/3 次」一百多条就是证据）。
+    /// 换链是主动换整条直链，跟「这条连接自己慢不慢」不是一回事，该重新给额度。
+    /// </para>
+    /// </summary>
+    public void ResetSpeedReconnects()
+    {
+        SpeedReconnectCount = 0;
+    }
+
     /// <summary>记一次「有进展」：把熔断计数清零。</summary>
     public void TouchProgress()
     {
@@ -185,6 +228,46 @@ public class Chunk
     public int MarkNoProgress()
     {
         return ++NoProgressRounds;
+    }
+
+    /// <summary>
+    /// 本片因连续无进展而「让路歇一会儿」的截止时刻（<see cref="DateTime.UtcNow"/> 基准）。
+    /// <para>
+    /// 🚨 2026-11-22 用户红线「永远不要判死，永远有重试可能」：
+    /// 一片被服务端 503 拦住时，原来直接抛 <c>ChunkStalledException</c> 把**整个任务**判死，
+    /// 于是其余十几路正常下载也被一起打断、界面从头再来。现在改成只让这一片歇一会儿：
+    /// 连接立刻释放给别的分片，冷却到点后由 worker 自动放回队列重试，进度一个字节不丢。
+    /// </para>
+    /// </summary>
+    private long _cooldownUntilTicks;
+
+    /// <summary>让这一片歇 <paramref name="seconds"/> 秒再重试（只影响它自己）。</summary>
+    public void MarkCooldown(int seconds)
+    {
+        if (seconds <= 0) return;
+        Interlocked.Exchange(ref _cooldownUntilTicks,
+            DateTime.UtcNow.AddSeconds(seconds).Ticks);
+    }
+
+    /// <summary>这一片此刻是否还在让路冷却中。</summary>
+    public bool IsCoolingDown => Interlocked.Read(ref _cooldownUntilTicks) > DateTime.UtcNow.Ticks;
+
+    /// <summary>还要歇多少毫秒（未在冷却时为 0）。</summary>
+    public long CooldownRemainingMs
+    {
+        get
+        {
+            long left = Interlocked.Read(ref _cooldownUntilTicks) - DateTime.UtcNow.Ticks;
+            if (left <= 0) return 0;
+            long ms = left / TimeSpan.TicksPerMillisecond;
+            return ms > 0 ? ms : 1;
+        }
+    }
+
+    /// <summary>冷却结束，清掉标记（worker 放回队列时调用）。</summary>
+    public void ClearCooldown()
+    {
+        Interlocked.Exchange(ref _cooldownUntilTicks, 0L);
     }
 
     /// <summary>

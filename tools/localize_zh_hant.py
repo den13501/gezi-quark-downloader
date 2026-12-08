@@ -34,11 +34,11 @@ CS_FILES = [
     UI_ROOT / "AboutWindow.xaml.cs",
     UI_ROOT / "App.xaml.cs",
     UI_ROOT / "AppDialog.xaml.cs",
+    UI_ROOT / "Controls" / "HorizontalWheelPicker.cs",
     UI_ROOT / "DownloadItem.cs",
     UI_ROOT / "InlineNameEditor.cs",
     UI_ROOT / "LaneStrip.cs",
     UI_ROOT / "MainWindow.Account.cs",
-    UI_ROOT / "MainWindow.Advisor.cs",
     UI_ROOT / "MainWindow.AliyunRenew.cs",
     UI_ROOT / "MainWindow.Browse.cs",
     UI_ROOT / "MainWindow.Cleanup.cs",
@@ -52,11 +52,13 @@ CS_FILES = [
     UI_ROOT / "MainWindow.Misc.cs",
     UI_ROOT / "MainWindow.Parse.cs",
     UI_ROOT / "MainWindow.Pending.cs",
+    UI_ROOT / "MainWindow.Policy.cs",
     UI_ROOT / "MainWindow.QrLogin.cs",
     UI_ROOT / "MainWindow.Settings.cs",
     UI_ROOT / "MainWindow.SettingsGuard.cs",
     UI_ROOT / "MainWindow.Tasks.cs",
     UI_ROOT / "MainWindow.Theme.cs",
+    UI_ROOT / "MainWindow.Tips.cs",
     UI_ROOT / "MainWindow.Tray.cs",
     UI_ROOT / "MainWindow.XunleiRenew.cs",
     UI_ROOT / "MainWindow.xaml.cs",
@@ -65,8 +67,10 @@ CS_FILES = [
     UI_ROOT / "QrLoginWindow.cs",
     UI_ROOT / "ScanQrWindow.cs",
     UI_ROOT / "ShareFileItem.cs",
+    UI_ROOT / "StoredCleanupService.cs",
     UI_ROOT / "TaskItem.cs",
     UI_ROOT / "TrayIcon.cs",
+    UI_ROOT / "UiSeams.cs",
     UI_ROOT / "UpdatePromptWindow.xaml.cs",
     UI_ROOT / "UpdateService.cs",
     UI_ROOT / "WebLoginWindow.cs",
@@ -120,6 +124,16 @@ TERMS = (
     ("用戶", "使用者"),
     ("網絡", "網路"),
     ("服務器", "伺服器"),
+    ("機械硬盤", "傳統硬碟"),
+    ("機械盤", "傳統硬碟"),
+    ("固態盤", "固態硬碟"),
+    ("小貼士", "小提示"),
+    ("哈希校驗", "雜湊驗證"),
+    ("哈希比對", "雜湊比對"),
+    ("哈希", "雜湊"),
+    ("嚴格校驗", "嚴格驗證"),
+    ("校驗", "驗證"),
+    ("拖拽", "拖曳"),
     ("硬盤", "硬碟"),
     ("信息", "資訊"),
     ("視頻", "影片"),
@@ -180,6 +194,7 @@ TERMS = (
     ("分享QR Code", "分享 QR Code"),
     ("到QR Code", "到 QR Code"),
     ("按按右鍵", "按右鍵"),
+    ("點按右鍵", "按右鍵"),
     ("本地設定里", "本機設定中"),
     ("電腦里", "電腦中"),
     (" App 里", " App 中"),
@@ -529,16 +544,21 @@ def convert_csharp(path: Path, resources: dict[str, str]) -> int:
             prefix = text[statement_start:start]
             is_case_label = bool(re.search(r"\bcase\s*$", prefix))
             line_start = text.rfind("\n", 0, start) + 1
+            line_end = text.find("\n", i)
+            if line_end < 0:
+                line_end = len(text)
             line_prefix = text[line_start:start].lstrip()
+            full_line = text[line_start:line_end]
             is_attribute = line_prefix.startswith("[")
+            is_keep_hans = "keep-zh-hans" in full_line
             is_script = ("(function(" in body or "localStorage" in body
                          or "sessionStorage" in body or "document.cookie" in body)
-            if has_chinese and not is_interpolated and not is_case_label and not is_attribute and not is_script:
+            if has_chinese and not is_interpolated and not is_case_label and not is_attribute and not is_script and not is_keep_hans:
                 key = csharp_resource_key(path, literal)
                 resources[key] = xml_value(decode_csharp_string(body, verbatim))
                 output.append(f'UiText.Get("{key}")')
                 changed += 1
-            elif is_script:
+            elif is_script or is_keep_hans:
                 output.append(literal)
             else:
                 if converted != literal:
@@ -600,13 +620,14 @@ def referenced_resource_keys() -> set[str]:
     # 掃描整個 UI 資料夾，而不只是轉換清單內的檔案：像 SleepGuard.cs 這種
     # 手寫 UiText.Get("...") 的檔案不需要轉換，但它引用的鍵不能被當成未使用而清掉。
     scanned = {p.resolve() for p in XAML_FILES + CS_FILES}
-    for path in UI_ROOT.glob("*.xaml"):
-        scanned.add(path.resolve())
-    for path in UI_ROOT.glob("*.cs"):
-        scanned.add(path.resolve())
-    for path in UI_ROOT.joinpath("Resources").glob("*.xaml"):
-        if path.resolve() != RESOURCE_PATH.resolve():
-            scanned.add(path.resolve())
+    for pattern in ("*.xaml", "*.cs"):
+        for path in UI_ROOT.rglob(pattern):
+            resolved = path.resolve()
+            if resolved == RESOURCE_PATH.resolve():
+                continue
+            if any(part.lower() in ("bin", "obj") for part in resolved.parts):
+                continue
+            scanned.add(resolved)
     for path in sorted(scanned):
         text, _ = read_text(path)
         keys.update(re.findall(r'UiText\.Get\("([^"]+)"\)', text))

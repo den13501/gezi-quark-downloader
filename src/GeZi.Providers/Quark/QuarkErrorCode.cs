@@ -45,5 +45,13 @@ namespace GeZi.Providers.Quark
         /// 这个值是实测确认过的 —— 现有轮询逻辑一直以它作成功判据。
         /// </summary>
         public const long TaskStatusSuccess = 2;
+
+        /// <summary>
+        /// 分享需要提取码（2026-11-21 实测确认）：<c>sharepage/token</c> 带空 passcode
+        /// 请求时返回 <c>status=404, code=41008, message="需要提取码"</c>。
+        /// 这是**正常业务分支**，不是故障 —— 上层应当提示用户填提取码，
+        /// 而不是报「解析失败」。
+        /// </summary>
+        public const long PasscodeRequired = 41008;
     }
 }

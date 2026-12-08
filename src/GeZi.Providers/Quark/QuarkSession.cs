@@ -75,6 +75,31 @@ namespace GeZi.Providers.Quark
         /// </summary>
         public PanKind Kind { get; private set; }
 
+        /// <summary>
+        /// 诊断出口：重试与长时间节流（由上层挂到日志面板，只进 GeZi.log 与诊断包）。
+        /// <para>
+        /// 🚨 2026-12-04：在这之前，「取链失败/变慢」在日志里只有**最终**那条异常，
+        /// 中间重试了几次、被限流等了多久、服务端回的是 429 还是 502 —— 一无所知。
+        /// 用户报「某个网盘今天特别慢」时，唯一能做的猜测是换链；有了这几行，
+        /// 直接能看出是服务端在限流，还是本地在排队。
+        /// </para>
+        /// </summary>
+        public static Action<string> DiagSink { get; set; }
+
+        private void Diag(string msg)
+        {
+            try
+            {
+                Action<string> sink = DiagSink;
+                if (sink != null)
+                    sink("[网络] " + (Kind == PanKind.Uc ? "UC " : "夸克 ") + msg);
+            }
+            catch
+            {
+                // 诊断通道坏了不能影响请求
+            }
+        }
+
         public QuarkSession(string cookie = null, DecompressionMethods decompression = DecompressionMethods.None)
             : this(cookie, decompression, PanKind.Quark)
         {
@@ -460,6 +485,12 @@ namespace GeZi.Providers.Quark
                     wait = (int)Math.Ceiling(-_tokens * interval * jitter);
                 }
             }
+            if (wait > 1000)
+            {
+                // 只有「明显排队」才记：正常 paced 请求是几十毫秒，记下来只会淹掉日志。
+                Diag("请求排队 " + wait + "ms（本地节流，说明并发已把令牌桶打空）");
+            }
+
             if (wait > 0)
                 await Task.Delay(wait, cancel).ConfigureAwait(false);
         }
@@ -489,6 +520,8 @@ namespace GeZi.Providers.Quark
                     if (IsRetryableStatus((int)resp.StatusCode) && attempt < maxAttempts - 1)
                     {
                         onRetry?.Invoke((int)resp.StatusCode);
+                        Diag("HTTP " + (int)resp.StatusCode + "，第 " + (attempt + 1) + "/"
+                            + maxAttempts + " 次失败，退避后重试 " + SafeHostOf(req));
                         resp.Dispose();
                         req.Dispose();
                         await BackoffAsync(attempt, cancel).ConfigureAwait(false);
@@ -515,6 +548,73 @@ namespace GeZi.Providers.Quark
                 }
             }
             throw new HttpRequestException("请求失败(已重试 " + maxAttempts + " 次): " + (last?.Message ?? "未知错误"), last);
+        }
+
+        /// <summary>
+        /// 非 HttpClient 通道（UC 的自建 OpenSSL 桥）的等价重试。
+        /// <para>
+        /// 🚨 2026-12-04 修的真缺口：UC 的业务接口全部走 <c>OpenSslTls</c>（TLS 指纹过滤，见
+        /// QuarkClient.NeedsOpenSsl），而那条路绕开了 <see cref="SendWithRetryAsync(Func{HttpRequestMessage}, int, CancellationToken, Action{int})"/> ——
+        /// **既不节流、也不对 5xx/429 退避**。于是同一账号下 UC 是唯一一家
+        /// 「遇到限流就原样把失败甩给用户」的网盘：取链与列目录请求扎堆时，
+        /// 服务端返回 429/502，界面直接报「取链失败」，重试还得靠用户点。
+        /// 这里把节流与退避补齐，语义与 HttpClient 通道完全一致；
+        /// 状态码 ≤ 0 表示连接层就没拿到响应（桥接的超时/握手失败），同样按可重试处理。
+        /// </para>
+        /// </summary>
+        public async Task<T> SendWithRetryAsync<T>(Func<CancellationToken, Task<T>> send,
+            Func<T, int> statusOf, int maxAttempts = 3, CancellationToken cancel = default,
+            Action<int> onRetry = null)
+        {
+            Exception last = null;
+            for (int attempt = 0; attempt < maxAttempts; attempt++)
+            {
+                cancel.ThrowIfCancellationRequested();
+                await ThrottleAsync(cancel).ConfigureAwait(false);
+
+                try
+                {
+                    T result = await send(cancel).ConfigureAwait(false);
+                    int status = statusOf(result);
+                    if ((status <= 0 || IsRetryableStatus(status)) && attempt < maxAttempts - 1)
+                    {
+                        onRetry?.Invoke(status);
+                        Diag((status <= 0 ? "连接层没拿到响应" : ("HTTP " + status))
+                            + "，第 " + (attempt + 1) + "/" + maxAttempts + " 次失败，退避后重试");
+                        await BackoffAsync(attempt, cancel).ConfigureAwait(false);
+                        continue;
+                    }
+                    return result;
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    last = ex;
+                    if (attempt < maxAttempts - 1)
+                    {
+                        await BackoffAsync(attempt, cancel).ConfigureAwait(false);
+                        continue;
+                    }
+                }
+            }
+            throw new HttpRequestException("请求失败(已重试 " + maxAttempts + " 次): " + (last?.Message ?? "未知错误"), last);
+        }
+
+        /// <summary>只保留 host+path：查询串里可能有 stoken/pwd_id，不能进日志。</summary>
+        private static string SafeHostOf(HttpRequestMessage req)
+        {
+            try
+            {
+                Uri uri = req != null ? req.RequestUri : null;
+                return uri == null ? "" : (uri.Host + uri.AbsolutePath);
+            }
+            catch
+            {
+                return "";
+            }
         }
 
         private static bool IsRetryableStatus(int code)

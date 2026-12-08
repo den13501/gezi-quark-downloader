@@ -83,5 +83,34 @@ namespace GeZi
         /// 转存后的文件 fid（走「转存→取直链」时文件已在自己网盘，取链要用这个）。
         /// </summary>
         public string SavedFid;
+
+        /// <summary>
+        /// 这条任务所属的**分享 id**（夸克/UC 的 pwd_id，阿里/迅雷的 share_id）。
+        /// <para>
+        /// 🚨 2026-11-22：换链必须用**任务自己的**分享上下文。
+        /// 原来 `RefreshLinkAsync` 读的是 MainWindow 上的全局 `_share.PwdId` / `_share.Stoken` ——
+        /// 用户在任务运行期间又解析了另一个分享，全局值就被覆盖，
+        /// 这条任务换链时会拿别的分享的 pwd_id 去取自己的 fid → 取不到 → 任务失败。
+        /// </para>
+        /// </summary>
+        public string PwdId;
+
+        /// <summary>取链用的分享 stoken（会过期；重解析后写回这里，不回写全局）。</summary>
+        public string Stoken;
+
+        /// <summary>
+        /// 任务所属网盘。**不要用全局 <c>_share.Kind</c>/<c>_panAccount.ActiveKind</c> 代替** ——
+        /// 那两个表示"界面现在停在哪"，跟已经在跑的任务没有关系。
+        /// </summary>
+        public PanKind PanKind;
+
+        /// <summary>
+        /// 创建任务时「这家网盘、当前这个账号」的**稳定指纹**（`ComputeAccountTag`：
+        /// 夸克/UC 用 <c>__pus</c>，阿里/迅雷用设备号）。
+        /// 换链前拿它跟「现在的账号」比：不一致说明用户切了账号，
+        /// 这时**明确拒绝换链**，而不是拿新账号的凭证去撞（会取到别人的同名文件）。
+        /// <para>空串 = 老任务/拿不到指纹 → 一律不校验（不能因此把历史任务判死）。</para>
+        /// </summary>
+        public string AccountKey;
     }
 }

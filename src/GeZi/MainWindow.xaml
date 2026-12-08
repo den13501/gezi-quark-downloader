@@ -1,4 +1,4 @@
-<Window x:Class="GeZi.MainWindow"
+﻿<Window x:Class="GeZi.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:GeZi"
@@ -214,54 +214,93 @@
                              现在改成：**两种状态结构完全一致、高度恒定**，
                              未登录时容量条显示为 0 值的灰色空槽 + 一句占位文案。
                         -->
-                        <!-- 提示区（用户要求「在账号卡片的上方用好看不突兀的方式
-                                 加一句『按住 Shift 可多选文件』」，随后又要求
-                                 「在这个的上方用同样的方式写出文件右键可选择免转存下载」，
-                                 再后来要求「将上方的话放到下面因为它更长一些」，
-                                 并纠正为「我要的是文件右键不是右键文件」）。
+                        <!-- 2026-12-06（用户要求）：左下角做成「小贴士」卡片。
+                             一行灰字占不住这块地方（用户：「为什么就占这么点儿空间」），
+                             所以按软件里其它卡的同一套语言做成一张小卡：
+                             · SurfaceAlt 底 + 1px 细边 + 圆角 10，占满侧栏可用宽度（193px）
+                             · 标题行「✦ 小贴士」+ 右侧 ✕（关闭并记住，不再打扰）
+                             · 正文 12px / 行高 18 / 最多三行，MinHeight 固定两行 ——
+                               内容长短不一也不会让卡片忽高忽低
+                             · 12 秒轮换一条，切换淡入；鼠标悬停时暂停轮换 -->
+                        <Border x:Name="TipHost" Grid.Row="2" Margin="15,0,12,12"
+                                CornerRadius="10" Padding="12,10,10,12"
+                                Background="{DynamicResource SurfaceAltBrush}"
+                                BorderBrush="{DynamicResource BorderBrushSoft}"
+                                BorderThickness="1">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>   <!-- 标题 -->
+                                    <RowDefinition Height="Auto"/>   <!-- 正文 -->
+                                    <RowDefinition Height="Auto"/>   <!-- 进度点 -->
+                                </Grid.RowDefinitions>
 
-                                 → 现在是**两行**提示，都在账号卡上方（短句在上、长句在下）：
-                                   第一行（原有）：按住 Shift → 可多选文件
-                                   第二行（新增）：文件 → 右键 → 可免转存下载（夸克 / UC）
-                                   ⚠️ 2026-11-01：必须限定「夸克 / UC」—— 阿里与迅雷在平台层面
-                                      做不到免转存，写成通用会误导用户。
-                                 两行共用同一套「键帽 + 说明」语言，字号 11、三级色，
-                                 比账号卡的昵称弱一档 → 是"提示"而不是"告示"，不抢视线。 -->
-                        <StackPanel Grid.Row="2" Margin="15,0,0,7">
-                            <!-- 第一行：按住 Shift 可多选文件（原有，较短句放上面） -->
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="{DynamicResource String.MainWindow.TextBlock.Text.c38aef1b}" FontSize="11" VerticalAlignment="Center"
-                                           Foreground="{DynamicResource TextTertiaryBrush}"/>
-                                <Border Background="{DynamicResource SurfaceSunkenBrush}"
-                                        BorderBrush="{DynamicResource BorderBrushStrong}"
-                                        BorderThickness="1" CornerRadius="6"
-                                        Padding="5,0" Margin="4,0" MinWidth="34"
-                                        VerticalAlignment="Center">
-                                    <TextBlock Text="Shift" FontSize="11" FontWeight="SemiBold"
-                                               HorizontalAlignment="Center"
-                                               Foreground="{DynamicResource TextSecondaryBrush}"/>
-                                </Border>
-                                <TextBlock Text="{DynamicResource String.MainWindow.TextBlock.Text.33b0e957}" FontSize="11" VerticalAlignment="Center"
-                                           Foreground="{DynamicResource TextTertiaryBrush}"/>
-                            </StackPanel>
+                                <!-- 标题行：实心的小星星 + 「小贴士」
+                                     （2026-12-06 用户反馈「这几个字左边的图标看不清、很挤」：
+                                      原来用的是 11px 线宽 1.6 的 IconInfo 圆圈字形，
+                                      在线宽下糊成一团。换成实心 IconSparkle 12px，同色、干净不挤。） -->
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Path Data="{StaticResource IconSparkle}" Stretch="Uniform"
+                                          Width="12" Height="12" VerticalAlignment="Center"
+                                          Fill="{DynamicResource TextTertiaryBrush}"/>
+                                    <TextBlock Text="{DynamicResource String.MainWindow.TextBlock.Text.ce689759}" Margin="5,0,0,0"
+                                               FontSize="11" FontWeight="SemiBold"
+                                               VerticalAlignment="Center"
+                                               Foreground="{DynamicResource TextTertiaryBrush}"/>
+                                </StackPanel>
 
-                            <!-- 第二行：文件 右键 可选择免转存下载（较长句放下面；读作「文件 · 右键 · …」） -->
-                            <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
-                                <TextBlock Text="{DynamicResource String.MainWindow.TextBlock.Text.49deaf7d}" FontSize="11" VerticalAlignment="Center"
-                                           Foreground="{DynamicResource TextTertiaryBrush}"/>
-                                <Border Background="{DynamicResource SurfaceSunkenBrush}"
-                                        BorderBrush="{DynamicResource BorderBrushStrong}"
-                                        BorderThickness="1" CornerRadius="6"
-                                        Padding="5,0" Margin="4,0" MinWidth="34"
-                                        VerticalAlignment="Center">
-                                    <TextBlock Text="{DynamicResource String.MainWindow.TextBlock.Text.1a4af9c9}" FontSize="11" FontWeight="SemiBold"
-                                               HorizontalAlignment="Center"
-                                               Foreground="{DynamicResource TextSecondaryBrush}"/>
-                                </Border>
-                                <TextBlock Text="{DynamicResource String.MainWindow.TextBlock.Text.39fe3ae7}" FontSize="11" VerticalAlignment="Center"
-                                           Foreground="{DynamicResource TextTertiaryBrush}"/>
-                            </StackPanel>
-                        </StackPanel>
+                                <!-- 正文：最少两行高（36px）。原来写死三行，两行的话文案下面就空出一整行，
+                                     用户直接指出来「中间是不是留太多空隙了」。
+                                     现有 12 条文案在 169px 宽下都在两行以内 ⇒ 高度恒定 36，不跳动；
+                                     万一以后有人写了三行的，卡片长高而不是截断丢字。 -->
+                                <TextBlock x:Name="TipText" Grid.Row="1"
+                                           FontSize="12" LineHeight="18" MinHeight="36"
+                                           Margin="0,7,0,0"
+                                           TextWrapping="Wrap"
+                                           TextTrimming="CharacterEllipsis"
+                                           Foreground="{DynamicResource TextSecondaryBrush}"/>
+
+                                <!-- 底行：左边进度点（当前条是一段胶囊）、右下角「下一条」箭头。
+                                     用户要求「小贴士应无法关闭」→ 这里不再有关闭按钮，
+                                     想换一条就点箭头；45 秒也会自己轮换。 -->
+                                <Grid Grid.Row="2" Margin="0,9,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+
+                                    <StackPanel x:Name="TipDots" Orientation="Horizontal"
+                                                VerticalAlignment="Center"/>
+
+                                    <Button x:Name="TipNextBtn" Grid.Column="1"
+                                            Width="20" Height="20" Padding="0"
+                                            VerticalAlignment="Center" HorizontalAlignment="Right"
+                                            Background="Transparent" BorderThickness="0"
+                                            Cursor="Hand" Focusable="False">
+                                        <Button.Template>
+                                            <ControlTemplate TargetType="Button">
+                                                <Border x:Name="TipNextBg" CornerRadius="6" Background="Transparent">
+                                                    <Path x:Name="TipNextIcon" Data="{StaticResource IconChevronRight}"
+                                                          Stretch="Uniform" Width="7" Height="12"
+                                                          HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                          Stroke="{DynamicResource TextTertiaryBrush}"
+                                                          StrokeThickness="1.8"
+                                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                                          StrokeLineJoin="Round"/>
+                                                </Border>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="TipNextBg" Property="Background"
+                                                                Value="{DynamicResource SurfaceSunkenBrush}"/>
+                                                        <Setter TargetName="TipNextIcon" Property="Stroke"
+                                                                Value="{DynamicResource TextSecondaryBrush}"/>
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Button.Template>
+                                    </Button>
+                                </Grid>
+                            </Grid>
+                        </Border>
 
                         <!-- 2026-11-01（用户反馈「左下角的登录框不是早已经删除了吗为什么又出现了」）：
                              侧栏账号卡 AccountCard 整块删除。
@@ -1124,7 +1163,7 @@
                                                      Style="{StaticResource FilterTabRadio}"
                                                      Checked="OnTaskFilterChanged"
                                                      AutomationProperties.Name="{DynamicResource String.MainWindow.TaskFilterActive.AutomationName.1d3a024a}"/>
-                                        <RadioButton x:Name="TaskFilterFailed" Content="{DynamicResource String.MainWindow.TaskFilterFailed.Content.3e3c8068}"
+                                        <RadioButton x:Name="TaskFilterFailed" Content="{DynamicResource String.MainWindow.TaskFilterFailed.Content.89b0e5ec}"
                                                      GroupName="TaskFilter"
                                                      Style="{StaticResource FilterTabRadio}"
                                                      Checked="OnTaskFilterChanged"
@@ -1297,9 +1336,13 @@
                                         <MenuItem x:Name="TaskRetryItem" Header="{DynamicResource String.MainWindow.TaskRetryItem.Header.14ecb8c9}" Click="OnTaskRetry"
                                                   Foreground="{DynamicResource TextPrimaryBrush}">
                                             <MenuItem.Icon>
-                                                <Path Data="{StaticResource IconRefresh}" Stretch="Uniform"
+                                                <!-- 描边版（Lucide refresh-cw）：与旁边「删除」「播放」的描边风格一致。
+                                                     原来用的是实心 IconRefresh 配 Stroke，画出来是一圈杂乱轮廓。
+                                                     2026-12-03：菜单项文字本身已是主色，图标再用主色会显得又黑又重，
+                                                     降到次要色 + 1.5 描边，和旁边几个描边图标视觉重量一致。 -->
+                                                <Path Data="{StaticResource IconRefreshStroke}" Stretch="Uniform"
                                                       Width="14" Height="14"
-                                                      Stroke="{DynamicResource TextPrimaryBrush}" StrokeThickness="1.7"
+                                                      Stroke="{DynamicResource TextSecondaryBrush}" StrokeThickness="1.5"
                                                       StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                                                       StrokeLineJoin="Round"/>
                                             </MenuItem.Icon>
@@ -1439,6 +1482,8 @@
                                                         </Style>
                                                     </Button.Style>
                                                 </Button>
+                                                <!-- 2026-12-05 用户要求：机械盘上没下完就**没有**播放按钮，不再补一句文字说明（太丑）。
+                                                     盘型本身在设置页与诊断包里都能看到。 -->
                                                 <Button Grid.Column="5" Content="{DynamicResource String.MainWindow.Button.Content.84476c81}" Click="OnLocateTaskFile"
                                                         Tag="{Binding}" Style="{StaticResource GhostButton}"
                                                         Margin="2,0,0,0" VerticalAlignment="Center"
@@ -1970,21 +2015,21 @@
                                                                          Checked="OnSpeedTierChanged"
                                                                          Style="{StaticResource SegmentedRadio}"
                                                                          AutomationProperties.Name="{DynamicResource String.MainWindow.SpeedStandardRadio.AutomationName.544b8020}"
-                                                                         ToolTip="{DynamicResource String.MainWindow.SpeedStandardRadio.ToolTip.6d0e1f84}"
+
                                                                          Margin="0"/>
                                                             <RadioButton x:Name="SpeedBoostRadio" Content="{DynamicResource String.MainWindow.SpeedBoostRadio.Content.ded698ae}"
                                                                          GroupName="SpeedTier"
                                                                          Checked="OnSpeedTierChanged"
                                                                          Style="{StaticResource SegmentedRadio}"
                                                                          AutomationProperties.Name="{DynamicResource String.MainWindow.SpeedBoostRadio.AutomationName.cbbd37fd}"
-                                                                         ToolTip="{DynamicResource String.MainWindow.SpeedBoostRadio.ToolTip.4ba2ba72}"
+
                                                                          Margin="2,0,0,0"/>
                                                             <RadioButton x:Name="SpeedOverloadRadio" Content="{DynamicResource String.MainWindow.SpeedOverloadRadio.Content.2fc49f94}"
                                                                          GroupName="SpeedTier"
                                                                          Checked="OnSpeedTierChanged"
                                                                          Style="{StaticResource SegmentedRadio}"
                                                                          AutomationProperties.Name="{DynamicResource String.MainWindow.SpeedOverloadRadio.AutomationName.6175d47a}"
-                                                                         ToolTip="{DynamicResource String.MainWindow.SpeedOverloadRadio.ToolTip.afbb7f06}"
+
                                                                          Margin="2,0,0,0"/>
                                                         </StackPanel>
                                                     </Grid>
@@ -2023,12 +2068,46 @@
                                                 <TextBlock Grid.Column="0" Text="{DynamicResource String.MainWindow.TextBlock.Text.39c11f88}"
                                                            Style="{StaticResource SettingsRowLabel}"/>
                                                 <StackPanel Grid.Column="1">
-                                                    <Button x:Name="PerPanThreadsButton" Content="{DynamicResource String.MainWindow.PerPanThreadsButton.Content.c5ef2ccc}"
-                                                            MinWidth="150" Height="34" Padding="16,0"
-                                                            HorizontalAlignment="Left"
-                                                            Style="{StaticResource SecondaryButton}"
-                                                            Click="OnGuardedPerPanThreadsClick"
-                                                            ToolTip="{DynamicResource String.MainWindow.PerPanThreadsButton.ToolTip.01315fd7}"/>
+                                                    <!-- 2026-12-05：按钮换成四段网盘选择器。
+                                                         每段点一下：该段反色（选中）+ 打开该网盘的单家连接数弹窗。
+                                                         高 34 与原按钮一致，行高不变；反色用 TextPrimaryBrush/SurfaceBrush，
+                                                         亮色=黑底白字、暗色=白底深字，两套主题都对比。 -->
+                                                    <Border CornerRadius="9" BorderThickness="1"
+                                                            BorderBrush="{DynamicResource BorderBrushSoft}"
+                                                            Background="{DynamicResource SurfaceBrush}"
+                                                            Height="34" Width="260"
+                                                            HorizontalAlignment="Left">
+                                                        <Grid>
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="*"/>
+                                                                <ColumnDefinition Width="1"/>
+                                                                <ColumnDefinition Width="*"/>
+                                                                <ColumnDefinition Width="1"/>
+                                                                <ColumnDefinition Width="*"/>
+                                                                <ColumnDefinition Width="1"/>
+                                                                <ColumnDefinition Width="*"/>
+                                                            </Grid.ColumnDefinitions>
+                                                            <RadioButton x:Name="PanThreadQuarkRadio" Grid.Column="0" Content="{DynamicResource String.MainWindow.PanThreadQuarkRadio.Content.a85bf834}"
+                                                                         GroupName="PanThreads" Style="{StaticResource PanThreadSegment}"
+                                                                         Checked="OnPerPanSegmentChecked"
+                                                                         AutomationProperties.Name="{DynamicResource String.MainWindow.PanThreadQuarkRadio.AutomationName.e85f21a3}"/>
+                                                            <Border Grid.Column="1" Background="{DynamicResource BorderBrushSoft}" Margin="0,7"/>
+                                                            <RadioButton x:Name="PanThreadUcRadio" Grid.Column="2" Content="UC"
+                                                                         GroupName="PanThreads" Style="{StaticResource PanThreadSegment}"
+                                                                         Checked="OnPerPanSegmentChecked"
+                                                                         AutomationProperties.Name="{DynamicResource String.MainWindow.PanThreadUcRadio.AutomationName.29eadac3}"/>
+                                                            <Border Grid.Column="3" Background="{DynamicResource BorderBrushSoft}" Margin="0,7"/>
+                                                            <RadioButton x:Name="PanThreadAliyunRadio" Grid.Column="4" Content="{DynamicResource String.MainWindow.PanThreadAliyunRadio.Content.6590ec95}"
+                                                                         GroupName="PanThreads" Style="{StaticResource PanThreadSegment}"
+                                                                         Checked="OnPerPanSegmentChecked"
+                                                                         AutomationProperties.Name="{DynamicResource String.MainWindow.PanThreadAliyunRadio.AutomationName.f24d71b8}"/>
+                                                            <Border Grid.Column="5" Background="{DynamicResource BorderBrushSoft}" Margin="0,7"/>
+                                                            <RadioButton x:Name="PanThreadXunleiRadio" Grid.Column="6" Content="{DynamicResource String.MainWindow.PanThreadXunleiRadio.Content.df29e73e}"
+                                                                         GroupName="PanThreads" Style="{StaticResource PanThreadSegment}"
+                                                                         Checked="OnPerPanSegmentChecked"
+                                                                         AutomationProperties.Name="{DynamicResource String.MainWindow.PanThreadXunleiRadio.AutomationName.a92ed303}"/>
+                                                        </Grid>
+                                                    </Border>
                                                 </StackPanel>
                                             </Grid>
 
@@ -2045,13 +2124,10 @@
                                                               Style="{StaticResource AppComboBox}"
                                                               ItemContainerStyle="{StaticResource AppComboBoxItem}"
                                                               SelectionChanged="OnGuardedSettingChanged"
-                                                              ToolTip="{DynamicResource String.MainWindow.ConcurrentBox.ToolTip.6b14ba76}">
-                                                        <ComboBoxItem Content="{DynamicResource String.MainWindow.ComboBoxItem.Content.b65d0ed8}"/>
+                                                              ToolTip="{DynamicResource String.MainWindow.ConcurrentBox.ToolTip.8284401b}">
+                                                        <ComboBoxItem Content="{DynamicResource String.MainWindow.ComboBoxItem.Content.2070a7a1}"/>
                                                         <ComboBoxItem Content="{DynamicResource String.MainWindow.ComboBoxItem.Content.f1618372}"/>
-                                                        <ComboBoxItem Content="{DynamicResource String.MainWindow.ComboBoxItem.Content.2e137f45}"/>
-                                                        <ComboBoxItem Content="{DynamicResource String.MainWindow.ComboBoxItem.Content.65c15c18}"/>
-                                                        <ComboBoxItem Content="{DynamicResource String.MainWindow.ComboBoxItem.Content.91832816}"/>
-                                                        <ComboBoxItem Content="{DynamicResource String.MainWindow.ComboBoxItem.Content.78ed14aa}"/>
+                                                        <ComboBoxItem Content="{DynamicResource String.MainWindow.ComboBoxItem.Content.505f61f1}"/>
                                                     </ComboBox>
                                                 </StackPanel>
                                             </Grid>
@@ -2082,7 +2158,9 @@
                                                           Style="{StaticResource AppComboBox}"
                                                           ItemContainerStyle="{StaticResource AppComboBoxItem}"
                                                           SelectionChanged="OnGuardedSettingChanged"
-                                                          ToolTip="{DynamicResource String.MainWindow.HddThreadsBox.ToolTip.06dc24c0}">
+>
+                                                    <ComboBoxItem Content="{DynamicResource String.MainWindow.ComboBoxItem.Content.0f18d282}"/>
+                                                    <ComboBoxItem Content="{DynamicResource String.MainWindow.ComboBoxItem.Content.d6067983}"/>
                                                     <ComboBoxItem Content="{DynamicResource String.MainWindow.ComboBoxItem.Content.926417ea}"/>
                                                     <ComboBoxItem Content="{DynamicResource String.MainWindow.ComboBoxItem.Content.347e1dd8}"/>
                                                     <ComboBoxItem Content="{DynamicResource String.MainWindow.ComboBoxItem.Content.28db806a}"/>
@@ -2094,23 +2172,10 @@
                                                 </ComboBox>
                                             </Grid>
 
-                                            <!-- 🚨 2026-11-07：用户明确「不要顺序写了」。
-                                                 落盘方式不再给用户选，统一共写；机械盘靠左侧
-                                                 「机械盘连接上限」+ 共写侧大批量写合并自动照顾。
-                                                 删掉两个单选，改成一行说明，保持现代简约、不占额外高度。 -->
-                                            <Grid Style="{StaticResource SettingsRow3}" Margin="0">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="160"/>
-                                                    <ColumnDefinition Width="*"/>
-                                                </Grid.ColumnDefinitions>
-                                                <TextBlock Grid.Column="0" Text="{DynamicResource String.MainWindow.TextBlock.Text.a46d55be}"
-                                                           Style="{StaticResource SettingsRowLabel}"/>
-                                                <TextBlock Grid.Column="1" Text="{DynamicResource String.MainWindow.TextBlock.Text.49183634}"
-                                                           Style="{StaticResource SettingsRowHint}"
-                                                           Margin="0,8,0,0"
-                                                           ToolTip="{DynamicResource String.MainWindow.TextBlock.ToolTip.469d74c7}"/>
-                                            </Grid>
-
+                                            <!-- 2026-11-22：落盘方式（顺序写/共写）整块下架。
+                                                 顺序写在任何介质上都不如共写：分片落盘在机械盘上是
+                                                 上百个文件的随机写，旧窗口内核对固态又会卡队头。
+                                                 恢复方法见 DiskMedia.StorageModeForPath 的注释。 -->
 
                                             <!-- ============ 分区 ③：网络 ============ -->
                                             <!-- 分区标题：3px 竖条 + 小字。
@@ -2125,7 +2190,36 @@
                                                            Foreground="{DynamicResource TextSecondaryBrush}"/>
                                             </StackPanel>
 
+                                            <!-- 2026-11-21：全场总速上限。用户报「开下载时家里
+                                                 其他设备都卡」——那是出口带宽被吃满，减连接只会降速，
+                                                 这里直接压总带宽才是对症的解法。 -->
                                             <Grid Style="{StaticResource SettingsRow3}" Margin="0">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="160"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="{DynamicResource String.MainWindow.TextBlock.Text.1eadd4ae}"
+                                                           Style="{StaticResource SettingsRowLabel}"/>
+                                                <ComboBox x:Name="MaxTotalSpeedBox" Grid.Column="1"
+                                                          Width="260" HorizontalAlignment="Left"
+                                                          Style="{StaticResource AppComboBox}"
+                                                          ItemContainerStyle="{StaticResource AppComboBoxItem}"
+                                                          SelectionChanged="OnMaxTotalSpeedChanged"
+                                                          AutomationProperties.Name="{DynamicResource String.MainWindow.MaxTotalSpeedBox.AutomationName.0f5f77f7}"
+>
+                                                    <ComboBoxItem Content="{DynamicResource String.MainWindow.ComboBoxItem.Content.1f263011}"/>
+                                                    <ComboBoxItem Content="{DynamicResource String.MainWindow.ComboBoxItem.Content.43929622}"/>
+                                                    <ComboBoxItem Content="2 MB/s"/>
+                                                    <ComboBoxItem Content="{DynamicResource String.MainWindow.ComboBoxItem.Content.09bd6400}"/>
+                                                    <ComboBoxItem Content="10 MB/s"/>
+                                                    <ComboBoxItem Content="20 MB/s"/>
+                                                    <ComboBoxItem Content="50 MB/s"/>
+                                                </ComboBox>
+                                            </Grid>
+
+                                            <!-- 2026-12-05 用户要求：「跟随系统代理」离上面一行太近，下移 8px。
+                                                 只动这一行的上边距，卡片位置、宽度、其他行间距都不动。 -->
+                                            <Grid Style="{StaticResource SettingsRow3}" Margin="0,8,0,0">
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="160"/>
                                                     <ColumnDefinition Width="*"/>
@@ -2138,7 +2232,7 @@
                                                           VerticalAlignment="Center"
                                                           Click="OnGuardedProxyChanged"
                                                           AutomationProperties.Name="{DynamicResource String.MainWindow.UseSystemProxyCheck.AutomationName.25d62636}"
-                                                          ToolTip="{DynamicResource String.MainWindow.UseSystemProxyCheck.ToolTip.ecdf57a9}"/>
+/>
                                             </Grid>
                                         </StackPanel>
                                     </Border>
@@ -2148,9 +2242,10 @@
                                          下方大片空白。现在放进右列第三行，与左列「存储」对齐，
                                          两列高度自然一致，整页也不需要滚动条了。 -->
                                     <StackPanel Grid.Row="1" VerticalAlignment="Top">
-                                    <!-- 风控参谋：被动采集真实下载记录，攒够样本后给建议。
-                                         只观察、不主动探测 —— 每次任务结束后记一笔「网盘+线程+峰值速度+是否停滞」，
-                                         攒够 3 次才参谋。点「查看」弹小窗展示，卡片本身只留标题+一行介绍。 -->
+                                    <!-- 链接池换链加速（2026-12-05 替换原「风控参谋」卡片）。
+                                         开关只改 Settings.AltLinks（3 = 开 / 1 = 关），下一个任务生效；
+                                         **不影响**直链失效时的自动换链（那条走 LinkRefresher，与池无关）。
+                                         卡片结构与原卡片一致（标题行 + 一行说明），不改变页面尺寸。 -->
                                     <Border Style="{StaticResource SettingsCard}"
                                             Margin="0" HorizontalAlignment="Stretch">
                                         <StackPanel>
@@ -2160,30 +2255,52 @@
                                                     <ColumnDefinition Width="Auto"/>
                                                 </Grid.ColumnDefinitions>
                                                 <StackPanel Orientation="Horizontal">
-                                                    <Path Data="{StaticResource IconDiagnostics}" Stretch="Uniform"
+                                                    <Path Data="{StaticResource IconLink}" Stretch="Uniform"
                                                           Width="16" Height="16" VerticalAlignment="Center"
                                                           Stroke="{DynamicResource TextTertiaryBrush}" StrokeThickness="1.7"/>
-                                                    <TextBlock Text="{DynamicResource String.MainWindow.TextBlock.Text.007aaedd}" Style="{StaticResource SettingsCardTitle}"
+                                                    <TextBlock Text="{DynamicResource String.MainWindow.TextBlock.Text.a38d066d}" Style="{StaticResource SettingsCardTitle}"
                                                                Margin="10,0,0,0"/>
                                                 </StackPanel>
-                                                <Button Grid.Column="1" x:Name="AdvisorViewButton" Content="{DynamicResource String.MainWindow.AdvisorViewButton.Content.f7acefd2}"
-                                                        MinWidth="72" Height="30" Padding="14,0"
+                                                <Border Grid.Column="1" CornerRadius="8"
+                                                        Background="{DynamicResource SurfaceSunkenBrush}"
+                                                        Padding="3" Height="30"
                                                         HorizontalAlignment="Right"
-                                                        Style="{StaticResource SecondaryButton}"
-                                                        Click="OnAdvisorViewClick"/>
+>
+                                                    <Grid local:SegmentedSlider.IsEnabled="True"
+                                                          local:SegmentedSlider.Thumb="{x:Reference LinkPoolThumb}">
+                                                        <Border x:Name="LinkPoolThumb" CornerRadius="6"
+                                                                HorizontalAlignment="Left"
+                                                                VerticalAlignment="Stretch"
+                                                                IsHitTestVisible="False"
+                                                                Background="{DynamicResource SurfaceBrush}"/>
+                                                        <StackPanel Orientation="Horizontal">
+                                                            <RadioButton x:Name="LinkPoolOffRadio" Content="{DynamicResource String.MainWindow.LinkPoolOffRadio.Content.a3332f1c}"
+                                                                         GroupName="LinkPool"
+                                                                         Checked="OnLinkPoolChanged"
+                                                                         Style="{StaticResource SegmentedRadio}"
+                                                                         Padding="14,3" Margin="0"/>
+                                                            <RadioButton x:Name="LinkPoolOnRadio" Content="{DynamicResource String.MainWindow.LinkPoolOnRadio.Content.b4217093}"
+                                                                         GroupName="LinkPool"
+                                                                         Checked="OnLinkPoolChanged"
+                                                                         Style="{StaticResource SegmentedRadio}"
+                                                                         Padding="14,3" Margin="2,0,0,0"/>
+                                                        </StackPanel>
+                                                    </Grid>
+                                                </Border>
                                             </Grid>
                                             <TextBlock FontSize="12" TextWrapping="Wrap"
                                                        Foreground="{DynamicResource TextTertiaryBrush}"
-                                                       Text="{DynamicResource String.MainWindow.TextBlock.Text.796b38fe}"/>
+                                                       Text="{DynamicResource String.MainWindow.TextBlock.Text.ae875ec9}"/>
                                         </StackPanel>
                                     </Border>
+                                    <Grid Margin="0,12,0,0">
                                     <Border Style="{StaticResource SettingsCard}"
-                                            Margin="0,12,0,0" HorizontalAlignment="Stretch">
+                                            HorizontalAlignment="Stretch">
                                         <!-- 🚨 2026-11-14：去掉 VerticalAlignment=Stretch 和 MinHeight=132。
                                              本卡在左列 Row 1（Height=*）里，Stretch 会把它撑到吃满剩余空间，
                                              而内容只有 120px 左右 → 卡片内部下方一大片空白（用户截图指出的问题）。
                                              改成 Top 让卡片按内容高度收缩，空白落在卡片外而不是卡片内。 -->
-                                        <StackPanel>
+                                        <StackPanel x:Name="PlayerCardContent">
                                             <!-- 标题行（与其它卡一致的图标+标题） -->
                                             <Grid Style="{StaticResource SettingsCardHeader}">
                                                 <StackPanel Orientation="Horizontal">
@@ -2267,6 +2384,29 @@
                                                        Text="{DynamicResource String.MainWindow.TextBlock.Text.0dbae7f8}"/>
                                         </StackPanel>
                                     </Border>
+                                    <!-- 2026-12-06（用户要求）：下载目录在机械盘上时的不可用态。
+                                         内容模糊 + 降透明，盖一层毛玻璃，中间浮圆形感叹号与一行结论。
+                                         响应层分两块：背景层只淡自己（Opacity 只作用在 Border 上），
+                                         提示层单独叠在上面，文字不跟着变透明。 -->
+                                    <Border x:Name="PlayerHddVeil" Visibility="Collapsed"
+                                            CornerRadius="10" Background="{DynamicResource SurfaceBrush}"
+                                            Opacity="0.72"/>
+                                    <StackPanel x:Name="PlayerHddHint" Visibility="Collapsed"
+                                                VerticalAlignment="Center" HorizontalAlignment="Center"
+                                                IsHitTestVisible="False">
+                                        <!-- 2026-12-06（用户要求）：直接用 Lucide 图标库的 circle-alert，不拆、不自画。
+                                             单条 Path + 描边，圆环与感叹号天然同宽；端点圆头，“点”就是一个正圆。 -->
+                                        <Path Data="{StaticResource IconAlertCircle}" Stretch="Uniform"
+                                              Width="40" Height="40" HorizontalAlignment="Center"
+                                              Stroke="{DynamicResource TextSecondaryBrush}" StrokeThickness="2.4"
+                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                              StrokeLineJoin="Round"/>
+                                        <TextBlock Text="{DynamicResource String.MainWindow.TextBlock.Text.dafd6b04}"
+                                                   FontSize="13" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                                   HorizontalAlignment="Center" Margin="0,10,0,0"/>
+                                    </StackPanel>
+                                    </Grid>
 
                                     </StackPanel>
                                     </Grid>
@@ -2313,7 +2453,7 @@
                                                         </Grid.ColumnDefinitions>
                                                         <TextBox x:Name="OutDirBox" Grid.Column="0" Height="34"
                                                                  Style="{StaticResource AppTextBox}"
-                                                                 LostFocus="OnGuardedSettingChanged"
+                                                                 LostFocus="OnGuardedOutDirLostFocus"
                                                                  KeyDown="OnGuardedSettingKeyDown"/>
                                                         <Button Grid.Column="1" Content="{DynamicResource String.MainWindow.Button.Content.01463dd0}"
                                                                 Click="OnGuardedBrowseOutDir"
@@ -2891,7 +3031,7 @@
                                         <StackPanel x:Name="PanStateBusySpinner" Grid.Column="1"
                                                     Orientation="Horizontal" Visibility="Collapsed"
                                                     VerticalAlignment="Center">
-                                            <Path x:Name="PanStateBusySpin" Data="{StaticResource IconRefresh}"
+                                            <Path x:Name="PanStateBusySpin" Data="{StaticResource IconRefreshStroke}"
                                                   Stretch="Uniform" Width="12" Height="12"
                                                   Stroke="{DynamicResource TextTertiaryBrush}" StrokeThickness="1.8"
                                                   RenderTransformOrigin="0.5,0.5">
@@ -3409,8 +3549,20 @@
                     <TranslateTransform x:Name="IslandShift" Y="0"/>
                 </Border.RenderTransform>
                 <StackPanel Orientation="Horizontal">
+                    <!-- 2026-12-06（用户：「没看出变化，没有光晕」）：
+                         上一版用「双层同心圆」做光晕 —— 外圈是硬边圆环、透明度只有 0.18，
+                         在那个尺寸下几乎看不见。而且硬边环加深之后会变成「双圈」，不是光晕。
+                         现在回到最标准的 flat glow：**纯色圆点 + 同色外发光**。
+                         · 圆点自身没有任何渐变/高光（不会变成球）；
+                         · DropShadowEffect 的 ShadowDepth=0 只做四周均匀晕染，不投影；
+                         · Blur 7 / Opacity 0.55，在浅灰底上能看清一圈柔和绿光。 -->
                     <Ellipse Width="7" Height="7" VerticalAlignment="Center"
-                             Fill="{DynamicResource CapacityLowBrush}"/>
+                             Fill="{DynamicResource CapacityLowBrush}">
+                        <Ellipse.Effect>
+                            <DropShadowEffect Color="#FF10B981" BlurRadius="7"
+                                              ShadowDepth="0" Opacity="0.55"/>
+                        </Ellipse.Effect>
+                    </Ellipse>
                     <TextBlock x:Name="IslandText" Text="" FontSize="12" Margin="8,0,0,0"
                                VerticalAlignment="Center"
                                Foreground="{DynamicResource TextPrimaryBrush}"/>

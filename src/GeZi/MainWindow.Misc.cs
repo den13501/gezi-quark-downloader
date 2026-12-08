@@ -66,11 +66,11 @@ namespace GeZi
         private async Task<(long total, long used)> OwnCapacityAsync()
         {
             if (OwnIsQuarkLike)
-                return await _client.GetCapacityAsync().ConfigureAwait(true);
+                return await _panAccount.Client.GetCapacityAsync().ConfigureAwait(true);
 
-            if (_ownProvider == null)
+            if (_panAccount.OwnProvider == null)
                 return (0, 0);
-            var space = await _ownProvider.GetSpaceAsync().ConfigureAwait(true);
+            var space = await _panAccount.OwnProvider.GetSpaceAsync().ConfigureAwait(true);
             PersistProviderToken();      // 取容量会换 access_token，可能轮换 refresh_token
             return space == null ? (0, 0) : (space.Total, space.Used);
         }
@@ -104,18 +104,21 @@ namespace GeZi
 
         protected override void OnClosed(EventArgs e)
         {
-            try { _logFlushTimer?.Stop(); } catch { }
-            try { _sleepGuardTimer?.Stop(); } catch { }
+            try { _logFlushTimer?.Stop(); } catch { /* 退出路径停日志刷新定时器；停不掉最多多跑一次空回调，进程随即结束。 */ }
+            // 小贴士的 45 秒轮换定时器：主窗生命周期等于进程，这里停掉只是让退出更干净
+            // （托盘常驻路径下窗口不关，不受影响）。
+            try { _tipTimer?.Stop(); } catch { /* 退出路径停小贴士轮换；停不掉只会多跑一次空回调 */ }
+            try { _sleepGuardTimer?.Stop(); } catch { /* 退出路径停睡眠守护定时器；后面 SleepGuard.Release() 是独立的，仍会把「阻止睡眠」交还系统。 */ }
             // 释放保活。其实进程退出时线程级状态会自动释放，这里显式写更清楚，
             // 也避免"关窗后进程还活着"的路径（如托盘常驻）把保活留着。
             try { SleepGuard.Release(); } catch { }
-            try { _client?.StopKeepAlive(); } catch { }
+            try { _panAccount.Client?.StopKeepAlive(); } catch { /* StopKeepAlive 失败只让后台保活线程晚一点结束；进程退出时线程与连接由系统一并回收。 */ }
             // 多网盘客户端：不释放会留下未关闭的 HttpClient 与连接池
-            try { _panProvider?.Dispose(); _panProvider = null; } catch { }
+            try { _share.Provider?.Dispose(); _share.Provider = null; } catch { }
             // ⚠️ 托盘图标必须释放：不释放的话进程退出后图标会留在通知区，
             //    鼠标划过去才消失（最经典的托盘 bug）。
             try { _tray?.Dispose(); _tray = null; } catch { }
-            try { _mini?.Shutdown(); } catch { }
+            try { _mini?.Shutdown(); } catch { /* 小窗 Shutdown 只停它自己的定时器与集合事件，失败不影响主窗关闭与 Application.Shutdown。 */ }
             // 摘掉剪贴板监听：进程退出时系统也会回收这条注册，但显式摘掉更干净，
             // 且与 SourceInitialized 里的注册成对出现（窗口在托盘常驻期间一直持有它）。
             try
@@ -126,7 +129,10 @@ namespace GeZi
                     _clipboardHookHwnd = IntPtr.Zero;
                 }
             }
-            catch { }
+            catch
+            {
+                // 进程退出时系统会回收 WM_CLIPBOARDUPDATE 注册；这里显式摘是为了与 SourceInitialized 的注册成对出现，失败无残留。
+            }
             base.OnClosed(e);
         }
 
@@ -195,7 +201,7 @@ namespace GeZi
             {
                 e.Handled = true;                    // 关键：阻止 WPF 的"连选"
                 item.IsSelected = !item.IsSelected;
-                try { item.Focus(); } catch { }
+                try { item.Focus(); } catch { /* 选中态已在上一行改好，Focus 只是把键盘操作接到这一行；聚焦失败不影响选择结果。 */ }
                 return;
             }
 
@@ -208,7 +214,7 @@ namespace GeZi
                 var lb = sender as ListBox;
                 if (lb != null) lb.SelectedItems.Clear();
                 item.IsSelected = true;
-                try { item.Focus(); } catch { }
+                try { item.Focus(); } catch { /* 同一段逻辑：SelectedItems 已清空并选中本行，Focus 失败只影响键盘焦点。 */ }
                 return;
             }
 
@@ -271,7 +277,8 @@ namespace GeZi
                 // 含 Cancelling：用户点了取消就说明不想要它了，
                 // 不该逼他等下载器慢慢退出之后才能清掉。
                 if (s == JobState.Completed || s == JobState.Failed
-                    || s == JobState.Cancelled || s == JobState.Cancelling)
+                    || s == JobState.Cancelled || s == JobState.Cancelling
+                    || s == JobState.Skipped)
                     RemoveTaskRowAt(i);
             }
             SyncPending();
@@ -326,6 +333,23 @@ namespace GeZi
             // 那个方法只认老引擎的 .qparts / .qmeta。所以「删除并移除文件」之后
             // 目标文件没了、.geziresume 还留在旁边（用户实测：删完还剩一个 3 KB 的文件）。
             // 这里单独清一次。
+            // 2026-11-22：顺序写的新落盘实现（分片独立落盘 + 流式合并）会在目标文件旁边
+            // 留一个 `.geziparts` 临时目录。它不在 PartsPaths 的覆盖范围里，
+            // 不单独清就会留下几百 MB 的残片（用户看到的「删了还占空间」）。
+            try
+            {
+                string fragDir = dest + GeZi.DownloadEngine.Storage.FragmentMergeStorage.PartsDirSuffix;
+                if (Directory.Exists(fragDir))
+                {
+                    Directory.Delete(fragDir, true);
+                    deleted++;
+                }
+            }
+            catch (Exception ex)
+            {
+                failed.Add(dest + UiText.Get("String.Code.MainWindow.Misc.e3047bc30b") + ex.Message);
+            }
+
             try
             {
                 string resumeFile = dest + ".geziresume";
@@ -379,62 +403,6 @@ namespace GeZi
                     failed.Add(dest + UiText.Get("String.Code.MainWindow.Misc.f811de90cd"));
             }
             catch (Exception ex) { failed.Add(dest + " — " + ex.Message); }
-        }
-
-
-        /// <summary>
-        /// 重新解析分享：申请新 stoken → 从 startFid 起沿 shareRelDir 逐级进目录 →
-        /// 在最终目录里**按 fid** 找到目标文件的**新** share_fid_token。
-        /// 按 fid 匹配而不是按名字：fid 在分享内不变，比文件名可靠。
-        /// </summary>
-        /// <returns>null = 失败；否则 Item1 = 新 stoken，Item2 = 新 share_fid_token。
-        /// 用 Tuple 而不是 out 参数：async 方法不允许 ref/out。</returns>
-        private async Task<Tuple<string, string>> TryReResolveShareTokenAsync(
-            QuarkClient client, string pwdId, string passcode, string startFid,
-            string shareRelDir, string fid, CancellationToken ct)
-        {
-            try
-            {
-                // ① 重新申请分享凭证（分享取消/改密码都会在这一步失败）
-                string stoken = await client.GetStokenAsync(pwdId, passcode ?? "").ConfigureAwait(false);
-                if (string.IsNullOrEmpty(stoken))
-                    return null;
-
-                // ② 从进入目录开始，沿完整相对路径逐级下钻。
-                //    名字匹配做两手准备：_pathList 里存的是目录原名，而 RelDir 系列
-                //    字段是 SanitizeFileName 规范化过的，原名带非法字符时两者不同。
-                string pdirFid = string.IsNullOrEmpty(startFid) ? "0" : startFid;
-                string rel = (shareRelDir ?? "").Replace('/', '\\').Trim('\\');
-                if (rel.Length > 0)
-                {
-                    foreach (string seg in rel.Split('\\'))
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        if (seg.Length == 0)
-                            continue;
-                        var dir = await FindShareEntryAsync(client, pwdId, stoken, pdirFid,
-                            e => e.IsDir
-                                 && (e.Name == seg || PathUtil.SanitizeFileName(e.Name) == seg),
-                            ct).ConfigureAwait(false);
-                        if (dir == null)
-                            return null;   // 目录被改名/移动/删除 → 按路径找不到了
-                        pdirFid = dir.Fid;
-                    }
-                }
-
-                // ③ 最终目录里按 fid 定位文件，拿它的新 share_fid_token
-                var file = await FindShareEntryAsync(client, pwdId, stoken, pdirFid,
-                    e => !e.IsDir && e.Fid == fid, ct).ConfigureAwait(false);
-                if (file == null || string.IsNullOrEmpty(file.Token))
-                    return null;
-
-                return Tuple.Create(stoken, file.Token);
-            }
-            catch (Exception ex)
-            {
-                LogDetail(UiText.Get("String.Code.MainWindow.Misc.ed38e215a9") + ex.Message);
-                return null;
-            }
         }
 
 
@@ -541,6 +509,42 @@ namespace GeZi
         ///   - 下载中：只更新 SettingsStore，并提示"并发数将在下次下载生效"。
         ///            绝不 Dispose 正在用的对象。
         /// </summary>
+        /// <summary>
+        /// 实际生效的「同时下载任务数」。
+        ///
+        /// <para>2026-12-05 用户拍板的两条硬约束：</para>
+        /// <list type="bullet">
+        /// <item><b>机械盘 → 1</b>。同时跑多个任务时，磁头要在几个文件的落盘位置之间来回寻道，
+        /// 总吞吐被寻道吃掉，并发越高反而越慢。判不出盘型（USB 桥、网络盘）也按机械盘处理
+        /// （<c>DiskMedia.TreatsAsHdd</c> 的保守约定）。</item>
+        /// <item><b>固态盘 → 最多 3</b>（原来放到 6）。3 条以上时连接会在服务端排队、互相争抢，
+        /// 总速不会再涨，反而把单任务的速度摊薄了。</item>
+        /// </list>
+        /// <para>返回值同时用于调度器构造、线程分配与诊断日志 —— 日志里看到的必须是
+        /// 真正生效的数字，而不是设置里那个被夹过的名义值。</para>
+        /// </summary>
+        private int EffectiveConcurrentTasks()
+        {
+            int user = _settings != null ? _settings.ConcurrentTasks : 3;
+            if (user < 1) user = 1;
+            if (user > 3) user = 3;
+
+            string dir = _settings != null ? _settings.OutDir : null;
+            try
+            {
+                if (!string.IsNullOrEmpty(dir)
+                    && GeZi.DownloadEngine.Storage.DiskMedia.TreatsAsHdd(dir))
+                    return 1;
+            }
+            catch
+            {
+                // 盘型探测抛异常（罕见）：宁可按机械盘压到 1，也不并发灌一块来路不明的盘
+                return 1;
+            }
+            return user;
+        }
+
+
         private void RecreateScheduler()
         {
             // 连接上限现在由下载引擎 / QuarkSession 各自显式设定，
@@ -555,7 +559,7 @@ namespace GeZi
 
             // 空闲：安全地重建
             try { _scheduler?.Dispose(); } catch { }
-            _scheduler = new DownloadScheduler(_settings.ConcurrentTasks);
+            _scheduler = new DownloadScheduler(EffectiveConcurrentTasks());
             _scheduler.Log = LogFromWorker;
             _scheduler.Diagnostics = OnDiagnostics;
             ApplyFusionSettingsToScheduler();
@@ -585,7 +589,14 @@ namespace GeZi
             //   （hdd 时 512/64MB 写合并批次 + HddMaxConcurrency 降并发）。
             //   ⇒ 落盘方式恒定共写；枚举与 SequentialFileStorage 实现保留作兼容兜底，不删除
             //   （老 GeZi.config.xml 存过 0/Sequential，删了会让反序列化炸掉、登录态全丢）。
-            _scheduler.FusionStorageMode = GeZi.DownloadEngine.Storage.StorageMode.Shared;
+            // 2026-11-19：这一行原来是硬编码 Shared —— 它比「归一化」更狠，
+            // 不管设置里写什么，调度器永远被告知走共写，于是顺序写根本不可能生效。
+            //
+            // 2026-11-22：顺序写已下架（用户拍板），落盘方式恒为共写。
+            //   这里保持 null（不指定），实际值由 DiskMedia.StorageModeForPath 决定（当前恒 Shared）。
+            //   以后要恢复顺序写：把 StorageModeForPath 改回 AutoModeForPath，再决定是否恢复
+            //   设置页的单选与这段 0/1/2 的映射。
+            _scheduler.FusionStorageMode = null;
             // 0 = 用 SequentialFileStorage 的默认窗口（32 MB）。
             _scheduler.FusionSequentialWindowBytes = 0;
             // 机械盘连接上限：用户可以自己调（设置页「机械盘连接上限」）。
@@ -609,8 +620,8 @@ namespace GeZi
         /// 取**真实**的账号昵称与头像（登录时、手动刷新时共用这一份）。
         /// `ValidateAsync` 里的昵称**永远**是兜底的"已登录用户" ——
         /// account/info 挂在 `pan.quark.cn`，.NET 的 SChannel 必然被 WAF RST（见上面长注释）。
-        /// 真名和头像只能借 Python 桥（OpenSSL 3.5.7 能过）。
-        /// ⚠️ **踩过的坑**：手动刷新那一版只调了 `ValidateAsync`、没走 Python 桥，
+        /// 真名和头像只能借 OpenSSL 桥（OpenSSL 3.5.7 能过）。
+        /// ⚠️ **踩过的坑**：手动刷新那一版只调了 `ValidateAsync`、没走 OpenSSL 桥，
         /// 于是把好名字覆盖成了"已登录用户"（用户实测：「点了右上角刷新之后我的名字没了」）。
         /// 所以刷新与登录**必须走同一个方法**。
         /// </summary>
@@ -636,12 +647,12 @@ namespace GeZi
             if (!valid) return (false, null, null);
 
             // 启动自动登录时，「同一个账号 + 上次已拿到真名/头像」直接吃缓存，
-            // 不再启动 Python 桥进程（那是打开软件 5~6 秒的主要来源：进程启动 + TLS 握手）。
+            // 不再启动 OpenSSL 桥（那是打开软件 5~6 秒的主要来源：进程启动 + TLS 握手）。
             // 手动刷新（forceRefresh=true）必须真去拿，否则用户改了昵称/头像看不到变化。
             //
             // ⚠️ 判据必须按**账号 uid** 比，不能按整串 Cookie：
             //    __puus 约 3 小时刷新一次，刷新后整串都变 → 缓存永远对不上 →
-            //    每次切到夸克都要起一次 Python 桥（5~6 秒），就是「切夸克特别慢」。
+            //    每次切到夸克都要走一次 OpenSSL 桥（5~6 秒），就是「切夸克特别慢」。
             //    client.AccountSig 是夸克返回的稳定 uid，同一账号永远相同。
             string sig = client.AccountSig ?? "";
             bool sameAccount = !string.IsNullOrEmpty(sig)
@@ -659,10 +670,10 @@ namespace GeZi
                 return (true, _settings.Who, _settings.AvatarUrl);
             }
 
-            // 昵称是兜底值、或还没有头像 → 借 Python 桥补真实信息
+            // 昵称是兜底值、或还没有头像 → 借 OpenSSL 桥补真实信息
             // ⚠️ 只有夸克需要这条：account/info 挂在 pan.quark.cn 上，.NET 连不上
             // （WAF 按 TLS 指纹 RST）。UC 的 account/info 在 drive.uc.cn，.NET 直接可达，
-            // ValidateAsync 已经拿到真名了 —— 再走 Python 桥只会白起一个进程。
+            // ValidateAsync 已经拿到真名了 —— 再走 OpenSSL 桥只会白跑一次握手。
             if (client.Kind != PanKind.Uc
                 && (nick == FallbackNick || string.IsNullOrEmpty(client.AvatarUrl)))
             {
@@ -721,7 +732,10 @@ namespace GeZi
                 if (AboutVersionText != null) AboutVersionText.Text = v;
                 if (AboutVersionBadge != null) AboutVersionBadge.Text = v;
             }
-            catch { }
+            catch
+            {
+                // 版本号取自本程序集，取不到时两个文本控件保持 XAML 里的占位符，关于页其余内容照常显示。
+            }
         }
 
         /// <summary>关于页「检查更新」：复用现有的更新服务。</summary>
@@ -769,7 +783,10 @@ namespace GeZi
                     TextBlock.ForegroundProperty,
                     isError ? "DangerBrush" : "TextTertiaryBrush");
             }
-            catch { }
+            catch
+            {
+                // 状态文字只是可见反馈；检查更新的结果已经在调用点同时写进日志，这里失败不改变结论。
+            }
         }
 
         /// <summary>关于页的检查更新（独立成方法，避免 async void 吞异常）。</summary>
@@ -826,7 +843,10 @@ namespace GeZi
                 {
                     if (btn != null) { btn.IsEnabled = true; btn.Content = UiText.Get("String.Code.MainWindow.Misc.69a389e735"); }
                 }
-                catch { }
+                catch
+                {
+                    // btn 是 XAML 里的常驻按钮，正常路径不会抛；真抛只可能是窗口已销毁，那时按钮状态已无意义。
+                }
             }
         }
 

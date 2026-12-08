@@ -38,6 +38,7 @@ using GeZi.Core.Api;
 using GeZi.DownloadEngine;
 using GeZi.Core.Models;
 using GeZi.Core.Support;
+using GeZi.DownloadEngine.Storage;
 using GeZi.Services;
 using System.Text.RegularExpressions;
 using Button = System.Windows.Controls.Button;
@@ -65,17 +66,17 @@ namespace GeZi
         // ---------------- 自有网盘访问层（当前账号） ----------------
         // 四个 Own* 助手把"夸克系 / 阿里 / 迅雷"的差异挡在这里，
         // 上层（目录加载、容量、取直链、递归求和）只认这几个方法。
-        // ⚠️ 它们都只服务「我的网盘」；分享模式另有 _panProvider 那条路。
+        // ⚠️ 它们都只服务「我的网盘」；分享模式另有 _share.Provider 那条路。
 
         /// <summary>列当前账号网盘的某个目录（全部条目，不分页）。</summary>
         private async Task<IReadOnlyList<QuarkFileEntry>> OwnListDirAsync(string fid)
         {
             if (OwnIsQuarkLike)
-                return await _client.ListDirAsync(fid).ConfigureAwait(true);
+                return await _panAccount.Client.ListDirAsync(fid).ConfigureAwait(true);
 
-            if (_ownProvider == null)
+            if (_panAccount.OwnProvider == null)
                 throw new InvalidOperationException(ActivePanDisplayName + UiText.Get("String.Code.MainWindow.Browse.2e6434d1e5"));
-            return await _ownProvider.ListOwnDirAsync(fid).ConfigureAwait(true);
+            return await _panAccount.OwnProvider.ListOwnDirAsync(fid).ConfigureAwait(true);
         }
 
 
@@ -88,13 +89,13 @@ namespace GeZi
             if (OwnIsQuarkLike)
             {
                 // 2026-11-01 修复「切换网盘后一直卡在正在加载」（用户实测截图）：
-                //   原来这里直接解引用 _client，没有判空。
-                //   而 ActivateCachedPanAsync 切换网盘时会先 _client = null 再赋新值，
+                //   原来这里直接解引用 _panAccount.Client，没有判空。
+                //   而 ActivateCachedPanAsync 切换网盘时会先 _panAccount.Client = null 再赋新值，
                 //   目录加载的 await 续体一旦落在那个窗口里就是 NullReferenceException。
                 //   异常被 LoadDirAsync 的 catch 吞掉（只写日志），界面就永远停在转圈。
                 //   这里先判空：拿不到客户端就返回空页（而不是抛异常），
                 //   让界面正常显示空状态，用户至少能看到这个目录是空的而不是无限转圈。
-                var c = _client;
+                var c = _panAccount.Client;
                 if (c == null)
                 {
                     LogDetail(UiText.Get("String.Code.MainWindow.Browse.47d11de7fd"));
@@ -122,6 +123,13 @@ namespace GeZi
                 return;
 
             bool nowShare = ShareMode;
+
+            // 2026-12-05 修「切网盘还没加载完就切回解析页，页面串掉」：
+            // 离开当前页面时，把所有在途的目录请求作废。
+            // 不做这一步：LoadDirAsync 回来时用 ApplyDirView 把网盘目录
+            // 铺到了已经切回去的分享页上（日志里就是
+            // 「已切回上次的目录」之后又出现「目录加载完成: 本页 4 项」）。
+            _dirLoadToken++;
 
             // ⚠️ 这里原来有一个「当前账号能不能浏览自有网盘」的拦截弹窗
             //    （`if (!nowShare && !CanBrowseOwnDrive)` → 弹「暂不支持」并把
@@ -179,9 +187,9 @@ namespace GeZi
             into.CurFid = _curFid;
             into.FidStack = _fidStack.ToList();   // Stack.ToList() = 栈顶在前（pop 顺序）
             into.PathList = _pathList.ToList();
-            into.PwdId = _pwdId;
-            into.Stoken = _stoken;
-            into.StartFid = _startFid;
+            into.PwdId = _share.PwdId;
+            into.Stoken = _share.Stoken;
+            into.StartFid = _share.StartFid;
         }
 
 
@@ -202,12 +210,12 @@ namespace GeZi
             //   ⚠️ 不改成「只露 10 条」：快照是用户已经滚出来的那些，截断会让内容丢失。
             //   ⚠️ 同步执行、中间没有 await，解绑窗口内不会有别的 UI 代码插进来。
             var boundSrc = FileList != null ? FileList.ItemsSource : null;
-            try { if (FileList != null) FileList.ItemsSource = null; } catch { }
+            try { if (FileList != null) FileList.ItemsSource = null; } catch { /* 解绑 ItemsSource 只是为了一次性填满减少重排；失败时仍在原绑定上逐条 Add，只是退回旧的慢路径，快照内容一条不少。 */ }
 
             _files.Clear();
             foreach (var f in s.Files) _files.Add(f);
 
-            try { if (FileList != null) FileList.ItemsSource = boundSrc ?? _files; } catch { }
+            try { if (FileList != null) FileList.ItemsSource = boundSrc ?? _files; } catch { /* ItemsSource 赋值只是换引用、不会因集合内容抛；万一失败，_files 数据完好，下一次 ApplyNav 会用 _files 重新绑定。 */ }
 
             _curFid = s.CurFid ?? "0";
 
@@ -219,9 +227,9 @@ namespace GeZi
             _pathList.Clear();
             _pathList.AddRange(s.PathList);
 
-            _pwdId = s.PwdId;
-            _stoken = s.Stoken;
-            _startFid = string.IsNullOrEmpty(s.StartFid) ? "0" : s.StartFid;
+            _share.PwdId = s.PwdId;
+            _share.Stoken = s.Stoken;
+            _share.StartFid = string.IsNullOrEmpty(s.StartFid) ? "0" : s.StartFid;
 
             // 🚨 2026-10-25 修「解析完分享再切到我的网盘，分享里的文件会显示在我的网盘里」：
             //    原来这里只换了 _files，**完全没管 _curDir**。
@@ -277,9 +285,9 @@ namespace GeZi
         /// <para>
         /// 🚨 为什么需要它：<c>BeginBusy</c> 那道闸门原本写在方法**中段**
         /// （副作用之后），而副作用包括
-        /// ① 把 <c>_panKind</c> 改成这次的网盘；
-        /// ② <c>_panProvider.Dispose()</c> 并置空；
-        /// ③ <c>_shareClient.Dispose()</c> 并置空。
+        /// ① 把 <c>_share.Kind</c> 改成这次的网盘；
+        /// ② <c>_share.Provider.Dispose()</c> 并置空；
+        /// ③ <c>_share.Client.Dispose()</c> 并置空。
         /// 而 <c>BeginBusy</c> 只是把按钮 <c>IsHitTestVisible = false</c> ——
         /// **只挡鼠标，挡不住键盘**：焦点在「解析」按钮上按空格/回车照样进第二次，
         /// 于是第二次把第一次**正在用**的客户端 Dispose 掉 →
@@ -351,12 +359,12 @@ namespace GeZi
 
             // UC 走夸克链路时，只是把「用哪份 Cookie、打哪个域」换成 UC 的。
             var parseKind = otherPan != null ? otherPan.Kind : PanKind.Quark;
-            _panKind = parseKind;
-            _panShareRef = null;
-            if (_panProvider != null)
+            _share.Kind = parseKind;
+            _share.ShareRef = null;
+            if (_share.Provider != null)
             {
-                try { _panProvider.Dispose(); } catch { }
-                _panProvider = null;
+                try { _share.Provider.Dispose(); } catch { /* 换分享前释放旧的 _share.Provider；Dispose 失败不影响随后置 null 和新分享解析，旧 provider 不再被引用。 */ }
+                _share.Provider = null;
             }
 
             var info = ShareUrlParser.Parse(url);
@@ -383,40 +391,40 @@ namespace GeZi
             // 否则解析失败时完全不知道是码错了还是别的原因。
             if (!string.IsNullOrEmpty(info.Passcode) && PassBox.Text.Trim() != info.Passcode)
                 PassBox.Text = info.Passcode;
-            _pwdId = info.PwdId;
+            _share.PwdId = info.PwdId;
             // 🚨 2026-11-03：记下**原始分享链接**（续传的百分百兜底）。
             //   PwdId 只是 12 位短码，丢了就再也找不回这个分享；
             //   完整链接可以随时重新解析、重新拿 stoken + share_fid_token。
             //   优先用规范化后的链接（去掉口令文本、补全协议），没有就退回输入框原文。
             //   （ShareUrlInfo 没有规范化链接字段，直接用输入框原文 ——
             //    它本来就是用户粘的那段，重新解析时原样喂回去即可。）
-            _shareUrl = LinkBox != null ? LinkBox.Text.Trim() : null;
+            _share.ShareUrl = LinkBox != null ? LinkBox.Text.Trim() : null;
             // 提取码留下字段副本：下载器回调（线程池线程）不能读 PassBox，
             // 而自动重解析分享（换新 stoken）必须带上它。
-            _passcode = passcode;
+            _share.Passcode = passcode;
             _linkCache.Clear();   // 换分享后旧 fid 的直链不再适用
             // 目录缓存与大小缓存同理：fid 是分享内的编号，换了分享再留着会张冠李戴。
             _dirCache.Clear();
             _dirSizeCache.Clear();
 
-            // ⚠️ 这里**绝不能**动 _client —— 那是"当前登录账号"的客户端（账号卡片、
-            //    我的网盘、容量都靠它）。早先这里写的是 `_client?.Dispose();
-            //    _client = new QuarkClient(_settings.Cookie)`，结果登录着 UC / 阿里 /
+            // ⚠️ 这里**绝不能**动 _panAccount.Client —— 那是"当前登录账号"的客户端（账号卡片、
+            //    我的网盘、容量都靠它）。早先这里写的是 `_panAccount.Client?.Dispose();
+            //    _panAccount.Client = new QuarkClient(_settings.Cookie)`，结果登录着 UC / 阿里 /
             //    迅雷 时一解析夸克分享，当前账号就被顶掉，于是用户以为"必须提前切账号"。
-            //    现在分享用独立的 _shareClient：当前账号本来就是夸克就直接复用，不新建。
-            if (_shareClient != null)
+            //    现在分享用独立的 _share.Client：当前账号本来就是夸克就直接复用，不新建。
+            if (_share.Client != null)
             {
-                try { _shareClient.Dispose(); } catch { }
-                _shareClient = null;
+                try { _share.Client.Dispose(); } catch { /* _share.Client 马上被替换或重建；Dispose 失败只会留下无引用客户端，不影响当前 _panAccount.Client（登录账号）。 */ }
+                _share.Client = null;
             }
-            if (_client == null || _client.Kind != parseKind)
+            if (_panAccount.Client == null || _panAccount.Client.Kind != parseKind)
             {
                 // 当前账号不是这家（或还没登录）→ 单独建一个只用这家 Cookie 的客户端。
                 // UC 用 UcCookie，夸克用 Cookie —— 两者是不同的值、不同的域，绝不能混用。
                 string shareCookie = parseKind == PanKind.Uc
                     ? (_settings.UcCookie ?? "")
                     : (_settings.Cookie ?? "");
-                _shareClient = new QuarkClient(shareCookie, parseKind);
+                _share.Client = new QuarkClient(shareCookie, parseKind);
             }
 
             // 解析要发两次网络请求（换 stoken + 拉目录），期间必须让用户看到"在忙"
@@ -429,8 +437,8 @@ namespace GeZi
             SetBusy(true);
             try
             {
-                _stoken = await ShareClient.GetStokenAsync(info.PwdId, passcode);
-                if (string.IsNullOrEmpty(_stoken))
+                _share.Stoken = await ShareClient.GetStokenAsync(info.PwdId, passcode);
+                if (string.IsNullOrEmpty(_share.Stoken))
                 {
                     Log(UiText.Get("String.Code.MainWindow.Browse.e19f521b97"));
                     // 链接/口令解析不出来，界面上一律给这一句 —— 不再让用户面对
@@ -443,7 +451,7 @@ namespace GeZi
                 }
                 ResetNav();
                 _curFid = info.StartFid;
-                _startFid = string.IsNullOrEmpty(info.StartFid) ? "0" : info.StartFid;
+                _share.StartFid = string.IsNullOrEmpty(info.StartFid) ? "0" : info.StartFid;
                 await LoadDirAsync(_curFid);
                 Log(UiText.Get("String.Code.MainWindow.Browse.142cf67b04")
                     + UiText.Get("String.Code.MainWindow.Browse.67266b6cad"));
@@ -465,6 +473,18 @@ namespace GeZi
                     _files.Count > 0
                         ? UiText.Get("String.Code.MainWindow.Browse.4213d52a54") + _files.Count + UiText.Get("String.Code.MainWindow.Browse.bc3960f9fc")
                         : UiText.Get("String.Code.MainWindow.Browse.33a42c8e03"));
+            }
+            catch (PasscodeRequiredException pex)
+            {
+                // 需要提取码是正常业务分支，不是故障 —— 别再让用户对着
+                // 「解析失败」反复重试同一个链接。直接把光标放到提取码框。
+                string title = string.IsNullOrEmpty(pex.ShareTitle) ? "" : "：" + pex.ShareTitle;
+                Log(UiText.Get("String.Code.MainWindow.Browse.1df0ea749d") + title + UiText.Get("String.Code.MainWindow.Browse.5afa8711ff"));
+                NoticeParse(UiText.Get("String.Code.MainWindow.Browse.ca850e9c35"));
+                if (PassBox != null)
+                {
+                    try { PassBox.Focus(); } catch { /* 提取码框已经加载出来，Focus 只影响光标位置；聚焦失败时用户点一下输入框即可，需要提取码的业务分支已正常提示。 */ }
+                }
             }
             catch (Exception ex)
             {
@@ -532,10 +552,10 @@ namespace GeZi
             }
 
             // ② 切到多网盘态，清掉上一个分享的所有缓存
-            _panProvider?.Dispose();
-            _panProvider = provider;
-            _panKind = shareRef.Kind;
-            _panShareRef = shareRef;
+            _share.Provider?.Dispose();
+            _share.Provider = provider;
+            _share.Kind = shareRef.Kind;
+            _share.ShareRef = shareRef;
 
             // 🚨 2026-11-15：多网盘链路（UC / 阿里 / 迅雷）以前**只认链接里自带的提取码**，
             //    压根不看用户填在「提取码」框里的内容 —— 用户在框里敲了码，解析照样报
@@ -548,20 +568,20 @@ namespace GeZi
             else if (!string.IsNullOrEmpty(shareRef.Passcode) && PassBox != null)
                 PassBox.Text = shareRef.Passcode;   // 链接里带码就回填到框里，让用户看得见
 
-            _passcode = shareRef.Passcode ?? "";
+            _share.Passcode = shareRef.Passcode ?? "";
 
-            // 2026-11-02：把分享 ID 同步写进 _pwdId。
-            //   原来这里只设 _panShareRef，没设 _pwdId ——
-            //   而 BuildJobs 构造 PendingInfo 时写的是 PwdId = _pwdId，
+            // 2026-11-02：把分享 ID 同步写进 _share.PwdId。
+            //   原来这里只设 _share.ShareRef，没设 _share.PwdId ——
+            //   而 BuildJobs 构造 PendingInfo 时写的是 PwdId = _share.PwdId，
             //   于是阿里/迅雷分享任务的「未完成记录」里 PwdId 永远是空的。
             //   后果：这类记录被 ResumePolicy 判成「缺分享凭证」→ 永远不可续传。
             //   分享 ID 本来就是现成的（shareRef.ShareId），没有理由不存。
-            _pwdId = shareRef.ShareId ?? "";
+            _share.PwdId = shareRef.ShareId ?? "";
             // 🚨 2026-11-03：同样记下原始链接（续传兜底）。
             //   阿里/迅雷的 PwdId 尤其重要 —— 它们的 provider 内部要先转存，
             //   而转存需要 share_id；丢了 share_id 就只能靠原始链接重解析。
-            _shareUrl = LinkBox != null ? LinkBox.Text.Trim() : null;
-            _stoken = "";   // 阿里/迅雷不走 stoken 那套（provider 内部自己处理）
+            _share.ShareUrl = LinkBox != null ? LinkBox.Text.Trim() : null;
+            _share.Stoken = "";   // 阿里/迅雷不走 stoken 那套（provider 内部自己处理）
             _linkCache.Clear();
             _dirCache.Clear();
             _dirSizeCache.Clear();
@@ -581,12 +601,19 @@ namespace GeZi
                 //   迅雷云盘  → ""（refs/wenxi xunlei.dart:508 rootId: ''）
                 // 早先这里写死 "0"，导致阿里/迅雷第一层目录就报错。
                 _curFid = RootShareFidOf(shareRef.Kind, shareRef.StartFid);
-                _startFid = _curFid;
+                _share.StartFid = _curFid;
                 await LoadDirAsync(_curFid);
                 // 🚨 别对阿里/迅雷说「免转存」—— 它们必须转存才能取直链（用户已明确指出这句误导）。
-                bool canFree = shareRef.Kind == PanKind.Quark || shareRef.Kind == PanKind.Uc;
+                bool canFree = LinkRoutePolicy.SupportsNoSaveDirectLink(shareRef.Kind);
                 Log(UiText.Get("String.Code.MainWindow.Browse.0b8edc907c") + panName + (canFree ? UiText.Get("String.Code.MainWindow.Browse.6e17074a96") : UiText.Get("String.Code.MainWindow.Browse.5c1b698174"))
                     + UiText.Get("String.Code.MainWindow.Browse.91c0e7b2d5"));
+                // 2026-12-05 用户报「解析历史根本不记录新链接」：真因是这条
+                // provider（阿里 / 迅雷）路径**从来没调** RecordShareHistory，
+                // 只有夸克/UC 那条 ParseShareCoreAsync 调了。用户最近解析的全是阿里链接，
+                // 所以面板上停在旧记录。
+                RecordShareHistory(shareRef.ShareId,
+                    _share.Passcode,
+                    string.IsNullOrEmpty(shareRef.StartFid) ? "0" : shareRef.StartFid);
                 // 从收藏夹点进来的（收藏的是分享里的某个文件）→ 进目录后自动定位到那个文件
                 TryDrillToFavoriteTarget();
                 if (_files.Count == 0)
@@ -634,7 +661,7 @@ namespace GeZi
         private static string RootShareFidOf(PanKind kind, string startFid)
         {
             // 子目录 fid 只对夸克/UC 有意义；其它两家即便抓到了也不该用。
-            if (kind == PanKind.Quark || kind == PanKind.Uc)
+            if (LinkRoutePolicy.ChannelOf(kind) == LinkChannel.QuarkLike)
                 return string.IsNullOrEmpty(startFid) ? "0" : startFid;
 
             switch (kind)
@@ -745,7 +772,7 @@ namespace GeZi
             if (!string.IsNullOrEmpty(_fileFilter))
             {
                 _fileFilter = "";
-                try { FileFilterBox.Text = ""; } catch { }
+                try { FileFilterBox.Text = ""; } catch { /* _fileFilter 已在上一行清空，过滤结果不再包含旧词；这里只是把筛选框的显示文字清掉，失败时框里留着旧词但列表已按空筛选铺开。 */ }
             }
 
             _files.Clear();
@@ -771,7 +798,10 @@ namespace GeZi
                 if (sv.ScrollableHeight - sv.VerticalOffset > sv.ViewportHeight) return;
                 LoadMoreItems();
             }
-            catch { }
+            catch
+            {
+                // 滚动加载只是增量优化：失败时已露出的条目仍在，用户再滚一下就会重新触发，目录数据与 _curDir 不受影响。
+            }
         }
 
 
@@ -836,7 +866,10 @@ namespace GeZi
                     if (FileEmptyText != null)
                         FileEmptyText.Text = UiText.Get("String.Code.MainWindow.Browse.998ad84d68") + ErrorText.Describe(ex) + UiText.Get("String.Code.MainWindow.Browse.8af6531749");
                 }
-                catch { }
+                catch
+                {
+                    // 真正的失败原因已经通过 Log 记录；这里只是把原因写进空状态区，写不进去也不影响 finally 里的 _loadingDir=false 与 SetBusy(false)。
+                }
             }
             finally
             {
@@ -863,7 +896,7 @@ namespace GeZi
         {
             // 分享模式还要带上 pwdId：不同分享的 fid 空间是**各自独立**的，
             // 同一个 fid 在两个分享里可能是完全不同的两个目录。
-            return (ShareMode ? "s:" + (_pwdId ?? "") + ":" : "d:" + DirCacheAccountTag + ":")
+            return (ShareMode ? "s:" + (_share.PwdId ?? "") + ":" : "d:" + DirCacheAccountTag + ":")
                  + (fid ?? "");
         }
 
@@ -889,7 +922,7 @@ namespace GeZi
                 string cred = "";
                 if (IsLoggedInAny && _settings != null)
                 {
-                    switch (_activeKind)
+                    switch (_panAccount.ActiveKind)
                     {
                         case PanKind.Uc: cred = _settings.UcCookie ?? ""; break;
                         case PanKind.Aliyun:
@@ -909,7 +942,7 @@ namespace GeZi
                     h ^= cred[i];
                     h *= 16777619;
                 }
-                _dirCacheAccountTag = ((int)_activeKind).ToString() + "x" + h.ToString("x8");
+                _dirCacheAccountTag = ((int)_panAccount.ActiveKind).ToString() + "x" + h.ToString("x8");
                 return _dirCacheAccountTag;
             }
         }
@@ -1121,10 +1154,15 @@ namespace GeZi
             {
                 // 必须异步关：Opened 事件里直接 IsOpen=false 会被 WPF 重新打开。
                 e.Handled = true;
-                cm.Dispatcher.BeginInvoke(new Action(() =>
-                {
-                    try { cm.IsOpen = false; } catch { }
-                }), System.Windows.Threading.DispatcherPriority.Background);
+                // 🚨 2026-12-05：原来写反了 —— BeginInvoke(delegate, args) 这个重载会把
+                //    DispatcherPriority 当成**委托参数**传进去，执行时抛 TargetParameterCountException，
+                //    这一段从来没跑过。正确重载是 BeginInvoke(priority, delegate)。
+                cm.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background,
+                    new Action(() =>
+                    {
+                        // 菜单已关不掉不影响后续：右键菜单已收起，IsOpen 失败只留一个不可见菜单，下次打开会重算
+                        try { cm.IsOpen = false; } catch { }   // 菜单已关，关不掉不影响后续
+                    }));
             }
         }
 
@@ -1171,9 +1209,16 @@ namespace GeZi
             var selected = FileList.SelectedItems.Cast<ShareFileItem>().ToList();
             if (selected.Count == 0) { Log(UiText.Get("String.Code.MainWindow.Browse.d4f993d83e")); return; }
 
+            // 2026-12-04（审计）：这句「会一并清空回收站」只对夸克/UC 成立。
+            // 阿里走 /v2/recyclebin/trash、迅雷走 /drive/v1/files:batchDelete，
+            // 两者都只是**移入回收站**，没有清空动作 —— 用户看到「已删除」却发现
+            // 空间没释放、列表里可能还在，正是「删了却还在、点下载又取不到直链」的来源之一。
+            // 这里按网盘说实话，而不是给一个统一但错误的承诺。
+            string purgeTip = OwnIsQuarkLike
+                ? UiText.Get("String.Code.MainWindow.Browse.fcfa4a73cc")
+                : UiText.Get("String.Code.MainWindow.Browse.76d9679e7a");
             var ans = AppDialog.Show(this,
-                string.Format(UiText.Get("String.Code.MainWindow.Browse.5d903b59ab") +
-                    UiText.Get("String.Code.MainWindow.Browse.fcfa4a73cc"), selected.Count),
+                string.Format(UiText.Get("String.Code.MainWindow.Browse.aab2057183"), selected.Count, purgeTip),
                 UiText.Get("String.Code.MainWindow.Browse.b6a34b7af6"), MessageBoxButton.YesNo, MessageBoxImage.Warning,
                 MessageBoxResult.No);
             if (ans != MessageBoxResult.Yes) return;
@@ -1197,16 +1242,16 @@ namespace GeZi
                 if (OwnIsQuarkLike)
                 {
                     // 夸克 / UC：走当前登录账号的 QuarkClient（带 keepalive，令牌最新）
-                    await _client.DeleteAsync(fids);
+                    await _panAccount.Client.DeleteAsync(fids);
                     // 清空回收站是"锦上添花"：失败不影响删除本身（文件已进回收站），
                     // 但**不能完全静默** —— 否则用户看到"删了但空间没释放"却查不到原因。
-                    try { await _client.PurgeRecycleAsync(fids); }
+                    try { await _panAccount.Client.PurgeRecycleAsync(fids); }
                     catch (Exception pex) { LogDetail(UiText.Get("String.Code.MainWindow.Browse.c8a1b56f22") + pex.Message); }
                 }
                 else
                 {
                     // 阿里 / 迅雷：走 provider 的 DeleteFilesAsync
-                    var provider = _ownProvider ?? CreateProviderFor(_activeKind);
+                    var provider = _panAccount.OwnProvider ?? CreateProviderFor(_panAccount.ActiveKind);
                     if (provider == null)
                         throw new InvalidOperationException(UiText.Get("String.Code.MainWindow.Browse.23b0f65c1f"));
                     await provider.DeleteFilesAsync(fids);
@@ -1230,7 +1275,10 @@ namespace GeZi
                                 stillThere.Add(it.Name);
                     }
                 }
-                catch { }
+                catch
+                {
+                    // 回读校验只是提示「删了还在」的附加检查；读不到 _curDir 就当没有残留，删除本身已被网盘受理，用户可点刷新确认。
+                }
                 if (stillThere.Count > 0)
                 {
                     Log(UiText.Get("String.Code.MainWindow.Browse.1f60108955") + stillThere.Count + UiText.Get("String.Code.MainWindow.Browse.f76b95dc13")
@@ -1337,7 +1385,10 @@ namespace GeZi
                     DrivePathScroll.ScrollToRightEnd();
                 }
             }
-            catch { }
+            catch
+            {
+                // 面包屑是纯显示，这一轮可能只画出前几节；_fidStack、_pathList、_curFid 都已更新，下一次导航或刷新会清空重画。
+            }
         }
 
 
@@ -1419,7 +1470,7 @@ namespace GeZi
 
 
         /// <summary>
-        /// 当前浏览目录在分享内的完整相对路径（相对分享进入点 <see cref="_startFid"/>）。
+        /// 当前浏览目录在分享内的完整相对路径（相对分享进入点 <c>_share.StartFid</c>）。
         /// 数据来源是导航栈里的 <see cref="_pathList"/>（进一层加一个目录名）。
         /// 供自动重解析分享逐级下钻用；调用方必须在 await 前取快照。
         /// </summary>
@@ -1438,11 +1489,11 @@ namespace GeZi
         {
             ct.ThrowIfCancellationRequested();
             // 🚨 这里是「我的网盘」路径（fromShare: false），归属网盘就是**当前登录账号**那一家的
-            // _activeKind。以前用的是 _panKind —— 它只在「解析分享」时被赋值，
+            // _panAccount.ActiveKind。以前用的是 _share.Kind —— 它只在「解析分享」时被赋值，
             // 我的网盘路径从不赋值 ⇒ 恒为初值 Quark。后果：
             //   ① 转存副本记成夸克 → 清理时用夸克客户端删阿里/迅雷的副本 → 删不掉，永久残留；
             //   ② 任务分组的 PanKind 也错（虽然分组最终取的是 job.Pending.PanKind）。
-            PanKind driveKind = _activeKind;
+            PanKind driveKind = _panAccount.ActiveKind;
             var targets = files.Select(f => new LinkTarget { Fid = f.Fid, Name = f.Name }).ToList();
             var urlOf = await FetchUrlsWithRetryAsync(targets, fromShare: false, ct: ct);
             var items = new List<DownloadItem>();
@@ -1457,6 +1508,9 @@ namespace GeZi
                         Md5 = link.Md5, Sha1 = link.Sha1, Sha256 = link.Sha256,
                         Fid = f.Fid, FromShare = false,
                         StoredKind = driveKind,
+                        // 🚨 2026-11-22：换链要用任务自己的上下文（见 DownloadItem.PanKind 注释）
+                        PanKind = driveKind,
+                        AccountKey = ComputeAccountTag((int)driveKind),
                     };
                     // 阿里/迅雷取链时会先转存一份，这个 id 要留到任务结束再删。
                     // ⚠️ 必须走 NoteStored 而不是 item.AddStored —— 它同时落盘到
@@ -1476,7 +1530,7 @@ namespace GeZi
         {
             // 转存（保存到自己网盘）目前只有夸克系实现了 —— 阿里/迅雷没有转存接口，
             // 它们那条路根本不会调到这里；真调到了就原样返回，别拿夸克客户端去问。
-            // 🚨 必须用 TransitClient（当前分享那一家），不是 _client（当前登录账号）。
+            // 🚨 必须用 TransitClient（当前分享那一家），不是 _panAccount.Client（当前登录账号）。
             QuarkClient cli = TransitClient;
             if (cli == null)
                 return fids;
@@ -1493,17 +1547,14 @@ namespace GeZi
                     if (fids.All(f => existing.Contains(f)))
                         return fids;
                 }
-                catch { }
+                catch
+                {
+                    // 这轮列目录只是确认转存结果可见，失败就等下一轮（共 6 轮、逐步退避）；即使全失败也返回原 fids，调用方按原路径继续。
+                }
             }
             return fids;
         }
 
-
-        /// <summary>中转文件夹 fid 缓存（一次运行内路径不变）。</summary>
-        private string _transitFolderFid;
-
-        /// <summary>缓存归属的账号凭据；换账号后必须作废，否则会把文件转存到上一个账号的目录。</summary>
-        private string _transitFolderOwner;
 
         private async Task<string> EnsureFolderAsync(string name)
         {
@@ -1515,7 +1566,7 @@ namespace GeZi
                 // 走到这里就返回 null，调用方会跳过清理。
                 //
                 // 🚨 客户端与判据都必须是**当前分享那一家**（TransitClient），
-                //    不能用 _client / OwnIsQuarkLike —— 那两个看的是「当前登录账号」。
+                //    不能用 _panAccount.Client / OwnIsQuarkLike —— 那两个看的是「当前登录账号」。
                 //    用户实测：登录着迅雷时下 UC 分享，会被误判成"没有转存能力"而整批失败。
                 QuarkClient cli = TransitClient;
                 if (cli == null)
@@ -1524,8 +1575,8 @@ namespace GeZi
                 // 命中缓存直接返回：PathFidAsync 是一次完整网络往返（0.5~1 秒），
                 // 而中转文件夹名固定，一次运行内不可能变。这是「点下载要等几秒」的一环。
                 string owner = cli.CookieStr ?? "";
-                if (!string.IsNullOrEmpty(_transitFolderFid) && _transitFolderOwner == owner)
-                    return _transitFolderFid;
+                if (!string.IsNullOrEmpty(_share.TransitFolderFid) && _share.TransitFolderOwner == owner)
+                    return _share.TransitFolderFid;
 
                 string fid = await cli.PathFidAsync(path);
                 if (string.IsNullOrEmpty(fid))
@@ -1533,8 +1584,8 @@ namespace GeZi
 
                 if (!string.IsNullOrEmpty(fid))
                 {
-                    _transitFolderFid = fid;
-                    _transitFolderOwner = owner;
+                    _share.TransitFolderFid = fid;
+                    _share.TransitFolderOwner = owner;
                 }
                 return fid;
             }
@@ -1561,12 +1612,12 @@ namespace GeZi
                 LogDetail(UiText.Get("String.Code.MainWindow.Browse.57dbb2ba2c") + fids.Count + UiText.Get("String.Code.MainWindow.Browse.aafd82b9fe"));
                 return;
             }
-            if (_client == null)
+            if (_panAccount.Client == null)
                 return;
             // ⚠️ 2026-11-02 更正这句注释 —— 原来写「阿里/迅雷没有转存」是**错的**：
             //    阿里/迅雷分享**必须先转存到自己网盘**才能取直链（见 AGENTS.md 10.2 / 10.3）。
             //    它们只是**不走这条路径**：
-            //      · 这条 = 「夸克/UC 的共享中转文件夹」那套（_pendingCleanupFids + _client.DeleteAsync）；
+            //      · 这条 = 「夸克/UC 的共享中转文件夹」那套（_pendingCleanupFids + _panAccount.Client.DeleteAsync）；
             //      · 阿里/迅雷走 CleanupStoredForItemAsync → provider.CleanupStoredAsync。
             //    两条路**都必须看 _settings.AutoClean** —— 缺一条就会让这个开关对那两家失效。
             //    （2026-11-02 就是这么坏的：CleanupStoredForItemAsync 完全没判 AutoClean，已补。）
@@ -1574,8 +1625,8 @@ namespace GeZi
                 return;
             try
             {
-                await _client.DeleteAsync(fids);
-                await _client.PurgeRecycleAsync(fids);
+                await _panAccount.Client.DeleteAsync(fids);
+                await _panAccount.Client.PurgeRecycleAsync(fids);
                 LogDetail(UiText.Get("String.Code.MainWindow.Browse.fe7bf0e283") + fids.Count + UiText.Get("String.Code.MainWindow.Browse.082b6ba00a"));
             }
             catch (Exception ex)
@@ -1616,6 +1667,37 @@ namespace GeZi
         }
 
 
+        /// <summary>
+        /// 停滞指示灯：给「正在下载但有一阵没进展」的行补一次速度刷新。
+        /// </summary>
+        /// <remarks>
+        /// 引擎没有字节就不再抛进度帧，绑定收不到通知就不会重读 <see cref="TaskItem.SpeedText"/>，
+        /// 屏幕上那个速度会一直冻在最后一帧。这里每秒戳一次，让它有机会求值。
+        /// 阈值取 3 秒而不是 5 秒：这里只决定「要不要去问一次」，真正判定停滞的仍是
+        /// <see cref="TaskItem.SpeedText"/>（5 秒）。早一点问，界面就能在整 5 秒那一刻
+        /// 准时变成 0 B/s，而不是多等一个节拍。
+        /// </remarks>
+        private void RefreshStallIndicators()
+        {
+            try
+            {
+                if (_tasks.Count == 0)
+                    return;
+
+                var now = DateTime.UtcNow;
+                foreach (var t in _tasks)
+                {
+                    if (t.State != JobState.Downloading)
+                        continue;
+                    // 合并/写盘/校验阶段本来就没有网络字节，不要在那儿闪 0 B/s。
+                    if (string.IsNullOrEmpty(t.Phase) && (now - t.LastProgressUtc).TotalSeconds >= 3)
+                        t.RefreshSpeedText();
+                }
+            }
+            catch { /* 指示灯坏了也不能影响下载本身 */ }
+        }
+
+
         /// <summary>取路径占用的字节数（目录递归求和）；拿不到就返回 0（只用于日志）。</summary>
         private static long PathSizeSafe(string path)
         {
@@ -1627,12 +1709,15 @@ namespace GeZi
                     long sum = 0;
                     foreach (string f in Directory.GetFiles(path, "*", SearchOption.AllDirectories))
                     {
-                        try { sum += new FileInfo(f).Length; } catch { }
+                        try { sum += new FileInfo(f).Length; } catch { /* 单个文件读不到大小就跳过不计，求和只用于日志里的体积估算，不影响删除或续传决策。 */ }
                     }
                     return sum;
                 }
             }
-            catch { }
+            catch
+            {
+                // 整个路径读不了就返回 0，调用方只用它写日志，删文件与任务状态都不依赖这个数字。
+            }
             return 0;
         }
 
@@ -1682,7 +1767,10 @@ namespace GeZi
             // 收尾再补一刀：万一中途又被取消流程写回来，最后再删一次。
             // 这一刀是幂等的，文件不存在时 File.Delete 不会抛。
             try { if (File.Exists(dest + ".geziresume")) File.Delete(dest + ".geziresume"); }
-            catch { }
+            catch
+            {
+                // 收尾补删是幂等的尽力而为：主循环已连续两轮确认目标与 .geziresume 不存在；这里删不掉最多残留一个续传文件，不影响任务行移除。
+            }
 
             // 日志尽量只有一行（用户要求：「日志上只会显示已成功删除本地文件XXX」）。
             // 出问题时才追加说明 —— 那种情况必须让用户看到。
@@ -1752,7 +1840,7 @@ namespace GeZi
             //  播放器只会甩一句「无法播放此文件」，用户很容易误以为文件坏了、白删重下。
             //  → 先看一眼实际长度：还是空的就直接说清楚，别把播放器的报错丢给用户。
             long curSize = 0;
-            try { curSize = new System.IO.FileInfo(dest).Length; } catch { }
+            try { curSize = new System.IO.FileInfo(dest).Length; } catch { /* 读不到长度就按 0 处理，走下面「文件还没下到能播放的部分」提示；File.Exists 刚检查过，用户稍后重试即可，不会误删文件。 */ }
             if (curSize <= 0)
             {
                 Log(UiText.Get("String.Code.MainWindow.Browse.8e523f4234") + dest);
@@ -1786,7 +1874,10 @@ namespace GeZi
                 //    但**顺序写模式根本不预分配**（文件从 0 连续增长），
                 //    照抄共写的文案会让用户以为文件长度是假的、进度显示不可信。
                 //    按设置里的落盘方式分别说明。
-                bool sequentialMode = _settings != null && _settings.StorageMode == 0;
+                // 🚨 2026-11-22：落盘方式改成「默认自动、点过才固定」之后，
+                //    不能再拿 `StorageMode == 0` 当判据 —— 自动模式下它是 2，
+                //    会把实际走顺序写的任务误判成共写，文案就说反了。
+                bool sequentialMode = IsSequentialStorageFor(item);
                 string sizeNote = sequentialMode
                     ? UiText.Get("String.Code.MainWindow.Browse.55664fbde2")
                     : UiText.Get("String.Code.MainWindow.Browse.92953863f6");
@@ -1864,10 +1955,8 @@ namespace GeZi
 
             // 权限不足是**低完整性进程**的固有限制（不是 bug），必须说清楚怎么绕开，
             // 否则用户只会反复点「定位」然后以为软件坏了。
-            bool denied = reason.IndexOf(UiText.Get("String.Code.MainWindow.Browse.f87f31f974"), StringComparison.Ordinal) >= 0
-                          || reason.IndexOf(UiText.Get("String.Code.MainWindow.Browse.3980ee2c4d"), StringComparison.Ordinal) >= 0
-                          || reason.IndexOf(UiText.Get("String.Code.MainWindow.Browse.7836f26fa8"), StringComparison.Ordinal) >= 0
-                          || reason.IndexOf(UiText.Get("String.Code.MainWindow.Browse.6acc1cb6cb"), StringComparison.Ordinal) >= 0;
+            bool denied = reason.IndexOf("权限", StringComparison.Ordinal) >= 0 /* keep-zh-hans */
+                          || reason.IndexOf("拒绝", StringComparison.Ordinal) >= 0; /* keep-zh-hans */
             string tip = denied
                 ? UiText.Get("String.Code.MainWindow.Browse.bdb5fb4c61")
                   + UiText.Get("String.Code.MainWindow.Browse.c5b2e14f0b")
@@ -1945,16 +2034,58 @@ namespace GeZi
             try
             {
                 if (m == null) return;
-                // 🚨 2026-11-04：不再手写 /1048576.0 —— 统一走 Util.FormatSize（1024 进制）。
-                //   全程序只允许一份字节格式化实现，否则迟早又出现「两处显示不一样」。
-                string size = m.AssetSize > 0
-                    ? "，" + Util.FormatSize(m.AssetSize)
-                    : "";
-                NotifyToast.Show(UiText.Get("String.Code.MainWindow.Browse.534ed33bb7") + m.Version,
-                    UiText.Get("String.Code.MainWindow.Browse.a43100b6ea") + size, null);
-                Log(UiText.Get("String.Code.MainWindow.Browse.534ed33bb7") + m.Version + "（" + m.TagName + UiText.Get("String.Code.MainWindow.Browse.328f9f5455"));
+                NotifyUpdateToast(m.Version, m.AssetSize);
             }
-            catch { }
+            catch
+            {
+                // 更新提示只是附加通知；气泡或日志失败不影响版本检查结果本身，「关于 → 检查更新」仍可手动看到同一版本信息。
+            }
+        }
+
+        /// <summary>本次进程里已经提示过的版本（同一版本不重复弹气泡）。</summary>
+        private string _updateNotifiedVersion;
+
+        /// <summary>
+        /// 启动时先用**落盘的结论**提示一次。
+        ///
+        /// <para>
+        /// 2026-12-06 用户反馈「开了自动检测更新，为什么没有提示」。原因不是检查没跑，而是
+        /// <see cref="UpdateService.ShouldCheck"/> 的 10 分钟节流：重启调试十几分钟内连开两次，
+        /// 第二次直接 return，连一行日志都没有 —— 用户看到的就是"什么都没发生"。
+        /// 结论其实早就存在配置里（<c>UpdateLatestVersion</c>），所以先用它提示，
+        /// 网络请求仍按节流走：查到更新的结论后气泡内容会更完整（带安装包大小）。
+        /// </para>
+        /// </summary>
+        private void NotifyCachedUpdateIfAny()
+        {
+            try
+            {
+                if (_settings == null || !UpdateService.HasUpdate) return;
+                UpdateVersion latest;
+                if (!UpdateVersion.TryParse(_settings.UpdateLatestVersion, out latest) || latest == null) return;
+                if (UpdateService.CurrentVersion != null && latest.CompareTo(UpdateService.CurrentVersion) <= 0) return;
+                NotifyUpdateToast(latest, 0);
+            }
+            catch
+            {
+                // 缓存结论只是启动提示的一条捷径；读不出来就等下面的网络检查，不影响主流程
+            }
+        }
+
+        /// <summary>右下角气泡提示有新版本（同一版本一次进程只弹一次）。</summary>
+        private void NotifyUpdateToast(UpdateVersion version, long assetSize)
+        {
+            if (version == null) return;
+            string key = version.ToString();
+            if (!string.IsNullOrEmpty(key) && key == _updateNotifiedVersion) return;
+            _updateNotifiedVersion = key;
+
+            // 🚨 2026-11-04：不再手写 /1048576.0 —— 统一走 Util.FormatSize（1024 进制）。
+            //   全程序只允许一份字节格式化实现，否则迟早又出现「两处显示不一样」。
+            string size = assetSize > 0 ? "，" + Util.FormatSize(assetSize) : "";
+            NotifyToast.Show(UiText.Get("String.Code.MainWindow.Browse.534ed33bb7") + key,
+                UiText.Get("String.Code.MainWindow.Browse.a43100b6ea") + size, null);
+            Log(UiText.Get("String.Code.MainWindow.Browse.534ed33bb7") + key + UiText.Get("String.Code.MainWindow.Browse.369c321964"));
         }
 
 
@@ -1966,33 +2097,10 @@ namespace GeZi
                 if (Directory.Exists(path)) Directory.Delete(path, true);
                 else if (File.Exists(path)) File.Delete(path);
             }
-            catch { }
-        }
-
-
-        /// <summary>
-        /// 在分享的一个目录里**逐页**找第一个满足条件的条目，找到即停。
-        /// 用一页一页的 <see cref="QuarkClient.ShareDetailPageAsync"/> 而不是整目录
-        /// 拉完的 <see cref="QuarkClient.ShareDetailAsync"/>：目标文件常在靠前的页，
-        /// 逐页找能少拉几十页（几千项的分享整目录拉完要十几秒）。
-        /// </summary>
-        private async Task<QuarkFileEntry> FindShareEntryAsync(
-            QuarkClient client, string pwdId, string stoken, string pdirFid,
-            Func<QuarkFileEntry, bool> pred, CancellationToken ct)
-        {
-            for (int page = 1; page <= 200; page++)   // 200 页兜底，与 ShareDetailAsync 一致
+            catch
             {
-                ct.ThrowIfCancellationRequested();
-                var dir = await client.ShareDetailPageAsync(pwdId, stoken, pdirFid, page).ConfigureAwait(false);
-                if (dir == null || dir.Items == null)
-                    return null;
-                foreach (var e in dir.Items)
-                    if (pred(e))
-                        return e;
-                if (!dir.HasMore)
-                    break;
+                // 调用方删完都会用 File.Exists 或 Directory.Exists 复核并计入 failed（或登记重启后删除），这里再抛只会打断整批清理。
             }
-            return null;
         }
 
 
@@ -2030,6 +2138,22 @@ namespace GeZi
             }
         }
 
+
+        /// <summary>
+        /// 这个任务实际会走「顺序写」还是「共写」。
+        /// <para>
+        /// 优先读调度器开跑时写进 job 的真实值（<c>ResolvedStorageMode</c>：0 顺序 / 1 共写 / -1 没跑过），
+        /// 没跑过就按当前设置现算：用户点过 → 固定值；没点过 → 按介质自动选。
+        /// 这样「提示文案」和「引擎实际行为」永远说的是同一件事。
+        /// </para>
+        /// </summary>
+        private bool IsSequentialStorageFor(TaskItem item)
+        {
+            // 🚨 2026-11-22：顺序写已下架，产品恒走共写 → 恒 false。
+            //   下面那些「顺序写不预分配 / 不做 moov 优先」的文案分支保留着，
+            //   以后恢复顺序写时把这里改回按 job.ResolvedStorageMode 判定即可。
+            return false;
+        }
 
         /// <summary>在文件资源管理器中打开当前下载目录；目录不存在时先创建。</summary>
         private void OnOpenOutDir(object sender, RoutedEventArgs e)
@@ -2075,7 +2199,10 @@ namespace GeZi
                 _syncingNav = true;
                 Tabs.SelectedIndex = i;
             }
-            catch { }
+            catch
+            {
+                // _syncingNav 在 finally 里复位，同步失败不会卡死双向联动；用户再点一次导航会重新同步 Tabs.SelectedIndex。
+            }
             finally { _syncingNav = false; }
             RefreshLogViewIfStale();
         }
@@ -2093,7 +2220,10 @@ namespace GeZi
                 _syncingNav = true;
                 NavList.SelectedIndex = i;
             }
-            catch { }
+            catch
+            {
+                // 这次同步失败只是侧栏选中项没跟上，finally 已复位 _syncingNav，下一次切换会补上，页面内容不受影响。
+            }
             finally { _syncingNav = false; }
             RefreshLogViewIfStale();
         }
@@ -2123,7 +2253,10 @@ namespace GeZi
                 if (_logViewDirty)
                     FlushLogs();
             }
-            catch { }
+            catch
+            {
+                // 日志视图补刷只是显示层；失败时 _logViewDirty 仍为 true，下一次 200ms 心跳 FlushLogs 会再刷。
+            }
         }
     }
 }

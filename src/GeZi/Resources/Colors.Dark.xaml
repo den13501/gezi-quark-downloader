@@ -28,12 +28,18 @@
     <Color x:Key="SurfaceAltColor">#FF282D36</Color>
     <!-- Sunken = 比 AppBg 更暗（凹槽感），亮色版它是"比底色略深" → 这里更深 -->
     <Color x:Key="SurfaceSunkenColor">#FF15181D</Color>
+    <!-- 弹窗底（深色）：比 AppBg 亮一档，比 Surface 暗一档，和浅色版同一层级。 -->
+    <Color x:Key="DialogBgColor">#FF1F232B</Color>
 
     <!-- ────────── 实心主按钮（2026-10-14 去蓝新增）
          深色主题：**浅灰底 + 深字**（与浅色主题反向，保证对比度）。
          ⚠️ 两份色源的键名必须逐一对齐，缺一个深色下就会出现刺眼白块。 -->
     <Color x:Key="SolidBtnBgColor">#FFE8EAF0</Color>
     <Color x:Key="SolidBtnFgColor">#FF1A1D23</Color>
+
+    <!-- 2026-12-06：标准档滑块底色。比凹槽（SurfaceSunken #15181D）亮一档的深灰蓝，
+         与浅色主题的白对应；不能用白 —— 选中文字在深色下是浅色，白底会看不清。 -->
+    <Color x:Key="SpeedStandardThumbColor">#FF333A47</Color>
 
     <!-- ────────── 主色（靛蓝，全应用唯一强调色；深底上提亮约 6%） -->
     <Color x:Key="PrimaryColor">#FF5B74F0</Color>

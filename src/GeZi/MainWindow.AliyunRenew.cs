@@ -125,7 +125,10 @@ namespace GeZi
                         return;
                 }
             }
-            catch { }
+            catch
+            {
+                // 持久化冷却读失败只影响跨重启的那 10 分钟，同一次运行里下一行仍用 _aliyunAutoRenewLastTry 做 30 秒去重，不会连开两个续期窗口。
+            }
             if (now - _aliyunAutoRenewLastTry < AliyunAutoRenewDebounce)
                 return;
 
@@ -196,7 +199,10 @@ namespace GeZi
                     if (win != null && win.IsVisible)
                         win.Close();
                 }
-                catch { }
+                catch
+                {
+                    // finally 里关的是屏幕外的登录窗口；Close 抛了也只是这个隐藏窗晚一点随进程销毁，状态机由下一行 _aliyunAutoRenewing = false 复位，不会卡住下次续期。
+                }
                 _aliyunAutoRenewing = false;
             }
 
@@ -205,7 +211,7 @@ namespace GeZi
                 Log(UiText.Get("String.Code.MainWindow.AliyunRenew.c35f612680"));
                 try
                 {
-                    if (_activeKind == PanKind.Aliyun)
+                    if (_panAccount.ActiveKind == PanKind.Aliyun)
                     {
                         // 当前账号就是阿里 → 走完整落地：重建 provider、刷新容量与列表
                         await ApplyProviderLoginAsync(PanKind.Aliyun, capturedToken, false)
@@ -219,9 +225,10 @@ namespace GeZi
 
                     // 令牌是 WebLoginWindow 真校验通过才回调的，这里直接记成"已登录"，
                     // 不必再打一次网络（四卡实测那轮可能正好还在跑，重验会被它挡掉）。
-                    _panLive[PanKind.Aliyun] = true;
-                    if (!_panNick.ContainsKey(PanKind.Aliyun))
-                        _panNick[PanKind.Aliyun] = "";
+                    _panAccount.PanLive[PanKind.Aliyun] = true;
+                    _panAccount.PanNeedRenew.Remove(PanKind.Aliyun);
+                    if (!_panAccount.PanNick.ContainsKey(PanKind.Aliyun))
+                        _panAccount.PanNick[PanKind.Aliyun] = "";
                     // 🚨 2026-11-07：续期成功 → 清掉跨重启冷却标记。
                     try { _settings.AliyunRenewFailedTicks = 0; SettingsStore.Save(_settings); } catch { }
                     RefreshPanCards();
@@ -250,7 +257,7 @@ namespace GeZi
         /// 只把新令牌写进配置并落盘，**不改当前账号**。
         /// <para>
         /// 与 <see cref="ApplyProviderLoginAsync"/> 的区别就在最后这一句：那条会把
-        /// <c>_activeKind</c> 改成阿里（"登录即设为当前账号"），而自动续期是后台行为，
+        /// <c>_panAccount.ActiveKind</c> 改成阿里（"登录即设为当前账号"），而自动续期是后台行为，
         /// 用户当前正在用迅雷/夸克时不该被切走。
         /// </para>
         /// </summary>

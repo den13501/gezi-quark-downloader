@@ -43,6 +43,30 @@ public sealed class FileResumeStore : IResumeStore
     private const string Magic = "GZRESUME";
     private const string Extension = ".geziresume";
 
+    /// <summary>
+    /// 可选的日志出口（与 <c>HistoryStore.LogSink</c> 同一套，由 MainWindow 启动时挂上）。
+    /// <para>
+    /// 🚨 2026-12-04：原来这里的读、写失败全是裸 <c>catch {}</c> ——
+    /// 用户报「续传文件消失 / 续传没接上」时，日志里一个字都没有，
+    /// 只能靠猜是磁盘满、权限、还是盘掉线。现在两类失败都留痕。
+    /// </para>
+    /// </summary>
+    public static Action<string> LogSink { get; set; }
+
+    private static void Report(string msg)
+    {
+        try
+        {
+            Action<string> sink = LogSink;
+            if (sink != null)
+                sink(msg);
+        }
+        catch
+        {
+            // 日志通道坏了也不能影响续传读写
+        }
+    }
+
     public string Name => "file";
 
     /// <summary>由目标文件路径推导状态文件路径。</summary>
@@ -82,17 +106,38 @@ public sealed class FileResumeStore : IResumeStore
             return null;
         }
 
-        string[] lines;
+        string text;
         try
         {
-            lines = File.ReadAllLines(path, Encoding.UTF8);
+            // 用整份文本而不是 ReadAllLines：末尾的 crc 行要按**字节**校验，
+            // 拆行再拼回去就丢了「原样」这个前提。
+            text = File.ReadAllText(path, Encoding.UTF8);
         }
-        catch
+        catch (Exception ex)
         {
-            // 读不出来就当没有续传，绝不让状态文件的问题挡住下载本身
+            // 读不出来就当没有续传，绝不让状态文件的问题挡住下载本身。
+            // 但必须留痕：这正是「续传凭空消失」最可能的原因（权限/占用/坏盘）。
+            Report("续传文件读不动，按重新下载处理：" + ex.GetType().Name + " " + ex.Message);
             return null;
         }
 
+        // 末尾的 crc 行（2026-12-04）：旧文件没有这一行，跳过校验保持兼容。
+        string crcExpected;
+        int crcStart = FindTrailingCrc(text, out crcExpected);
+        if (crcStart >= 0)
+        {
+            byte[] bodyBytes = new UTF8Encoding(false).GetBytes(text.Substring(0, crcStart));
+            string actual = Crc32.Of(bodyBytes, bodyBytes.Length);
+            if (!string.Equals(actual, crcExpected, StringComparison.OrdinalIgnoreCase))
+            {
+                // 表看起来完全合法、但内容被改过（坏块 / 手工编辑 / 半截写入后又被追加）：
+                // 拿它续传会产出「长度对、内容坏」的文件，必须当场作废。
+                Report("续传文件校验不通过（内容已损坏），按重新下载处理");
+                return null;
+            }
+        }
+
+        string[] lines = (crcStart >= 0 ? text.Substring(0, crcStart) : text).Split('\n');
         if (lines.Length < 3)
         {
             return null;
@@ -152,6 +197,15 @@ public sealed class FileResumeStore : IResumeStore
                 // 旧状态没有这一行 → SourceKey 保持空串 → 退回按 TotalBytes 判，向后兼容。
                 case "sourcekey":
                     state.SourceKey = Decode(rest);
+                    break;
+
+                // 2026-12-04：保存现场摘要，只给人看，不参与可用性判定。
+                case "diag":
+                    state.Diagnostics = Decode(rest);
+                    break;
+
+                // crc 行在进入循环前已经用掉（校验的是「它前面那一整段」），这里跳过。
+                case "crc":
                     break;
 
                 case "saved":
@@ -221,6 +275,8 @@ public sealed class FileResumeStore : IResumeStore
         // 2026-11-04：写入源文件指纹，供 LoadResumeAsync 判断「是不是同一个源文件」。
         sb.Append("sourcekey ").Append(Encode(state.SourceKey)).Append('\n');
         sb.Append("saved ").Append(state.SavedAtUtc.Ticks.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        // 2026-12-04：现场摘要。空值也写一行，免得「有没有这一行」变成第二种语义。
+        sb.Append("diag ").Append(Encode(state.Diagnostics)).Append('\n');
 
         foreach (ResumeChunk c in state.Chunks)
         {
@@ -244,7 +300,13 @@ public sealed class FileResumeStore : IResumeStore
         {
             // 先落盘再替换：WriteAllText 不带 Flush(true)，
             // 断电时可能出现「文件名换好了、内容是空的」。
-            byte[] bytes = new UTF8Encoding(false).GetBytes(sb.ToString());
+            var encoding = new UTF8Encoding(false);
+
+            // crc 覆盖「它前面那一整段」的字节。算完再追加，所以写入内容 = 被校验内容 + crc 行。
+            byte[] body = encoding.GetBytes(sb.ToString());
+            sb.Append("crc ").Append(Crc32.Of(body, body.Length)).Append('\n');
+
+            byte[] bytes = encoding.GetBytes(sb.ToString());
             using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write,
                        FileShare.None, 4096, FileOptions.WriteThrough))
             {
@@ -265,9 +327,72 @@ public sealed class FileResumeStore : IResumeStore
                 File.Move(tmp, path);
             }
         }
-        catch
+        catch (Exception ex)
         {
             TryDelete(tmp);
+            // 静默失败会让「续传消失了」变成无法定位的谜：磁盘满？权限？盘掉线？
+            Report("续传状态保存失败（本次进度没能落盘）：" + ex.GetType().Name + " " + ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// 找到文件末尾的 <c>crc &lt;hex&gt;</c> 行，返回该行在字符串里的起点；没有则返回 -1。
+    /// </summary>
+    private static int FindTrailingCrc(string text, out string value)
+    {
+        value = "";
+        if (string.IsNullOrEmpty(text))
+            return -1;
+
+        int end = text.Length;
+        while (end > 0 && (text[end - 1] == '\n' || text[end - 1] == '\r'))
+            end--;
+        if (end == 0)
+            return -1;
+
+        int lineStart = text.LastIndexOf('\n', end - 1) + 1;
+        if (lineStart < 0 || lineStart >= end)
+            return -1;
+
+        string last = text.Substring(lineStart, end - lineStart).Trim();
+        if (!last.StartsWith("crc ", StringComparison.Ordinal))
+            return -1;
+
+        value = last.Substring(4).Trim();
+        return lineStart;
+    }
+
+    /// <summary>
+    /// 续传文件的内容校验（CRC-32/ISO-HDLC，与 zip 同款多项式）。
+    /// <para>
+    /// 只解决一个问题：分辨「文件不存在」和「文件在、但内容坏了」。
+    /// 被磁盘坏块改掉几位数字的续传表**恰好能解析成功** —— 于是按错误偏移续传，
+    /// 产出「长度对、内容坏」的成品，而校验和比对要等到下载结束才发现，白下一整遍。
+    /// </para>
+    /// </summary>
+    private static class Crc32
+    {
+        private static readonly uint[] Table = BuildTable();
+
+        private static uint[] BuildTable()
+        {
+            var table = new uint[256];
+            for (uint i = 0; i < 256; i++)
+            {
+                uint c = i;
+                for (int k = 0; k < 8; k++)
+                    c = (c & 1) != 0 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+                table[i] = c;
+            }
+            return table;
+        }
+
+        public static string Of(byte[] data, int count)
+        {
+            uint crc = 0xFFFFFFFFu;
+            for (int i = 0; i < count; i++)
+                crc = Table[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
+            return (crc ^ 0xFFFFFFFFu).ToString("x8", CultureInfo.InvariantCulture);
         }
     }
 

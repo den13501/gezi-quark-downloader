@@ -83,7 +83,7 @@ public abstract class AbstractDownloadService : IDownloadService, IDisposable
     public virtual async Task<Stream> DownloadFileTaskAsync(DownloadPackage package, string[] urls, CancellationToken cancellationToken = default)
     {
         Package = package;
-        await InitialDownloader(cancellationToken, urls);
+        await InitialDownloader(cancellationToken, urls).ConfigureAwait(false);
         return await StartDownload().ConfigureAwait(false);
     }
 
@@ -94,7 +94,7 @@ public abstract class AbstractDownloadService : IDownloadService, IDisposable
 
     public virtual async Task<Stream> DownloadFileTaskAsync(string[] urls, CancellationToken cancellationToken = default)
     {
-        await InitialDownloader(cancellationToken, urls);
+        await InitialDownloader(cancellationToken, urls).ConfigureAwait(false);
         return await StartDownload().ConfigureAwait(false);
     }
 
@@ -105,7 +105,7 @@ public abstract class AbstractDownloadService : IDownloadService, IDisposable
 
     public virtual async Task DownloadFileTaskAsync(string[] urls, string fileName, CancellationToken cancellationToken = default)
     {
-        await InitialDownloader(cancellationToken, urls);
+        await InitialDownloader(cancellationToken, urls).ConfigureAwait(false);
         await StartDownload(fileName).ConfigureAwait(false);
     }
 
@@ -115,7 +115,7 @@ public abstract class AbstractDownloadService : IDownloadService, IDisposable
     }
     public virtual async Task DownloadFileTaskAsync(string[] urls, DirectoryInfo folder, CancellationToken cancellationToken = default)
     {
-        await InitialDownloader(cancellationToken, urls);
+        await InitialDownloader(cancellationToken, urls).ConfigureAwait(false);
         var name = await _requestInstances.First().GetFileName().ConfigureAwait(false);
         var filename = Path.Combine(folder.FullName, name);
         await StartDownload(filename).ConfigureAwait(false);
@@ -149,12 +149,23 @@ public abstract class AbstractDownloadService : IDownloadService, IDisposable
 
     public virtual async Task Clear()
     {
+        bool acquired = false;
         try
         {
             if (IsBusy || IsPaused)
                 await CancelTaskAsync().ConfigureAwait(false);
 
-            await _singleInstanceSemaphore?.WaitAsync();
+            // 🚨 2026-12-04（T12 死锁）：必须 ConfigureAwait(false)。
+            //    Clear 会被 IDisposable.Dispose 用同步方式等待（Dispose 是同步接口），
+            //    而调用方常常是 WPF UI 线程。若这里把续体 post 回 UI 线程，
+            //    UI 线程却正卡在 Wait() 上等 Clear 完成 → 两边互等，永远解不开。
+            //    （另一个前置条件：正在跑的下载会一直占着这个信号量，
+            //      所以这段等待可能持续到下载收尾，绝非「瞬时完成」。）
+            if (_singleInstanceSemaphore != null)
+            {
+                await _singleInstanceSemaphore.WaitAsync().ConfigureAwait(false);
+                acquired = true;
+            }
 
             _parallelSemaphore?.Dispose();
             _globalCancellationTokenSource?.Dispose();
@@ -173,13 +184,18 @@ public abstract class AbstractDownloadService : IDownloadService, IDisposable
         }
         finally
         {
-            _singleInstanceSemaphore?.Release();
+            // 只有真的拿到了才释放：WaitAsync 抛异常（信号量已释放等边界）时
+            // 无条件 Release 会抛 SemaphoreFullException，把 Dispose 变成异常源。
+            if (acquired)
+            {
+                _singleInstanceSemaphore?.Release();
+            }
         }
     }
 
     protected async Task InitialDownloader(CancellationToken cancellationToken, params string[] addresses)
     {
-        await Clear();
+        await Clear().ConfigureAwait(false);
         Status = DownloadStatus.Created;
         _globalCancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _taskCompletion = new TaskCompletionSource<AsyncCompletedEventArgs>();
@@ -369,7 +385,7 @@ public abstract class AbstractDownloadService : IDownloadService, IDisposable
             if (!string.IsNullOrWhiteSpace(Package.FileName) && System.IO.File.Exists(Package.FileName))
                 actualLen = new System.IO.FileInfo(Package.FileName).Length;
         }
-        catch { }
+        catch { /* 进度条只用它显示「已落盘多少」：取不到文件长度就回退到总长，完成判定与内容校验都不依赖这里。 */ }
         if (actualLen < 0) actualLen = Package.TotalFileSize;
 
         var arg = new DownloadProgressChangedEventArgs(nameof(DownloadService))
@@ -416,8 +432,46 @@ public abstract class AbstractDownloadService : IDownloadService, IDisposable
         ServicePointManager.MaxServicePointIdleTime = 10000;
     }
 
+    /// <summary>Dispose 时最多等 <see cref="Clear"/> 多久（毫秒）。</summary>
+    private const int DisposeClearTimeoutMs = 2000;
+
     public virtual void Dispose()
     {
-        Clear().Wait();
+        // 🚨 2026-12-04（T12 死锁）：这里原来是 <c>Clear().Wait()</c>，有两个坑：
+        //   ① Clear 要拿 _singleInstanceSemaphore，而**正在跑的下载会一直占着它**
+        //      （DownloadService.StartDownload 整个下载期间都持有）—— 同步等 = 等到下载结束；
+        //   ② Clear 里的 await 会捕获调用方的 SynchronizationContext。如果 Dispose 是在
+        //      WPF UI 线程上调的（IDisposable 常见用法），续体被 post 回 UI 线程，
+        //      而 UI 线程正卡在 Wait() 上 → **直接死锁**。
+        //
+        // 三步拆开，任何一步都不再把调用方钉死：
+        //   ① 先 CancelAsync()：让占着信号量的下载尽快退出（原来 Dispose 不取消，
+        //      忙时 Dispose 必然等到下载自然结束）；
+        //   ② 把 Clear() 放到**没有 SynchronizationContext** 的线程池线程上跑，
+        //      它内部的 await 就不会再往 UI 线程投递；
+        //   ③ 最多等 DisposeClearTimeoutMs，超时只记日志 —— 资源会在下载收尾时自行释放，
+        //      绝不能让一次 Dispose 把整个界面卡死。
+        try
+        {
+            CancelAsync();
+        }
+        catch
+        {
+            // CTS 已释放等边界情况：Dispose 不应抛
+        }
+
+        try
+        {
+            Task clear = Task.Run(() => Clear());
+            if (!clear.Wait(DisposeClearTimeoutMs))
+            {
+                _logger?.LogWarning("Dispose：等待 Clear() 超过 " + DisposeClearTimeoutMs
+                    + " ms，已放弃等待（下载收尾后会自行释放资源）");
+            }
+        }
+        catch
+        {
+            // Clear 的异常不应从 Dispose 抛出
+        }
     }
 }

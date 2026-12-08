@@ -27,8 +27,60 @@ namespace GeZi.DownloadEngine
         public string Id { get; set; } = Guid.NewGuid().ToString("N");
         public string Name { get; set; } = "";
         public string Url { get; set; } = "";
+
+        /// <summary>
+        /// 这条 <see cref="Url"/> 是**什么时候取到的**（UTC）。
+        /// <para>
+        /// 🚨 2026-12-03（P1-5）：批量取链 + 低并发排队时，后面的任务可能等上十几分钟才开跑，
+        /// 而夸克/UC 的直链 TTL 只有 300 秒 —— 开跑那一刻链已经死了，只能先吃一次 401/403
+        /// 再自愈，用户看到的是「刚开始就失败了下」。
+        /// 引擎用它在**开跑前**判断链龄，超过有效期的 75% 就先换一张再启动。
+        /// </para>
+        /// <para>默认值（<c>default</c>）表示调用方没提供，引擎跳过链龄检查、行为与原来一致。</para>
+        /// </summary>
+        public DateTime UrlIssuedUtc { get; set; }
+
+        /// <summary>
+        /// 这条直链**自身声明的**过期时刻（Unix 秒，取自 URL 里的 Expires）；null = URL 没写。
+        /// <para>
+        /// 🚨 2026-12-04（T71）：四家的直链寿命根本不是一回事 ——
+        /// 夸克/UC 约 300 秒，阿里 <c>expire_sec</c> 是 14400 秒（4 小时），迅雷随分享方设定。
+        /// 引擎原来只用**一个固定 TTL（300 秒）**判断「该不该换链」，
+        /// 结果阿里任务每 225 秒就白换一次链：多打一倍接口、速度掉一截，
+        /// 用户感知是「好好的突然卡一下」。有 Expires 就按真实剩余算，没有才退回固定 TTL。
+        /// </para>
+        /// <para>默认 null 表示调用方没解析到，行为与原来完全一致。</para>
+        /// </summary>
+        public long? UrlExpiresUnix { get; set; }
+
         public string Dest { get; set; } = "";
+
+        /// <summary>
+        /// 本次任务实际采用的落盘方式：0 = 顺序写，1 = 共写，-1 = 还没决定。
+        /// <para>由 <c>DownloadScheduler.ResolveStorageMode</c> 在开跑前写入。
+        /// UI 用它决定「下载中能不能播放」：顺序写在机械盘上不做 moov 优先与播放抢占，
+        /// 所以完成前不暴露播放入口。</para>
+        /// </summary>
+        public int ResolvedStorageMode { get; set; } = -1;
         public string Cookie { get; set; } = "";
+
+        /// <summary>
+        /// 取「当前最新 Cookie」的回调（可选，宿主注入）。
+        ///
+        /// <para>
+        /// 🚨 2026-11-22：<see cref="Cookie"/> 是**任务创建时的快照**，而夸克/UC 的
+        /// <c>__puus</c> 大约 3 小时轮换一次。原来每个请求都带这份旧快照：
+        /// 长任务跑到轮换点之后，下载请求一直 401 —— 换链接口（走的是最新 Cookie）
+        /// 明明成功，下载却继续失败，最后表现成「任务莫名其妙下不动」。
+        /// </para>
+        /// <para>
+        /// 约定：**返回 null 表示"不能给新的"**，引擎退回用 <see cref="Cookie"/> 快照。
+        /// 宿主在"当前账号已经不是创建任务时的那个账号"时必须返回 null ——
+        /// 拿新账号的 Cookie 去下旧账号的文件，等于把请求发到别人名下。
+        /// </para>
+        /// <para>回调由引擎在请求构建阶段调用，必须快、不能抛异常（抛了引擎会兜住并退回快照）。</para>
+        /// </summary>
+        public Func<string> CookieProvider { get; set; }
 
         /// <summary>
         /// 下载请求的 Referer。空 = 沿用下载器的默认值（夸克）。
@@ -71,8 +123,28 @@ namespace GeZi.DownloadEngine
         /// </summary>
         public bool UseOpenSsl { get; set; }
 
+        /// <summary>
+        /// 是否走 HTTP/2 多路复用通道（<see cref="GeZi.DownloadEngine.Transport.H2ChunkTransport"/>）。
+        /// <para>
+        /// 默认 false：h2 在夸克 CDN 上可用（实测 128 流/连接），但「4 条连接能否顶住
+        /// 512 条 h1 连接的吞吐」必须实测比对过才敢默认打开。用 GEZI_H2=1 环境变量开启。
+        /// </para>
+        /// </summary>
+        public bool UseH2 { get; set; }
+
         /// <summary>0 表示用默认线程数。</summary>
         public int Threads { get; set; } = 0;
+
+        /// <summary>
+        /// 本任务的总速上限（字节/秒）。0 = 不限速。
+        /// <para>
+        /// 2026-11-21 新增：用户反馈「开高线程下载时家里其他设备都卡」——
+        /// 那是带宽被吃满，不是连接数的问题，减连接反而只是降速。
+        /// 这里给一个显式的总速上限，把出口流量压到用户能接受的水平，
+        /// 其他设备才有余量。
+        /// </para>
+        /// </summary>
+        public long MaxTotalSpeedBytes { get; set; } = 0;
 
         /// <summary>内容哈希（取链接口有就带；没有则完成时标记“未校验”）。</summary>
         public string Md5 { get; set; }
@@ -106,6 +178,28 @@ namespace GeZi.DownloadEngine
         /// 由 UI 层注入 —— 只有它知道这个文件对应的 fid / token / 分享上下文。
         /// </summary>
         public Func<CancellationToken, Task<string>> LinkRefresher { get; set; }
+
+        /// <summary>
+        /// 备用直链（同一文件的另外几条独立直链）。
+        /// <para>
+        /// 2026-11-21 实测结论：降速后重新取链能把速度从 2 MB/s 拉回 20 MB/s，
+        /// 说明服务端的带宽额度是**按直链/会话**发，不是按账号。既然如此，
+        /// 同时挂几条直链就该是几份额度 —— 分片按起点取模分给不同的链，
+        /// 每条链各自降速、各自自愈，互不牵连。
+        /// </para>
+        /// <para>为空或只有一条时行为与原来完全一致（只用主直链）。</para>
+        /// </summary>
+        public IList<string> AlternateUrls { get; set; }
+
+        /// <summary>
+        /// 降速自愈时一次性重取全部直链（主链 = 返回列表的第 0 条）。
+        /// <para>
+        /// 🚨 必须整批换：只换主链会让备用链保留旧签名，而分片是按起点取模
+        /// 绑在某条链上的，旧链一过期就是**整片永续失败** —— 比不开多链更糟。
+        /// </para>
+        /// <para>返回 null 表示没开多链（或没取够 2 条），调用方退回单链 <see cref="LinkRefresher"/>。</para>
+        /// </summary>
+        public Func<CancellationToken, Task<IList<string>>> AlternateUrlsRefresher { get; set; }
 
         /// <summary>
         /// 为 true 时，失败文案**不再承诺"可续传"**。
@@ -217,7 +311,7 @@ namespace GeZi.DownloadEngine
         public CancellationTokenSource Cancel { get; } = new CancellationTokenSource();
         public PauseToken Pause { get; } = new PauseToken();
 
-        public void CancelJob() { try { Cancel.Cancel(); } catch { } }
+        public void CancelJob() { try { Cancel.Cancel(); } catch { /* 取消令牌的回调由外部注册，任一回调抛异常都会让 Cancel 抛 AggregateException；取消已经生效，不能因此让删除流程失败。 */ } }
         public void PauseJob() => Pause.Pause();
         public void ResumeJob() => Pause.Resume();
     }
@@ -309,6 +403,47 @@ namespace GeZi.DownloadEngine
             {
                 return GeZi.Core.Models.ResumePolicy.CanResume(
                     Dest, Fid, FromShare, Token, PwdId, Stoken, PanKind);
+            }
+        }
+    }
+}
+
+namespace GeZi.DownloadEngine.Models
+{
+    /// <summary>
+    /// HTTP/2 通道的开关。刻意用环境变量而不是设置项：
+    /// 阶段 3 的灰度比对需要「同一个 exe、两种通道」来回切，
+    /// 环境变量最省事，也不用为一个还没定论的开关改设置页。
+    /// 定论之后再决定是常开、还是做成设置项。
+    /// </summary>
+    public static class H2Switch
+    {
+        private static readonly string _env =
+            Environment.GetEnvironmentVariable("GEZI_H2");
+
+        /// <summary>
+        /// 配置文件的默认值，由宿主（<c>MainWindow</c>）在加载设置后注入。
+        /// 环境变量没设时用它决定走哪条通道。
+        /// </summary>
+        public static bool ConfiguredDefault { get; set; }
+
+        /// <summary>
+        /// 环境变量 <c>GEZI_H2</c> 显式给了 1/0 就听它的（方便同一个 exe 来回对比），
+        /// 否则用配置文件里的默认值。
+        ///
+        /// <para>
+        /// 2026-11-21 改：原来是「只有环境变量能开」。结果用户自己双击启动就是 h1，
+        /// 只有跑特定脚本才是 h2 —— 日志里同一份配置出现两种通道，
+        /// 排查时根本分不清哪一轮跑的是什么。现在默认值进配置文件，双击就生效。
+        /// </para>
+        /// </summary>
+        public static bool Enabled
+        {
+            get
+            {
+                if (string.Equals(_env, "1", StringComparison.Ordinal)) return true;
+                if (string.Equals(_env, "0", StringComparison.Ordinal)) return false;
+                return ConfiguredDefault;
             }
         }
     }

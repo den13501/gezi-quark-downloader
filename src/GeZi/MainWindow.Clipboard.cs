@@ -90,12 +90,23 @@ namespace GeZi
                 if (h == IntPtr.Zero) return;      // 句柄还没建好，等下一次事件
                 if (h == _hooksOnHwnd) return;     // 这个句柄已经挂过了
 
+                bool hooked = false;
                 try
                 {
                     var src = System.Windows.Interop.HwndSource.FromHwnd(h);
-                    src?.AddHook(WndProc);
+                    if (src != null)
+                    {
+                        src.AddHook(WndProc);
+                        hooked = true;
+                    }
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    // 源已随窗口销毁：**不记账**，句柄重建（SourceInitialized）会重新走这条路径。
+                    LogDetail(UiText.Get("String.Code.MainWindow.Clipboard.c246dc3d52") + ex.Message);
+                }
+
+                if (!hooked) return;
 
                 _hooksOnHwnd = h;
                 ApplyClipboardListener();
@@ -233,7 +244,7 @@ namespace GeZi
             }
             catch (Exception ex)
             {
-                try { Log(UiText.Get("String.Code.MainWindow.Clipboard.b562e46fb1") + ex.Message); } catch { }
+                try { Log(UiText.Get("String.Code.MainWindow.Clipboard.b562e46fb1") + ex.Message); } catch { /* Log 走 EnqueueLog、落盘走 FileLog，两者各自带 try/catch，抛不出来；这里只是不让 catch 块自己再抛，真正的失败原因已经进了日志。 */ }
             }
         }
 
@@ -312,7 +323,10 @@ namespace GeZi
                 //    ⚠️ 只切页签，不 Show / 不 Activate —— 窗口藏在托盘时静默解析，不抢焦点。
                 Tabs.SelectedIndex = 0;
             }
-            catch { }
+            catch
+            {
+                // 切模式/切页签只为让结果可见；控件还没建好（启动早期）时抛了也无妨，下面照样写入 LinkBox/PassBox 并调 OnParseClick，解析按当前模式走。
+            }
 
             LinkBox.Text = url;
             LinkBox.CaretIndex = url.Length;

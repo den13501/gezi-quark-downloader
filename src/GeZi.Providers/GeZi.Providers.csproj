@@ -6,9 +6,9 @@
     <Nullable>disable</Nullable>
     <AssemblyName>GeZi.Providers</AssemblyName>
     <RootNamespace>GeZi.Providers</RootNamespace>
-    <Product>鴿子下載</Product>
-    <AssemblyTitle>鴿子下載</AssemblyTitle>
-    <Version>2.4.4.1</Version>
+    <Product>鸽子下载</Product>
+    <AssemblyTitle>鸽子下载</AssemblyTitle>
+    <Version>2.4.5.1</Version>
     <!-- 与主程序一致：统一 x64（混用位数会 0x8007000B）。 -->
     <PlatformTarget>x64</PlatformTarget>
     <Prefer32Bit>false</Prefer32Bit>
@@ -18,6 +18,14 @@
 
   <ItemGroup>
     <ProjectReference Include="..\GeZi.Core\GeZi.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 自检要直接验证「批量取链的并发/顺序/失败隔离」（LinkFetchFanout），
+         走公共 API 造不出「固定的慢/快/抛异常」组合。 -->
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
+      <_Parameter1>GeZi.SelfTest</_Parameter1>
+    </AssemblyAttribute>
   </ItemGroup>
 
   <ItemGroup>

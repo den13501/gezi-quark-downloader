@@ -157,6 +157,7 @@ namespace GeZi.Services
             }
             catch
             {
+                // 清理导出临时文件失败不能掩盖原始异常：把异常原样抛给调用方（失败的真正原因由上一层提示）
                 try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
                 throw;
             }

@@ -86,6 +86,20 @@ namespace GeZi.Core.Api
         /// </summary>
         public string Token { get; set; }
 
+        /// <summary>
+        /// 分享列表里**自带**的直链（可空）。
+        /// <para>
+        /// 🚨 2026-12-04（免转存）：迅雷分享对「分享方允许直链」的文件会在条目里直接给地址
+        /// （<c>web_content_link</c> / <c>medias[].link.url</c>）。这类文件根本不需要转存：
+        /// 不占用户网盘、也不用等 restore + 轮询。没有这个字段就只能统统转存，白等几秒还占空间。
+        /// </para>
+        /// <para>
+        /// 只有**确认是下载直链**时才填；预览页、转码播放地址一律不填（会是错的长度/内容）。
+        /// 留空表示「分享没给直链」，调用方照常走转存。
+        /// </para>
+        /// </summary>
+        public string DirectUrl { get; set; }
+
         /// <summary>服务端给的内容哈希（有就带上，用于下载完成后校验）。</summary>
         public string Md5 { get; set; }
         public string Sha1 { get; set; }
@@ -202,6 +216,16 @@ namespace GeZi.Core.Api
 
         /// <summary>当前账号标识（昵称或 uid），未登录返回空串。</summary>
         string AccountName { get; }
+
+        /// <summary>
+        /// 当前账号的**稳定 id**（接口给的 user_id / uid），拿不到返回空串。
+        /// <para>
+        /// 与 <see cref="AccountName"/> 的区别：昵称会重名、会被用户改，而 id 不会。
+        /// 账号档案用它做身份（见 <c>AccountIdentity.Fingerprint</c> 的 accountId 参数），
+        /// 这样同一个账号换登录方式、换设备都不会多出一份档案。
+        /// </para>
+        /// </summary>
+        string AccountId { get; }
 
         /// <summary>
         /// 账号头像 URL。拿不到（或该账号根本没设头像）返回空串，

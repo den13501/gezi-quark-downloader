@@ -92,7 +92,7 @@ namespace GeZi
 
         private void HideHistoryPanel()
         {
-            try { if (HistoryOverlay != null) HistoryOverlay.Visibility = Visibility.Collapsed; } catch { }
+            try { if (HistoryOverlay != null) HistoryOverlay.Visibility = Visibility.Collapsed; } catch { /* 收起历史面板只改 Visibility；面板没显示时这一步本来就无事可做，下次点开、按 Esc 或点遮罩都会再走同一条路径。 */ }
         }
 
 
@@ -346,10 +346,11 @@ namespace GeZi
                                             .ConfigureAwait(false);
                                         verdict = (files != null && files.Count > 0) ? 1 : 2;
                                     }
-                                    catch (QuarkApiException)
+                                    catch (QuarkApiException ex)
                                     {
-                                        // 服务端明确拒绝（分享被删 / 子目录没了）= 失效。
-                                        verdict = 2;
+                                        // 服务端明确拒绝（分享被删 / 子目录没了）= 失效；
+                                        // 但 429/5xx/超时/登录态不是「明确拒绝」，一律不下结论（0）。
+                                        verdict = DeadShareVerdict(ex);
                                     }
                                     catch
                                     {
@@ -363,12 +364,14 @@ namespace GeZi
                                     verdict = 0;
                                 }
                             }
-                            catch (QuarkApiException)
+                            catch (QuarkApiException ex)
                             {
                                 // 🚨🚨 2026-10-26 修「明明失效却不显示已失效」：
-                                //   QuarkApiException 是服务端**明确拒绝**（分享不存在 / 已过期 /
-                                //   密码被改 / 文件被删），它恰恰是"失效"最硬的证据。
-                                verdict = 2;
+                                //   QuarkApiException 里「分享不存在 / 已过期 / 密码被改 / 文件被删」
+                                //   确实是"失效"最硬的证据。
+                                //   2026-12-04：可它同时带着 429/5xx/超时/401 —— 那几种不能再判失效
+                                //   （会被 SetShareValidity 永久写进 state.json，重启照旧标红）。
+                                verdict = DeadShareVerdict(ex);
                             }
                             catch
                             {
@@ -398,7 +401,10 @@ namespace GeZi
                                         b.Visibility = Visibility.Visible;
                                 }));
                             }
-                            catch { }
+                            catch
+                            {
+                                // 这是探测线程里点亮失效徽标的 BeginInvoke；代次 gen 已判过过期结果，窗口关闭时抛了也没有界面可更新，下次打开面板会重建徽标。
+                            }
                         }));
                     }
                     await Task.WhenAll(tasks).ConfigureAwait(false);
@@ -408,7 +414,7 @@ namespace GeZi
                 // 落盘之后重开面板/重启软件都能立刻看到「已失效」，不用再等网络。
                 if (verdicts.Count > 0)
                 {
-                    try { HistoryStore.SetShareValidity(verdicts); } catch { }
+                    try { HistoryStore.SetShareValidity(verdicts); } catch { /* HistoryStore.SetShareValidity 内部整段 try/catch（含 Load/Save），异常到不了这里；结论已显示在面板上，落盘失败下次打开会重新探测。 */ }
                 }
             }
             finally
@@ -416,7 +422,7 @@ namespace GeZi
                 foreach (var kv in providers)
                 {
                     if (kv.Value == null) continue;
-                    try { kv.Value.Dispose(); } catch { }
+                    try { kv.Value.Dispose(); } catch { /* 探测用的临时 provider 只是尽释放义务；Dispose 抛了也没有待回滚的状态，未释放的 HttpClient 最终由进程回收。 */ }
                 }
             }
         }
@@ -744,9 +750,16 @@ namespace GeZi
 
             // 原来那条链接指向某个子目录时，把 fid 也拼回去：OnParseClick 会把它当成
             // start_fid，于是回到上次看的那个目录，而不是分享根目录。
-            string url = "https://pan.quark.cn/s/" + it.PwdId;
-            if (!string.IsNullOrEmpty(it.StartFid) && it.StartFid != "0")
-                url += "/" + it.StartFid;
+            // 2026-12-05：原来这里写死了 pan.quark.cn —— 阿里/迅雷的记录
+            // 点开后拼出的是「夸克域名 + 别家 ID」，必失效。现在按记录自己的
+            // PanKind 拼（BuildShareUrl 对四家都是对的）。
+            int historyKind = (it.PanKind >= (int)PanKind.Quark && it.PanKind <= (int)PanKind.Xunlei)
+                ? it.PanKind : (int)PanKind.Quark;
+            // 2026-12-05：原始链接优先。它是用户当时真正能打开的那条，
+            // 拼出来的只是老记录的兜底。
+            string url = !string.IsNullOrEmpty(it.Url)
+                ? it.Url
+                : BuildShareUrl((PanKind)historyKind, it.PwdId, it.StartFid);
 
             LogDetail(UiText.Get("String.Code.MainWindow.History.c815f15a78") + (it.Name ?? it.PwdId) + "」");
             FillAndParse(url, it.Passcode);
@@ -754,7 +767,7 @@ namespace GeZi
 
 
         /// <summary>解析成功后记一条历史（供 h 面板）。</summary>
-        private void RecordShareHistory(string pwdId, string passcode, string startFid)
+        private void RecordShareHistory(string pwdId, string passcode, string startFid, string url = null)
         {
             try
             {
@@ -765,9 +778,64 @@ namespace GeZi
                     ? firstDir.Name
                     : UiText.Get("String.Code.MainWindow.History.bb20dd30e2") + _files.Count + UiText.Get("String.Code.MainWindow.History.00c6621a62");
                 HistoryStore.AddShareHistory(pwdId, passcode, startFid, name, firstDir != null,
-                    (int)_panKind);
+                    (int)_share.Kind, url ?? _share.ShareUrl);
             }
-            catch { }
+            catch
+            {
+                // HistoryStore.AddShareHistory 内部已 catch（含 state.json 的 Load/Save），这里不会真的接到异常；记历史失败最多是这条不进列表，解析结果本身不受影响。
+            }
+        }
+
+
+        /// <summary>
+        /// 下载历史的行容器样式：整行圆角底 + 悬停 / 选中反馈。
+        ///
+        /// 不用 `PlainListRow` 的原因：那是给「行内容本身就是一张卡片」的列表准备的，
+        /// 它只剩一个 ContentPresenter —— 没有 hover、也没有选中底色，整列看起来
+        /// 像一页静态日志，点上去毫无回应。历史列表的每行内容很轻（图标 + 两行字），
+        /// 反馈应该画在容器上，这才是现代列表该有的样子。
+        ///
+        /// ⚠️ 颜色取的是**当前主题的实例**而不是 DynamicResource：Setter.Value 在代码里
+        ///    不接受 DynamicResourceExtension，硬塞会在第一次套样式时抛异常。
+        ///    历史弹窗是模态短驻窗口，主题切换时它必然已经关了，实例色够用。
+        /// </summary>
+        private Style BuildHistoryRowStyle()
+        {
+            var style = new Style(typeof(ListBoxItem));
+            style.Setters.Add(new Setter(ListBoxItem.PaddingProperty, new Thickness(0)));
+            style.Setters.Add(new Setter(ListBoxItem.MarginProperty, new Thickness(0, 0, 0, 2)));
+            style.Setters.Add(new Setter(ListBoxItem.BackgroundProperty, Brushes.Transparent));
+            style.Setters.Add(new Setter(ListBoxItem.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch));
+            style.Setters.Add(new Setter(ListBoxItem.FocusVisualStyleProperty, null));
+            style.Setters.Add(new Setter(ListBoxItem.CursorProperty, System.Windows.Input.Cursors.Hand));
+
+            var template = new ControlTemplate(typeof(ListBoxItem));
+            var box = new FrameworkElementFactory(typeof(Border));
+            box.SetValue(Border.CornerRadiusProperty, new CornerRadius(8));
+            box.SetValue(Border.BackgroundProperty,
+                new Binding("Background") { RelativeSource = RelativeSource.TemplatedParent });
+            var content = new FrameworkElementFactory(typeof(ContentPresenter));
+            content.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Stretch);
+            content.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+            box.AppendChild(content);
+            template.VisualTree = box;
+            style.Setters.Add(new Setter(Control.TemplateProperty, template));
+
+            // 悬停用 Surface（浅色 = 白，深色 = 提亮一档）：弹窗底色已经是 AppBg，
+            // 行悬停时浮起来一层才是现代列表的层级感；用 SurfaceAlt 与 AppBg 太近，看不出变化。
+            var hoverBrush = TryFindResource("SurfaceBrush") as Brush ?? Brushes.Transparent;
+            var selectedBrush = TryFindResource("PrimaryLightBrush") as Brush ?? hoverBrush;
+
+            var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
+            hover.Setters.Add(new Setter(ListBoxItem.BackgroundProperty, hoverBrush));
+            style.Triggers.Add(hover);
+
+            // 选中排在悬停后面：鼠标停在已选行上时保持选中色，不会被 hover 抢掉。
+            var selected = new Trigger { Property = ListBoxItem.IsSelectedProperty, Value = true };
+            selected.Setters.Add(new Setter(ListBoxItem.BackgroundProperty, selectedBrush));
+            style.Triggers.Add(selected);
+
+            return style;
         }
 
 
@@ -786,6 +854,7 @@ namespace GeZi
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });  // 图标
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) }); // 文字
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });  // 行内定位按钮
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });  // 状态
 
             // ---- 左：文件类型图标（与主界面文件列表同一套）----
@@ -813,6 +882,7 @@ namespace GeZi
             {
                 Text = string.IsNullOrEmpty(r.Name) ? UiText.Get("String.Code.MainWindow.History.2c4b196008") : r.Name,
                 FontSize = 12.5,
+                FontWeight = FontWeights.SemiBold,
                 TextTrimming = TextTrimming.CharacterEllipsis,
             };
             nameText.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
@@ -866,20 +936,59 @@ namespace GeZi
             {
                 Text = status,
                 FontSize = 11,
+                FontWeight = FontWeights.SemiBold,
                 Margin = new Thickness(5, 0, 0, 0),
                 VerticalAlignment = VerticalAlignment.Center,
             };
             badgeText.SetResourceReference(TextBlock.ForegroundProperty, textKey);
             badge.Children.Add(badgeText);
-            System.Windows.Controls.Grid.SetColumn(badge, 2);
+            // 状态放最右（用户 2026-12-05：「定位和完成应该互换位置这样才整齐」）：
+            // 状态文字长短不一，只有它靠边才能让整列右缘齐平；定位按钮在它左边。
+            System.Windows.Controls.Grid.SetColumn(badge, 3);
             grid.Children.Add(badge);
 
-            return new Border
+            // ---- 最右：行内「定位」按钮（仅已完成且文件还在）----
+            // 2026-12-05 用户要求：把顶部那个「定位」拆到每一条完成的行里——
+            // 定位的对象本来就是「这一条记录」，先选中再点定位是多余的一步。
+            // 失败行没有文件，不放按钮，免得点了只能弹一句「定位失败」。
+            bool finished = status.Contains(UiText.Get("String.Code.MainWindow.History.bf394f467c")) || status.Contains(UiText.Get("String.Code.MainWindow.History.82eb9fb6aa"));
+            if (finished && !string.IsNullOrEmpty(r.Path))
+            {
+                var locate = new Button
+                {
+                    Content = UiText.Get("String.Code.MainWindow.History.cf4cb45904"),
+                    Style = TryFindResource("GhostButton") as Style,
+                    FontSize = 11,
+                    Padding = new Thickness(8, 2, 8, 3),
+                    Margin = new Thickness(0, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Focusable = false,
+                };
+                locate.SetResourceReference(ForegroundProperty, "TextSecondaryBrush");
+                locate.Click += (s2, e2) =>
+                {
+                    if (!ShellReveal.Reveal(r.Path))
+                        Log(UiText.Get("String.Code.MainWindow.History.fadffa076f") + r.Path);
+                };
+                System.Windows.Controls.Grid.SetColumn(locate, 2);
+                grid.Children.Add(locate);
+            }
+
+            var row = new Border
             {
                 Child = grid,
-                Padding = new Thickness(16, 9, 16, 10),
+                Padding = new Thickness(16, 10, 16, 11),
                 Background = Brushes.Transparent,
             };
+            // 「打开」按钮被删后，打开文件本身的能力留在双击上：不占任何视觉，
+            // 也不会让界面变吵（用户 2026-12-05 只要求删按钮，没要求删功能）。
+            row.MouseLeftButtonDown += (s2, e2) =>
+            {
+                if (e2.ClickCount != 2 || string.IsNullOrEmpty(r.Path)) return;
+                if (!File.Exists(r.Path)) { Log(UiText.Get("String.Code.MainWindow.History.9116f01cef") + r.Path); return; }
+                OpenTaskFileByPath(r.Path);
+            };
+            return row;
         }
 
 
@@ -898,6 +1007,11 @@ namespace GeZi
                 Owner = this,
             };
             DialogChrome.StyleWindow(win, 760, 520);
+            // 整窗一色，并且**跟软件主界面同一个底色**（AppBg）。
+            // 2026-12-05 用户反馈：整窗用 Surface 时，浅色主题下弹窗是一整块纯白，
+            // 比主界面的浅灰底亮一档，看着像另一个软件。用 AppBg 才和主窗连成一片，
+            // 行本身在悬停/选中时才亮起来（见 BuildHistoryRowStyle）。
+            DialogChrome.SetWindowSurface(win, "DialogBgBrush", "BorderBrushStrong");
 
             var grid = DialogChrome.DialogRoot();
             grid.RowDefinitions.Add(new System.Windows.Controls.RowDefinition { Height = GridLength.Auto });
@@ -905,34 +1019,44 @@ namespace GeZi
             grid.RowDefinitions.Add(new System.Windows.Controls.RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
             // 标题已画在自绘标题栏里（2026-10-26），内容区不再重复。
-            var bar = new System.Windows.Controls.StackPanel
+            // 2026-12-05 用户要求：顶部的「打开 / 定位」删掉 ——
+            //   定位沉到每一条「已完成」的行里（见 BuildHistoryRow）；
+            //   打开文件改成双击行，不占视觉但能力不丢。
+            // 工具栏只剩两件东西：左边的记录数，右边的「清空记录」。
+            var bar = new Grid { Margin = new Thickness(0, 0, 0, 10) };
+            bar.ColumnDefinitions.Add(new System.Windows.Controls.ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            bar.ColumnDefinitions.Add(new System.Windows.Controls.ColumnDefinition { Width = GridLength.Auto });
+            var countText = new TextBlock
             {
-                Orientation = System.Windows.Controls.Orientation.Horizontal,
-                Margin = new Thickness(0, 0, 0, 12),
+                FontSize = 11,
+                VerticalAlignment = VerticalAlignment.Center,
             };
-            // 三个按钮「模板感太浓」→ 改成透明背景的幽灵按钮。
-            // 只保留文字 + 悬停反馈；「清空记录」是破坏性操作，用**红字**而不是红底
-            // （红底实心块在这一排里视觉重量过重，且和旁边的白底描边不在一个体系）。
+            countText.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush");
             var ghostStyle = TryFindResource("GhostButton") as Style;
-            var openBtn = new Button { Content = UiText.Get("String.Code.MainWindow.History.f109b78a85"), Style = ghostStyle };
-            var locateBtn = new Button { Content = UiText.Get("String.Code.MainWindow.History.cf4cb45904"), Style = ghostStyle };
             var clearBtn = new Button { Content = UiText.Get("String.Code.MainWindow.History.de2f947814"), Style = ghostStyle };
             var clearDanger = TryFindResource("DangerBrush") as Brush;
             if (clearDanger != null) clearBtn.Foreground = clearDanger;
-            bar.Children.Add(openBtn);
-            locateBtn.Margin = new Thickness(8, 0, 0, 0);
-            bar.Children.Add(locateBtn);
-            clearBtn.Margin = new Thickness(8, 0, 0, 0);
+            System.Windows.Controls.Grid.SetColumn(countText, 0);
+            System.Windows.Controls.Grid.SetColumn(clearBtn, 1);
+            bar.Children.Add(countText);
             bar.Children.Add(clearBtn);
-            System.Windows.Controls.Grid.SetRow(bar, 1);
+            System.Windows.Controls.Grid.SetRow(bar, 0);
             grid.Children.Add(bar);
+
+            // 不画卡片边框：一条 1px 分隔线就够交代「工具栏 / 列表」的结构。
+            var divider = new Border { Height = 1, Margin = new Thickness(0, 0, 0, 8) };
+            divider.SetResourceReference(Border.BackgroundProperty, "BorderBrushSoft");
+            System.Windows.Controls.Grid.SetRow(divider, 1);
+            grid.Children.Add(divider);
 
             var list = DialogChrome.StyledList();
             list.FontSize = 12;
-            var listCard = DialogChrome.Card(list);
-            listCard.Padding = new Thickness(0);
-            System.Windows.Controls.Grid.SetRow(listCard, 2);
-            grid.Children.Add(listCard);
+            list.Padding = new Thickness(0);
+            // 行自己带圆角底 + 悬停/选中反馈：PlainListRow 只把内容原样摆上去，
+            // 没有 hover、没有选中态，整列看着像静态日志。
+            list.ItemContainerStyle = BuildHistoryRowStyle();
+            System.Windows.Controls.Grid.SetRow(list, 2);
+            grid.Children.Add(list);
 
             // 每行：图标 + 文件名（主）+ 时间 · 大小（次）+ 右侧状态徽章。
             // ⚠️ 2026-10-26 之前是一行拼接字符串
@@ -957,6 +1081,7 @@ namespace GeZi
             Action reload = () =>
             {
                 records = HistoryStore.GetHistory();
+                countText.Text = UiText.Get("String.Code.MainWindow.History.4213d52a54") + records.Count + UiText.Get("String.Code.MainWindow.History.86fbd36a92");
                 list.Items.Clear();
                 revealed = 0;
                 if (records.Count == 0)
@@ -990,26 +1115,6 @@ namespace GeZi
 
             reload();
 
-            HistoryRecord Sel()
-            {
-                int i = list.SelectedIndex;
-                return (i >= 0 && i < records.Count) ? records[i] : null;
-            }
-
-            openBtn.Click += (s2, e2) =>
-            {
-                var r = Sel();
-                if (r == null || string.IsNullOrEmpty(r.Path)) { Log(UiText.Get("String.Code.MainWindow.History.d8461b9b33")); return; }
-                if (!File.Exists(r.Path)) { Log(UiText.Get("String.Code.MainWindow.History.9116f01cef") + r.Path); return; }
-                OpenTaskFileByPath(r.Path);
-            };
-            locateBtn.Click += (s2, e2) =>
-            {
-                var r = Sel();
-                if (r == null || string.IsNullOrEmpty(r.Path)) { Log(UiText.Get("String.Code.MainWindow.History.d8461b9b33")); return; }
-                if (!ShellReveal.Reveal(r.Path))
-                    Log(UiText.Get("String.Code.MainWindow.History.fadffa076f") + r.Path);
-            };
             clearBtn.Click += (s2, e2) =>
             {
                 var ans = AppDialog.Show(win,

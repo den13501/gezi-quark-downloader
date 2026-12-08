@@ -57,6 +57,8 @@ namespace GeZi
         //    不能直接写 Image —— 会跟 System.Drawing.Image 撞名（CS0104）。
         private WpfImage _imgPreviewBox;
         private StackPanel _emptyPanel;   // 空态（图标+提示），出图后隐藏
+        private Grid _emptyFrame;         // 空态那圈虚线投放区（出图后隐藏）
+        private System.Windows.Shapes.Rectangle _dashed;   // 虚线框本身（拖拽经过时高亮成主色）
         private TextBlock _statusText;
         private Button _decodeBtn;
 
@@ -77,7 +79,10 @@ namespace GeZi
             //   460×620 是竖长方形，预览卡 300×300 正方形浮在中间，上下留了 200px 死白，
             //   视觉重心（二维码）被冲淡。改成 460×470 近正方形：
             //   内容 = 上边距 20 + 预览 300 + 按钮区约 48 + 下边距 18 ≈ 386，470 留够状态行展开。
-            DialogChrome.StyleWindow(this, 460, 470);
+            // 2026-12-06（用户：「这个窗口太大了」）：520×520 → **420×470**。
+            // 这是一个只做一件事的小弹窗：宽度够放一张预览图，高度够放虚线投放区 + 两个按钮，
+            // 不需要方形大窗。
+            DialogChrome.StyleWindow(this, 420, 440);
             // 圆角与标题栏深浅在 OnSourceInitialized 里设 —— 构造函数里窗口句柄还是
             // IntPtr.Zero，那里调是静默无效的（曾经因为这一行以为"圆角已经加过了"）。
         }
@@ -105,52 +110,54 @@ namespace GeZi
 
         private void BuildUi()
         {
-            var root = new Grid { Margin = new Thickness(22, 20, 22, 18) };
-            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });   // 标题
-            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });   // 说明
-            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // 预览
-            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });   // 状态
+            // 2026-12-06（用户：「还是太丑了」「窗口太大了」「我要的是重构」）：
+            //   上一版只是把卡片去掉了，骨架还是「一个巨大的空框 + 满屏留白」——
+            //   大厂做这种"导入一张图"的弹窗时，尺寸和层级是这样的：
+            //   · 窗口窄小（一次只做一件事），400~440 宽足够；
+            //   · 空态是一个**虚线投放区**（而不是 1px 实线大框），里面只有图标 + 两行字；
+            //   · 有图时图片直接占满预览高度，下面一行小字写"尺寸 · 来源"；
+            //   · 说明只出现**一次**（上一版顶部说明和框内文案重复了）；
+            //   · 底部只留「选择图片…」和主按钮「识别」，取消交给标题栏的 ✕。
+            var root = new Grid { Margin = new Thickness(20, 14, 20, 16) };
+            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // 预览 / 投放区
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });   // 尺寸/状态
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });   // 按钮
 
-            // 标题已画在自绘标题栏里（2026-10-26），内容区不再重复。
-
-            // 原本这里有一段三行的操作说明文字
-            //（"把夸克分享二维码图片识别成链接。支持三种方式：…"），已**删除**。
-            // 理由：三种方式在界面上本就一目了然（拖放区有提示、下方有「选择图片…」按钮），
-            // 再堆三行文字是"加噪音"。Row 1 保留为空 Auto 行（高度 0）。
-
-            // 预览区：一个虚线框感的卡片，里面放拖放提示或已选图片
-            // 空态时中间显示二维码图标（IconQr 是描边几何，只能 Stroke）：
+            // ---- 空态：虚线投放区 ----
             var qrIcon = new System.Windows.Shapes.Path
             {
                 Data = TryFindResource("IconQr") as System.Windows.Media.Geometry,
                 Stretch = System.Windows.Media.Stretch.Uniform,
-                Width = 44,
-                Height = 44,
-                StrokeThickness = 1.5,
+                Width = 38,
+                Height = 38,
+                StrokeThickness = 1.4,
                 StrokeStartLineCap = System.Windows.Media.PenLineCap.Round,
                 StrokeEndLineCap = System.Windows.Media.PenLineCap.Round,
                 HorizontalAlignment = HorizontalAlignment.Center,
+                Stroke = (TryFindResource("TextTertiaryBrush") as System.Windows.Media.Brush)
+                         ?? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x99, 0x99, 0x99)),
             };
-            {
-                var b = TryFindResource("TextTertiaryBrush") as System.Windows.Media.Brush;
-                if (b != null) qrIcon.Stroke = b;
-            }
 
-            var dropHint = new TextBlock
+            var emptyTitle = new TextBlock
             {
-                Text = UiText.Get("String.Code.ScanQrWindow.cf8f60ce24"),
-                TextWrapping = TextWrapping.Wrap,
-                TextAlignment = TextAlignment.Center,
-                FontSize = 12.5,
+                Text = UiText.Get("String.Code.ScanQrWindow.c2eb0bd965"),
+                FontSize = 13,
+                Margin = new Thickness(0, 14, 0, 0),
                 HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 12, 0, 0),
+                TextAlignment = TextAlignment.Center,
+                Foreground = (TryFindResource("TextSecondaryBrush") as System.Windows.Media.Brush)
+                             ?? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x55, 0x55, 0x55)),
             };
+            var emptySub = new TextBlock
             {
-                var b = TryFindResource("TextTertiaryBrush") as System.Windows.Media.Brush;
-                if (b != null) dropHint.Foreground = b;
-            }
+                Text = UiText.Get("String.Code.ScanQrWindow.9a95e87356"),
+                FontSize = 11,
+                Margin = new Thickness(0, 6, 0, 0),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                TextAlignment = TextAlignment.Center,
+                Foreground = (TryFindResource("TextTertiaryBrush") as System.Windows.Media.Brush)
+                             ?? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x99, 0x99, 0x99)),
+            };
 
             _emptyPanel = new StackPanel
             {
@@ -159,60 +166,64 @@ namespace GeZi
                 VerticalAlignment = VerticalAlignment.Center,
             };
             _emptyPanel.Children.Add(qrIcon);
-            _emptyPanel.Children.Add(dropHint);
+            _emptyPanel.Children.Add(emptyTitle);
+            _emptyPanel.Children.Add(emptySub);
 
+            // 虚线投放区：WPF 的 Border 画不了虚线，用 Rectangle + StrokeDashArray。
+            // 只做描边、不铺底色 —— 上一版那个巨大实线空框正是"丑"的来源。
+            var dashed = new System.Windows.Shapes.Rectangle
+            {
+                RadiusX = 12,
+                RadiusY = 12,
+                StrokeThickness = 1.4,
+                StrokeDashArray = new System.Windows.Media.DoubleCollection { 4, 3 },
+                Stroke = (TryFindResource("BorderBrushStrong") as System.Windows.Media.Brush)
+                         ?? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xDD, 0xDD, 0xE0)),
+                Fill = System.Windows.Media.Brushes.Transparent,
+            };
+
+            _dashed = dashed;
+            _emptyFrame = new Grid();
+            _emptyFrame.Children.Add(dashed);
+            _emptyFrame.Children.Add(_emptyPanel);
+
+            // ---- 有图：图片直接浮在底色上，不要卡片 ----
             var preview = new WpfImage
             {
                 Stretch = System.Windows.Media.Stretch.Uniform,
-                Margin = new Thickness(6),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                VerticalAlignment = VerticalAlignment.Stretch,
+                MaxHeight = 300,
             };
             System.Windows.Media.RenderOptions.SetBitmapScalingMode(
                 preview, System.Windows.Media.BitmapScalingMode.HighQuality);
-
-            var previewHost = new Grid();
-            previewHost.Children.Add(_emptyPanel);
-            previewHost.Children.Add(preview);
             _imgPreviewBox = preview;
 
-            var previewCard = DialogChrome.Card(previewHost);
-            // 🚨 2026-11-01 重做（用户：「二维码区域应为方形，但界面看起来不方」）：
-            //   根因是这里 Height=220 而窗口宽 440、内边距后可用宽约 380 ——
-            //   卡片被拉成 380×220 的**扁长方形**，视觉上完全不方。
-            //   现在改成**严格正方形**：宽高都取 300，居中。
-            //   300 的理由：窗口内容区约 380 宽，留 40 边距；
-            //   同时 300×300 对二维码来说足够大（识别框本身只有 ~200）。
-            previewCard.Width = 300;
-            previewCard.Height = 300;
-            previewCard.HorizontalAlignment = HorizontalAlignment.Center;
-            previewCard.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetRow(previewCard, 2);
-            root.Children.Add(previewCard);
+            var previewArea = new Grid();
+            previewArea.Children.Add(_emptyFrame);
+            previewArea.Children.Add(preview);
+            Grid.SetRow(previewArea, 0);
+            root.Children.Add(previewArea);
 
+            // ---- 状态行：尺寸 / 来源 / 错误，一行小字 ----
             _statusText = new TextBlock
             {
                 TextWrapping = TextWrapping.Wrap,
-                FontSize = 12,
-                Margin = new Thickness(2, 10, 2, 0),
+                FontSize = 11.5,
+                Margin = new Thickness(2, 12, 2, 0),
                 Visibility = Visibility.Collapsed,
+                Foreground = (TryFindResource("TextTertiaryBrush") as System.Windows.Media.Brush)
+                             ?? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x88, 0x88, 0x88)),
             };
-            Grid.SetRow(_statusText, 3);
+            Grid.SetRow(_statusText, 1);
             root.Children.Add(_statusText);
 
-            // 🚨 2026-11-01 重做按钮区（用户：「下方按键也很丑」）：
-            //   原来三个按钮**等宽平铺**（选择图片 / 识别 / 取消），主次全无 ——
-            //   而且「识别」还夹在两个次要按钮中间，用户找不到"我该点哪个"。
-            //   现在：
-            //     · 「取消」放最左、纯文字（幽灵按钮），它是退路不是主操作；
-            //     · 「选择图片…」次按钮；
-            //     · 「识别」主按钮、最右、加宽加重 —— 这是本窗口唯一的目标动作；
-            //     · 三者右对齐，不再等宽铺满整行。
+            // ---- 底部：选择图片（文字）+ 识别（主按钮）----
             var pickBtn = DialogChrome.SecondaryButton(UiText.Get("String.Code.ScanQrWindow.09122219e2"), (s, a) => PickFile());
             _decodeBtn = DialogChrome.PrimaryButton(UiText.Get("String.Code.ScanQrWindow.0b9c28d13d"), (s, a) => DecodeNow());
             _decodeBtn.IsEnabled = false;
-            _decodeBtn.MinWidth = 96;
+            _decodeBtn.MinWidth = 88;
             _decodeBtn.FontWeight = FontWeights.SemiBold;
-            var cancelBtn = DialogChrome.SecondaryButton(UiText.Get("String.Code.ScanQrWindow.06dbb49961"), (s, a) => Close());
-            cancelBtn.Padding = new Thickness(10, 6, 10, 6);
 
             var btns = new StackPanel
             {
@@ -220,17 +231,15 @@ namespace GeZi
                 HorizontalAlignment = HorizontalAlignment.Right,
                 Margin = new Thickness(0, 16, 0, 0),
             };
-            cancelBtn.Margin = new Thickness(0, 0, 8, 0);
             pickBtn.Margin = new Thickness(0, 0, 8, 0);
-            btns.Children.Add(cancelBtn);
             btns.Children.Add(pickBtn);
             btns.Children.Add(_decodeBtn);
-            Grid.SetRow(btns, 4);
+            Grid.SetRow(btns, 2);
             root.Children.Add(btns);
 
             Content = root;
 
-            // ---- 交互：Ctrl+V 粘贴、拖放 ----
+            // ---- 交互：Ctrl+V 粘贴、拖放、回车识别、Esc 关闭 ----
             AllowDrop = true;
             PreviewKeyDown += (s, a) =>
             {
@@ -251,11 +260,26 @@ namespace GeZi
             };
 
             Drop += OnDrop;
+            // 拖拽经过时把虚线框点亮成主色 —— 大厂的投放区都会"回应"鼠标，
+            // 否则用户拖到窗口上方时完全不知道这里能不能放。
             DragOver += (s, a) =>
             {
-                a.Effects = a.Data.GetDataPresent(DataFormats.FileDrop)
-                    ? DragDropEffects.Copy : DragDropEffects.None;
+                bool ok = a.Data.GetDataPresent(DataFormats.FileDrop);
+                a.Effects = ok ? DragDropEffects.Copy : DragDropEffects.None;
+                if (_dashed != null)
+                    _dashed.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty,
+                        ok ? "PrimaryBrush" : "BorderBrushStrong");
                 a.Handled = true;
+            };
+            DragLeave += (s, a) =>
+            {
+                if (_dashed != null)
+                    _dashed.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "BorderBrushStrong");
+            };
+            Drop += (s, a) =>
+            {
+                if (_dashed != null)
+                    _dashed.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "BorderBrushStrong");
             };
         }
 
@@ -381,11 +405,13 @@ namespace GeZi
                 _imgPreviewBox.Source = bi;
                 // 图出来了 → 收起空态提示（图标+文字），只留图片
                 if (_emptyPanel != null) _emptyPanel.Visibility = Visibility.Collapsed;
+                if (_emptyFrame != null) _emptyFrame.Visibility = Visibility.Collapsed;
             }
             catch
             {
                 // 预览失败不影响解码；图没出来 → 空态提示保持可见
                 if (_emptyPanel != null) _emptyPanel.Visibility = Visibility.Visible;
+                if (_emptyFrame != null) _emptyFrame.Visibility = Visibility.Visible;
             }
         }
 

@@ -87,7 +87,10 @@ namespace GeZi
                         NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE |
                         NativeMethods.SWP_NOZORDER | NativeMethods.SWP_FRAMECHANGED);
                 }
-                catch { }
+                catch
+                {
+                    // 只是让标题栏立即重绘；SetWindowPos 失败时等窗口激活后系统自己刷，返回值仍按 DwmSetWindowAttribute 判定
+                }
 
                 return hr == 0;
             }
@@ -122,7 +125,10 @@ namespace GeZi
                     DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, ref pref, sizeof(int));
                 }
             }
-            catch { }
+            catch
+            {
+                // Win10 没有圆角属性，DWM 返回失败就保持方角，窗口功能与标题栏深浅都不受影响
+            }
 
             // 标题栏深浅。取 IsDarkEffective 而不是 Current：Current 是用户偏好
             // （可能是「跟随系统」），IsDarkEffective 才是这一刻真实生效的那个。
@@ -163,6 +169,43 @@ namespace GeZi
             new System.Collections.Generic.HashSet<Window>();
 
 
+        /// <summary>
+        /// 把弹窗高度收到内容的自然高度（不留底部空白）。
+        /// <para>
+        /// 2026-12-06（用户反馈）：连接数弹窗原来写死 268，内容实际只需一百多，
+        /// 「完成」下面就空出一大片。写死高度本来就是坏习惯 ——
+        /// 内容多一行就装不下，少一行就漏白。这里按内容的 DesiredSize 算一次。
+        /// </para>
+        /// <para>
+        /// 必须在 <c>dlg.Content = root</c> 之后、ShowDialog 之前调用。
+        /// width 传窗口宽度（内容宽 = width - 左右 Margin）。
+        /// </para>
+        /// </summary>
+        public static void FitToContent(Window w, FrameworkElement content, double width)
+        {
+            if (w == null || content == null) return;
+            try
+            {
+                double innerWidth = Math.Max(0, width - content.Margin.Left - content.Margin.Right);
+                content.Measure(new Size(innerWidth, double.PositiveInfinity));
+                double h = content.DesiredSize.Height;
+                if (h <= 0) return;
+                // 2026-12-06：再加 10px 余量。DesiredSize 是**布局**高度，
+                // 而按钮的默认样式带 1px 边框 + 阴影留白，实测按 DesiredSize 取高时
+                // 「完成」的下边缘会被窗口底边裁掉一条（用户截图指出）。
+                double total = Math.Ceiling(h + CaptionHeight) + 10;
+
+                // 测量值太小（字体 / 资源尚未应用）就不采用 —— 宁可保留
+                // StyleWindow 给的高度，也不要把弹窗压成一条缝。
+                if (total < 140) return;
+                w.Height = total;
+            }
+            catch
+            {
+                // 测量失败就用 StyleWindow 给的高度，内容被裁切还能看出来，不会静默变成一个空窗。
+            }
+        }
+
         /// <summary>给窗口套上主题：背景色、字体、尺寸习惯。</summary>
         public static void StyleWindow(Window w, double width, double height)
         {
@@ -175,7 +218,10 @@ namespace GeZi
             w.ShowInTaskbar = false;
             w.WindowStyle = WindowStyle.None;
             w.FontFamily = Res<FontFamily>("AppFontFamily", new FontFamily("Microsoft YaHei UI, Segoe UI"));
-            w.Background = Res<Brush>("AppBgBrush", Brushes.White);
+            // 弹窗底色用 DialogBg（介于 AppBg 与 Surface 之间）：
+            // 用 AppBg 会和主窗口内容区完全同色（没有边界），
+            // 用 Surface 又比整个软件都亮（像另一个窗口）。
+            w.Background = Res<Brush>("DialogBgBrush", Brushes.White);
             w.SnapsToDevicePixels = true;
             w.UseLayoutRounding = true;
 
@@ -199,6 +245,40 @@ namespace GeZi
             {
                 ApplyRoundedCorners(w);
                 InstallCaption(w);
+            };
+        }
+
+        /// <summary>
+        /// 把整个弹窗换成「一整张纸」：窗口底色 + Loaded 时套上的外壳边框同色。
+        ///
+        /// 默认弹窗外壳是 AppBg（比卡片暗一档），适合「深壳 + 卡片」的老式弹窗；
+        /// 现代大厂风的弹窗是**整窗一色**，没有壳和纸的割裂感。所以需要单独开口。
+        ///
+        /// ⚠️ 必须在 `StyleWindow` 之后调用：外壳边框是 `InstallCaption` 在 Loaded 里
+        ///    才挂上去的，本方法注册的 Loaded 排在它后面，才能改到那个 Border。
+        /// </summary>
+        public static void SetWindowSurface(Window w, string brushKey = "SurfaceBrush", string borderKey = null)
+        {
+            if (w == null) return;
+            w.SetResourceReference(Window.BackgroundProperty, brushKey);
+            w.Loaded += (s, e) =>
+            {
+                try
+                {
+                    var shell = w.Content as Border;
+                    if (shell != null)
+                    {
+                        shell.SetResourceReference(Border.BackgroundProperty, brushKey);
+                        // 弹窗负载在同色内容区上时，1px 淡描边看不出边界 ——
+                        // 传 borderKey 换成更强的描边，窗口才“浮”得起来。
+                        if (!string.IsNullOrEmpty(borderKey))
+                            shell.SetResourceReference(Border.BorderBrushProperty, borderKey);
+                    }
+                }
+                catch
+                {
+                    // 外壳换色失败只影响观感，弹窗照常可用
+                }
             };
         }
 
@@ -235,7 +315,7 @@ namespace GeZi
                     Tag = maxPath,
                 };
                 shell.SetResourceReference(Border.BorderBrushProperty, "BorderBrushSoft");
-                shell.SetResourceReference(Border.BackgroundProperty, "AppBgBrush");
+                shell.SetResourceReference(Border.BackgroundProperty, "DialogBgBrush");
                 w.Content = shell;
 
                 // 最大化后窗口会顶到屏幕边缘、把这条 1px 描边吃掉 → 留 7px
@@ -251,10 +331,16 @@ namespace GeZi
                             p.Data = Res<Geometry>(w.WindowState == WindowState.Maximized
                                 ? "IconRestore" : "IconMaximize", null);
                     }
-                    catch { }
+                    catch
+                    {
+                        // 只是最大化后重排边距与图标；状态切换已生效，失败最多留 1px 描边被吃掉
+                    }
                 };
             }
-            catch { }
+            catch
+            {
+                // 标题栏装不上时窗口仍由 WindowChrome 提供拖动与缩放，Alt+F4 可关，不能让弹窗因此打不开
+            }
         }
 
 
@@ -311,13 +397,16 @@ namespace GeZi
                         w.WindowState = w.WindowState == WindowState.Maximized
                             ? WindowState.Normal : WindowState.Maximized;
                     }
-                    catch { }
+                    catch
+                    {
+                        // 最大化按钮：状态切换失败时保持原状态，用户可再点一次或拖边缘
+                    }
                 };
                 buttons.Children.Add(max);
             }
 
             var close = CaptionIconButton("IconClose", 12, "关闭窗口", "关闭", "CaptionCloseButton");
-            close.Click += (s, e) => { try { w.Close(); } catch { } };
+            close.Click += (s, e) => { try { w.Close(); } catch { /* 关闭按钮：窗口已关闭时再 Close 无害 */ } };
             buttons.Children.Add(close);
 
             bar.Children.Add(buttons);
@@ -452,8 +541,12 @@ namespace GeZi
         public static Button PrimaryButton(string text, RoutedEventHandler onClick = null)
         {
             var b = new Button { Content = text };
-            var s = Res<Style>("GhostButton", null);
-            if (s != null) b.Style = s;
+            // 2026-12-05：这里一直用的是 GhostButton 样式（透明底）——
+            // 结果所有弹窗的「确定 / 立即下载 / 导出」都和取消共享一个样子，
+            // 主次全无（用户截图里三个弹窗的按钮都是灰字）。
+            // 现在用真正的 PrimaryButton（实心），padding 略收一点避免撑破小弹窗。
+            var s = Res<Style>("PrimaryButton", null);
+            if (s != null) { b.Style = s; b.Padding = new Thickness(14, 6, 14, 6); }
             if (onClick != null) b.Click += onClick;
             return b;
         }
@@ -511,7 +604,10 @@ namespace GeZi
             }
             else
             {
-                bd.Background = Brushes.White;
+                // ⚠️ 兜底不能写死白色：深色主题下 `Card` 样式一旦取不到（资源字典加载失败、
+                //    键被改名），整个卡片就是一块 **纯白**，用户看到的是「黑洞里贴了一张白纸」。
+                //    跟主题走才是安全的下限；连 SurfaceBrush 都没有时也至少用 AppBg 同色系。
+                bd.Background = Res<Brush>("SurfaceBrush", Brushes.Transparent);
                 bd.CornerRadius = new CornerRadius(12);
                 bd.Padding = new Thickness(18);
             }

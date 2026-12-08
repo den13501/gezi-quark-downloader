@@ -24,6 +24,7 @@ using GeZi.Core.Models;
 using GeZi.Core.Support;
 using GeZi.Core.Api;
 using GeZi.Providers.Quark;
+using GeZi.Providers.Shared;
 
 namespace GeZi.Providers.Uc
 {
@@ -44,7 +45,7 @@ namespace GeZi.Providers.Uc
     /// 两者不能混用）。
     /// </para>
     /// </summary>
-    public sealed class UcDriveClient : IPanProvider
+    public sealed class UcDriveClient : IPanProvider, IPanLoginStateSource
     {
         private readonly QuarkSession _session;
         private readonly string _apiBase;
@@ -117,6 +118,12 @@ namespace GeZi.Providers.Uc
         public string AccountName
         {
             get { return _accountName ?? ""; }
+        }
+
+        /// <summary>UC 的账号身份取自 Cookie（<c>__pus</c>），由 AccountIdentity 解析，这里不给。</summary>
+        public string AccountId
+        {
+            get { return ""; }
         }
 
         /// <summary>
@@ -303,6 +310,8 @@ namespace GeZi.Providers.Uc
             if (files == null || files.Count == 0)
                 return new List<DownloadLink>();
 
+            PanLoginGuard.RequireLogin(PanKind.Uc, HasLoginCredential, "获取自有文件直链");
+
             var fids = new List<string>();
             foreach (var f in files)
                 fids.Add(f.Fid);
@@ -369,14 +378,20 @@ namespace GeZi.Providers.Uc
             string cookie, CancellationToken cancel = default)
         {
             if (string.IsNullOrWhiteSpace(cookie))
+            {
+                LoginState = PanLoginState.Expired("Cookie 为空，本地没有任何登录凭据。");
                 return (false, "", "Cookie 为空。");
+            }
 
             // ① 本地判据（决定成败）：__pus 与 __puus 都要有且非空
+            //    这是"本地确定没有登录态"，不是服务端拒绝，但它同样只能靠重新登录解决，
+            //    所以归到 Expired（理由写清楚，不会和网络误判混在一起）。
             if (!LooksLikeCompleteUcCookie(cookie))
             {
-                return (false, "",
-                    "Cookie 不完整：需要同时包含非空的 " + UcConstants.CookiePus
-                    + " 与 " + UcConstants.CookiePuus + "。");
+                string error = "Cookie 不完整：需要同时包含非空的 " + UcConstants.CookiePus
+                    + " 与 " + UcConstants.CookiePuus + "。";
+                LoginState = PanLoginState.Expired(error);
+                return (false, "", error);
             }
 
             // ② 网络校验（只用来**补充昵称**，不再用它否决凭证）
@@ -397,6 +412,7 @@ namespace GeZi.Providers.Uc
                 nick = "UC网盘用户";
 
             _accountName = nick;
+            LoginState = PanLoginState.Ok(nick);
             return (true, nick, "");
         }
 
@@ -413,6 +429,15 @@ namespace GeZi.Providers.Uc
             var (ok, nick, error) = await ValidateCookieAsync(CookieStr, cancel).ConfigureAwait(false);
             _lastError = ok ? "" : (error ?? "");
             return (ok, nick);
+        }
+
+        /// <summary>最近一次校验的统一结论（见 <see cref="PanLoginState"/>）。</summary>
+        public PanLoginState LoginState { get; private set; } = PanLoginState.Unknown("尚未校验登录态");
+
+        /// <summary>这个实例是否带着完整登录态（判据同 <see cref="LooksLikeCompleteUcCookie"/>）。</summary>
+        private bool HasLoginCredential
+        {
+            get { return LooksLikeCompleteUcCookie(CookieStr); }
         }
 
         /// <summary>最近一次校验失败的原因（成功时为空串）。</summary>
@@ -475,21 +500,23 @@ namespace GeZi.Providers.Uc
                     .ConfigureAwait(false);
                 if (string.IsNullOrEmpty(stoken))
                 {
+                    // 2026-12-04：换不到凭证**不能**直接判「链接已失效」——
+                    // 限流/风控/服务端抖动都可能返回空。错标失效会让用户白重找一遍链接。
                     return new ShareProbeResult
                     {
-                        Status = ShareProbeStatus.Invalid,
-                        Reason = "链接已失效，或提取码不对",
+                        Status = ShareProbeStatus.Unknown,
+                        Reason = "UC 网盘暂时判断不了（换不到分享凭证），过会儿再试",
                     };
                 }
                 return new ShareProbeResult { Status = ShareProbeStatus.Alive };
             }
             catch (QuarkApiException ex)
             {
-                return new ShareProbeResult
-                {
-                    Status = ShareProbeStatus.Invalid,
-                    Reason = DescribeProbeError(ex),
-                };
+                // 2026-12-04：原来这里**任何** QuarkApiException 都判「已失效」——
+                // 而它同时带着 429 限流、5xx、超时、401 这些临时错误，
+                // 一次限流就把好好的分享写进 state.json 当「已失效」。
+                // 现在只认「确定失效」的措辞，其余一律 Unknown。
+                return GeZi.Core.Support.ShareProbeClassifier.FromApiException(ex, "UC 网盘");
             }
             catch (Exception)
             {
@@ -635,7 +662,9 @@ namespace GeZi.Providers.Uc
 
                 if (!resp.IsSuccessStatusCode)
                 {
-                    throw new QuarkApiException(BuildApiError("UC", resp, text));
+                    // 带上 HTTP 状态：401 = 凭据被拒；403/5xx/429 不能据此判登录失效。
+                    throw new QuarkApiException(BuildApiError("UC", resp, text),
+                        null, null, (int)resp.StatusCode);
                 }
 
                 var obj = PanJson.Deserialize(text);
@@ -697,7 +726,8 @@ namespace GeZi.Providers.Uc
             string text = raw.Body ?? "";
             if (raw.StatusCode < 200 || raw.StatusCode >= 300)
                 throw new QuarkApiException(
-                    "UC 接口返回 HTTP " + raw.StatusCode + "：" + Truncate(text, 200));
+                    "UC 接口返回 HTTP " + raw.StatusCode + "：" + Truncate(text, 200),
+                    null, null, raw.StatusCode);
 
             var obj = PanJson.Deserialize(text);
             if (obj == null)
@@ -745,7 +775,18 @@ namespace GeZi.Providers.Uc
             string msg = PanJson.AsString(PanJson.Get(d, "message"))
                          ?? PanJson.AsString(PanJson.Get(d, "msg"))
                          ?? "";
-            throw new QuarkApiException(string.Format("{0}失败（code={1}）：{2}", what, code, msg));
+            // 需要提取码是正常业务分支：让上层提示用户填码，而不是记成「解析失败」。
+            if (code == QuarkErrorCode.PasscodeRequired
+                || msg.IndexOf("提取码", StringComparison.Ordinal) >= 0)
+            {
+                string title = PanJson.AsString(
+                    PanJson.GetPath(res, "data", "title")) ?? "";
+                throw new PasscodeRequiredException("该分享需要提取码", title);
+            }
+            // 把业务码带上：ucpro 未登录常见 HTTP 200 + status/code 401，
+            // 只给一句话的话上层无法分辨「凭据失效」和「业务参数错」（T66）。
+            throw new QuarkApiException(string.Format("{0}失败（code={1}）：{2}", what, code, msg),
+                code, PanJson.AsInt(PanJson.Get(d, "status")));
         }
 
         private static PanFileEntry NormalizeEntry(object it, bool share)
@@ -935,7 +976,7 @@ namespace GeZi.Providers.Uc
             using (var q = new QuarkClient(CookieStr, PanKind.Uc))
             {
                 await q.DeleteAsync(fileIds).ConfigureAwait(false);
-                try { await q.PurgeRecycleAsync(fileIds).ConfigureAwait(false); } catch { }
+                try { await q.PurgeRecycleAsync(fileIds).ConfigureAwait(false); } catch { /* 删除的第一步（进回收站）已成功；彻底清空回收站失败只让文件暂留回收站占配额。 */ }
             }
         }
 
@@ -944,7 +985,7 @@ namespace GeZi.Providers.Uc
             if (_disposed)
                 return;
             _disposed = true;
-            try { _session.Dispose(); } catch { }
+            try { _session.Dispose(); } catch { /* Session 释放失败没有补救动作，Dispose 不应抛。 */ }
         }
     }
 }

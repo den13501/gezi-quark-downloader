@@ -48,9 +48,19 @@ namespace GeZi.Providers.Shared
     /// </summary>
     public static class ShareUrlParser
     {
-        // /s/xxxxx —— 分享 ID
+        // /s/xxxxx —— 分享 ID（兜底：认不出 host 时用它）
         private static readonly Regex ShareId =
-            new Regex(@"/s/([A-Za-z0-9_-]+)", RegexOptions.Compiled);
+            new Regex(@"/s/([A-Za-z0-9]{8,40})", RegexOptions.Compiled);
+
+        // 2026-12-05：四家的分享 ID 长度差很多（夸克/UC 12 位小写十六进制、
+        // 阿里 11 位 base62、迅雷 26 位）。一条正则通吃四种格式就会互相污染，
+        // 所以先按 host 分派，再用各自的长度边界。
+        private static readonly Regex QuarkUcId =
+            new Regex(@"/s/([A-Za-z0-9]{8,24})", RegexOptions.Compiled);
+        private static readonly Regex AliyunId =
+            new Regex(@"/s/([A-Za-z0-9]{8,16})", RegexOptions.Compiled);
+        private static readonly Regex XunleiId =
+            new Regex(@"/s/([A-Za-z0-9]{16,40})", RegexOptions.Compiled);
 
         // ?pwd=xxxx / &pwd=xxxx
         private static readonly Regex Passcode =
@@ -76,9 +86,34 @@ namespace GeZi.Providers.Shared
             if (string.IsNullOrEmpty(url))
                 return info;
 
-            var m = ShareId.Match(url);
+            // 2026-12-05：连着粘多条链接时，先截断到第一条完整链接 ——
+            // 否则后一条的 "https" 会被 ID 正则当成 id 的尾巴吞掉（用户收藏里出现过
+            // aqzecRA1FGBhttps，导致同一链接收藏两次变两条）。
+            int secondHttp = url.IndexOf("http", 1);   // URL 里一律小写
+            if (secondHttp > 0) url = url.Substring(0, secondHttp);
+
+            // 按 host 选对应的 ID 正则；认不出来用兜底的通用正则
+            string hostLower = url.ToLowerInvariant();
+            Regex idRegex = ShareId;
+            if (hostLower.Contains("quark.cn") || hostLower.Contains("drive.uc.cn"))
+                idRegex = QuarkUcId;
+            else if (hostLower.Contains("aliyundrive.com") || hostLower.Contains("alipan.com"))
+                idRegex = AliyunId;
+            else if (hostLower.Contains("xunlei.com"))
+                idRegex = XunleiId;
+
+            var m = idRegex.Match(url);
             if (m.Success)
-                info.PwdId = m.Groups[1].Value;
+            {
+                // 2026-12-05 修：连着粘两条链接（或链接后面直接跟另一段文本）时，
+                // 正则的字符类包含字母，会把后一条的 "https" 吞进 id 里
+                // —— 用户的收藏里就出现了「aqzecRA1FGBhttps」这种 id，
+                // 导致同一个链接收藏两次变成两条（判重按 ShareId 比）。
+                string id = m.Groups[1].Value;
+                int cut = id.IndexOf("http");   // URL 里一律小写，不需要大小写不敏感比较
+                if (cut > 0) id = id.Substring(0, cut);
+                info.PwdId = id;
+            }
 
             m = Passcode.Match(url);
             if (m.Success)

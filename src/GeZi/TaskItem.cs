@@ -91,6 +91,7 @@ namespace GeZi
                 if (job != null && job.Pending != null)
                     group = PanUrlParser.DisplayNameOf((GeZi.Core.Api.PanKind)job.Pending.PanKind);
             }
+            // 取不到网盘显示名时退回夸克默认名：Pending 为空是刚入队还没解析，分组排序仍可用
             catch { }
             PanGroup = string.IsNullOrWhiteSpace(group)
                 ? PanUrlParser.DisplayNameOf(GeZi.Core.Api.PanKind.Quark)
@@ -124,13 +125,42 @@ namespace GeZi
             get => _activeConns;
             set
             {
-                if (_activeConns == value) return;
+                bool changed = _activeConns != value;
                 _activeConns = value;
-                OnChanged(nameof(ActiveConnections));
+
+                // 🚨🚨 2026-11-22：换链时连接会全部断开重连，诊断快照（5 秒一次）
+                //   正好读在空窗里就是 0 —— 界面上 20 格车道瞬间全灰，用户看到的就是
+                //   「换链的时候车道归零」。这里在**下载中**状态下保留最后一次亮灯数，
+                //   最多 8 秒（比诊断周期长，够撑到下一次快照回来）。
+                //   真停下来（暂停/完成/失败）不走这条，立刻清零。
+                if (value > 0)
+                {
+                    _laneShown = value;
+                    _laneHoldUntilTicks = Environment.TickCount + LaneHoldMs;
+                }
+                else if (State != JobState.Downloading
+                         || Environment.TickCount > _laneHoldUntilTicks)
+                {
+                    _laneShown = value;
+                }
+
+                if (changed)
+                {
+                    OnChanged(nameof(ActiveConnections));
+                    OnChanged(nameof(LaneText));
+                }
                 OnChanged(nameof(LaneFilled));
-                OnChanged(nameof(LaneText));
             }
         }
+
+        /// <summary>车道显示用的活跃数：换链空窗期内保留上一次的值（见 ActiveConnections）。</summary>
+        private int _laneShown;
+
+        /// <summary>保留截止时刻（<see cref="Environment.TickCount"/> 基准）。</summary>
+        private long _laneHoldUntilTicks;
+
+        /// <summary>换链空窗里车道最多保留多久（毫秒）。比诊断快照的 5 秒周期长。</summary>
+        private const int LaneHoldMs = 8000;
 
         private int _workerCount;
         /// <summary>本次任务实际启用的并发上限（DiagnosticsSnapshot.WorkerCount）。</summary>
@@ -163,7 +193,9 @@ namespace GeZi
             get
             {
                 int wc = _workerCount;
-                int ac = _activeConns;
+                // 2026-11-22：用 _laneShown 而不是 _activeConns —— 换链空窗期里
+                // 真实活跃数是 0，但界面要保持上一次的亮灯数，否则就是「一瞬全灰」。
+                int ac = _laneShown;
                 if (ac < 0) ac = 0;
                 if (wc > 0 && ac > wc) ac = wc;
                 // 小并发时按比例四舍五入会得到 0 → 20 格全灰，看起来像「车道根本没显示」。
@@ -196,8 +228,8 @@ namespace GeZi
         {
             get
             {
-                if (_workerCount > 0) return _activeConns + "/" + _workerCount + UiText.Get("String.Code.TaskItem.596db4d3f1");
-                return _activeConns > 0 ? _activeConns + UiText.Get("String.Code.TaskItem.596db4d3f1") : "";
+                if (_workerCount > 0) return _laneShown + "/" + _workerCount + UiText.Get("String.Code.TaskItem.596db4d3f1");
+                return _laneShown > 0 ? _laneShown + UiText.Get("String.Code.TaskItem.596db4d3f1") : "";
             }
         }
 
@@ -214,9 +246,34 @@ namespace GeZi
             get
             {
                 if (Job == null) return false;
+
+                // 2026-12-05：顺序写（ResolvedStorageMode == 0）已下架、恒走共写，
+                // 原来那个「顺序写不下完不给播」的分支永远不会命中，已删。
+
+                // 2026-12-05 用户拍板：目标盘是**机械硬盘**时，没下完一律不给播放入口。
+                // 边下边看要让播放器在写文件的同时随机读，机械盘的随机读带毫秒级寻道延迟，
+                // 边写边读必然卡成幻灯片 —— 与其给一个点了就转圈的按钮，不如直说「下完再播」。
+                if (State != JobState.Completed && IsHddTarget)
+                    return false;
+
                 return true;
             }
         }
+
+        /// <summary>
+        /// 目标盘是不是机械硬盘。**严格判定**：探不出（USB 桥、网络盘）不算机械盘 ——
+        /// 这里宁可少提示一句，也不要对着一块固态盘说「机械盘不能边下边看」。
+        /// </summary>
+        private bool IsHddTarget
+        {
+            get
+            {
+                if (Job == null || string.IsNullOrEmpty(Job.Dest)) return false;
+                return GeZi.DownloadEngine.Storage.DiskMedia.DetectForPath(Job.Dest)
+                    == GeZi.DownloadEngine.Storage.DiskMediaKind.Hdd;
+            }
+        }
+
 
         private string _error = "";
         public string Error
@@ -282,13 +339,64 @@ namespace GeZi
         /// 未赋值时回落到 Speed，保证老路径行为等价。
         /// </summary>
         private double _displaySpeed = -1;
+        /// <summary>界面显示用的「幽灵速度」：换链空窗期里保持上一次值并缓慢衰减。</summary>
+        private double _speedGhost;
+
+        /// <summary>幽灵速度的时间基准（<see cref="Environment.TickCount"/>）。</summary>
+        private long _speedGhostTicks;
+
+        /// <summary>
+        /// 「一个字节都没进来」多久之后，界面就承认速度是 0（秒）。
+        /// </summary>
+        /// <remarks>
+        /// 🚨 2026-11-22：卡在 99.x% 之后引擎不再抛进度帧，界面就冻在最后一帧上 ——
+        /// 用户 issue #33 看到的是「13:39:56 和 13:47:56 都显示 320.68 KB/s」，
+        /// 一个假速度挂了八分钟。判据复用 <see cref="LastProgressUtc"/>
+        /// （<see cref="Done"/> 只在真正变化时才刷它），不要另造时间戳。
+        /// 取 5 秒：明显大于换链空窗的 1~2 秒，保住幽灵速度那套平滑，不会闪归零。
+        /// </remarks>
+        private const int SpeedStallSeconds = 5;
+
+        /// <summary>
+        /// 界面展示速度（5 秒平滑值）。
+        /// <para>
+        /// 🚨🚨 2026-11-22：换链时引擎会把所有连接断开重连，那一两秒真实速度趋近 0，
+        /// 直接渲染就是用户说的「换链的时候速度瞬间归零」。这里在**下载中**状态下
+        /// 走一条「保持 + 衰减」曲线：新值低于幽灵值的 20% 时不立刻采纳，
+        /// 而是按每秒 ×0.7 衰减，三四秒内平滑落到真实值。
+        /// </para>
+        /// <para>
+        /// 真正的停顿（暂停 / 完成 / 失败）不受影响 —— 那几种状态
+        /// <see cref="SpeedText"/> 本来就不显示速度。
+        /// </para>
+        /// </summary>
         public double DisplaySpeed
         {
-            get => _displaySpeed < 0 ? _speed : _displaySpeed;
+            get
+            {
+                double raw = _displaySpeed < 0 ? _speed : _displaySpeed;
+                if (State != JobState.Downloading || _speedGhost <= 0) return raw;
+                long now = Environment.TickCount;
+                double secs = (now - _speedGhostTicks) / 1000.0;
+                if (secs <= 0) return _speedGhost;
+                double decayed = _speedGhost * System.Math.Pow(0.7, secs);
+                return decayed > raw ? decayed : raw;
+            }
             set
             {
-                if (value == _displaySpeed) return;
                 _displaySpeed = value;
+
+                // 掉到幽灵值的三分之一以下（换链空窗 / 断流重连）：保持幽灵、只触发刷新，
+                // **不推进时间基准** —— 这样 getter 里的衰减会随时间自然往前走，
+                // 用户看到的是几十秒内平滑滑落到真实值，而不是数字一瞬间归零。
+                if (State == JobState.Downloading && _speedGhost > value * 3)
+                {
+                    OnChanged(nameof(SpeedText));
+                    return;
+                }
+
+                _speedGhost = value;
+                _speedGhostTicks = Environment.TickCount;
                 OnChanged(nameof(SpeedText));
             }
         }
@@ -299,6 +407,13 @@ namespace GeZi
         /// 而不是结束那一帧的瞬时速度（收尾期速度必然趋近 0，没参考价值）。
         /// </summary>
         public double PeakBps { get; private set; }
+
+        /// <summary>
+        /// 分链速度明细（字节/秒），只在日志里拼「链1 x / 链2 y / 链3 z」时读。
+        /// null = 单链任务。直接引用引擎给的数组，不做拷贝 —— 每 2 秒一帧，
+        /// 而消费方（日志行）只是读一遍求和，不存在长期持有。
+        /// </summary>
+        public double[] LinkSpeeds { get; set; }
 
         /// <summary>用最新的平滑速度喂一次峰值维护（比当前峰值大才更新）。</summary>
         public void TrackPeak(double displaySpeed)
@@ -341,6 +456,45 @@ namespace GeZi
             }
         }
 
+        /// <summary>
+        /// 用户已经点了「删除并移除」，但下载器还没真正停下来。
+        ///
+        /// <para>
+        /// 🚨 2026-11-22 用户要求：「只有到这个任务完全被终止的时候才在任务栏把任务删掉，
+        /// 让用户知道这时候才是真正删除了」。原来删除是「发个取消信号 + 立刻把行删掉」，
+        /// 于是行没了、下载器还在收尾（<c>_batchRunning</c> 仍是 true），
+        /// 用户接着点退出就弹「还有下载任务正在运行」—— 看着像程序在胡说。
+        /// </para>
+        /// <para>
+        /// 现在删除走和「取消」同一套时序：先置本标记把行留住（显示「正在删除…」），
+        /// 等引擎回报终态（<c>Cancelled</c>/<c>Failed</c>）才真正移除行并删本地文件。
+        /// </para>
+        /// </summary>
+        private bool _deletePending;
+        public bool DeletePending
+        {
+            get => _deletePending;
+            set
+            {
+                if (_deletePending == value) return;
+                _deletePending = value;
+                OnChanged(nameof(DeletePending));
+                OnChanged(nameof(StatusText));
+                OnChanged(nameof(DetailText));
+            }
+        }
+
+        /// <summary>
+        /// 「删除本地文件」只移除任务行，**不碰磁盘**。
+        /// <para>
+        /// 🚨 2026-12-03（P0-2）：同一落盘路径上还有另一条活任务时，按路径删文件会把
+        /// 那条正在下的数据一起删掉 —— 随后残留位图产出全零文件（历史事故：
+        /// 连删 8 个 <c>K115.partXX.rar</c>）。用户的意图是「不要这条任务」，
+        /// 不是「把另一条正在下的也毁掉」。
+        /// </para>
+        /// </summary>
+        public bool KeepLocalFiles { get; set; }
+
         private long _done;
         public long Done
         {
@@ -368,6 +522,13 @@ namespace GeZi
         /// </summary>
         public DateTime LastProgressUtc { get; private set; } = DateTime.UtcNow;
 
+        /// <summary>
+        /// 最近一次进入「失败」的时刻（UTC）。自动慢速重试按它算等待间隔
+        /// （见 <see cref="GeZi.Core.Support.AutoRetryPolicy"/>）。
+        /// </summary>
+        public DateTime FailedAtUtc { get; set; } = DateTime.MinValue;
+
+
         private long _total;
         public long Total
         {
@@ -385,6 +546,10 @@ namespace GeZi
         {
             get
             {
+                // 删除优先于一切状态：用户已经点了删除，这时显示「下载中」「取消中…」都会让人
+                // 以为是操作没生效。等行真的消失，才是"删掉了"。
+                if (DeletePending) return UiText.Get("String.Code.TaskItem.d7bde08704");
+
                 switch (State)
                 {
                     case JobState.Queued: return UiText.Get("String.Code.TaskItem.19daa4a982");
@@ -402,6 +567,8 @@ namespace GeZi
                     case JobState.Completed: return UiText.Get("String.Code.TaskItem.bf394f467c");
                     case JobState.Failed: return UiText.Get("String.Code.TaskItem.73cf34cd9b");
                     case JobState.Cancelled: return UiText.Get("String.Code.TaskItem.6ba7eb982c");
+                    // 去重跳过：不是失败，没有出错，只是同一个文件已经在下了。
+                    case JobState.Skipped: return UiText.Get("String.Code.TaskItem.548a313a6e");
                     case JobState.Cancelling: return UiText.Get("String.Code.TaskItem.68dacde41a");
                     default: return "";
                 }
@@ -415,6 +582,9 @@ namespace GeZi
             {
                 if (State == JobState.Failed && !string.IsNullOrEmpty(Error))
                     return UiText.Get("String.Code.TaskItem.644a353351") + Error;
+                // 「已跳过」带上原因，否则用户只看到三个字，不知道该怎么办。
+                if (State == JobState.Skipped && !string.IsNullOrEmpty(Error))
+                    return UiText.Get("String.Code.TaskItem.f9aa048929") + Error;
                 if (State == JobState.Completed && !string.IsNullOrEmpty(Error))
                     return StatusText + " · " + Error;
                 return StatusText;
@@ -455,6 +625,13 @@ namespace GeZi
                     return "0 B/s";
                 if (State != JobState.Downloading)
                     return "";       // 完成/失败/取消：不留残余速度
+                // 🚨 2026-11-22：停滞必须由界面自己承认。引擎没字节就不再抛帧，
+                //    只靠 OnChanged 驱动的绑定不会重新求值，于是最后一帧的速度永远挂在屏幕上。
+                //    这里判「多久没有真实进展」，由 MainWindow 的 1 秒节拍反复来求值。
+                //    阶段非空（合并/写盘/校验）时不算停滞：那时本来就没有网络字节。
+                if (string.IsNullOrEmpty(Phase)
+                    && (DateTime.UtcNow - LastProgressUtc).TotalSeconds >= SpeedStallSeconds)
+                    return "0 B/s";
                 // 阈值用 < 1 而不是 <= 0：_speed 是 double，
                 // 真实速度掉到 0.5 B/s 时 (long)_speed == 0，会显示成"0 B/s" ——
                 // 用户看到的就是"速度归零"的假象。真实速度 < 1 B/s 与"还没测出来"
@@ -466,6 +643,17 @@ namespace GeZi
                 return Util.FormatSize((long)shown) + "/s";
             }
         }
+
+        /// <summary>
+        /// 让 <see cref="SpeedText"/> 重新求值一次。
+        /// </summary>
+        /// <remarks>
+        /// 绑定只在属性变更通知到达时才重读；任务卡住时引擎不再抛进度帧，
+        /// 也就没有任何通知 —— 屏幕上的速度会一直停在最后一帧。
+        /// MainWindow 用 1 秒节拍对「正在下载但久无进展」的行调这里，
+        /// 停滞判据才有机会生效。正常下载时不需要它（帧本身就够密）。
+        /// </remarks>
+        public void RefreshSpeedText() => OnChanged(nameof(SpeedText));
 
         public string DoneText => _total > 0
             ? Util.FormatSize(_done) + " / " + Util.FormatSize(_total)

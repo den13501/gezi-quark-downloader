@@ -92,7 +92,10 @@ namespace GeZi
                 // 鼠标停在上面时不计时（用户要求「常驻」和「自动消失」都要）。
                 RestartIslandTimer();
             }
-            catch { }
+            catch
+            {
+                // ShowIsland 是幂等入口：这次动画或文本更新抛了，下一次进度回调（每批 30 个）会整段重跑，HideIsland 与定时器各自兜底，不会卡在中间态。
+            }
         }
 
 
@@ -163,7 +166,7 @@ namespace GeZi
         {
             if (_islandTimer != null)
             {
-                try { _islandTimer.Stop(); } catch { }
+                try { _islandTimer.Stop(); } catch { /* DispatcherTimer.Stop 失败没有可泄漏的资源；下一行无条件把字段置空，下一次 Show 会新建定时器。 */ }
                 _islandTimer = null;
             }
         }
@@ -208,7 +211,10 @@ namespace GeZi
                 RestartIslandTimer();
                 if (_islandShownQueued < _islandTargetQueued) StartIslandPump();
             }
-            catch { }
+            catch
+            {
+                // 目标值已经先写进 _islandTargetQueued；即使这次刷新抛了，30ms 的 PumpIslandQueued 定时器仍在推进并调用 UpdateIslandText。
+            }
         }
 
         /// <summary>
@@ -234,7 +240,10 @@ namespace GeZi
                     UpdateIslandText();
                 }
             }
-            catch { }
+            catch
+            {
+                // 清进度只影响显示；_islandChainQueued/_islandTargetQueued 已在上面清零，HideIsland 与 2 秒定时器会按常规收起。
+            }
         }
 
         private void UpdateIslandText()
@@ -295,7 +304,10 @@ namespace GeZi
                 EnsureIslandVisible();
                 RestartIslandTimer();
             }
-            catch { }
+            catch
+            {
+                // 阶段文案已先写进 _islandStage，UpdateIslandText 每次 Tick/下次 Set 都会重读它；动画失败只影响这一次滑入。
+            }
         }
 
 
@@ -318,7 +330,10 @@ namespace GeZi
                 EnsureIslandVisible();
                 RestartIslandTimer();
             }
-            catch { }
+            catch
+            {
+                // 一条 2 秒轻提示没显示出来不影响任何业务状态；_islandStage 已标 transient，下一次 Set/Show 会覆盖它，岛不会永久挂着。
+            }
         }
 
 
@@ -334,7 +349,7 @@ namespace GeZi
             RunOnUi(() =>
             {
                 ShowIslandNotice(message);
-                if (goToLogin) { try { Tabs.SelectedIndex = 3; } catch { } }
+                if (goToLogin) { try { Tabs.SelectedIndex = 3; } catch { /* 切到登录页只是把用户带过去；提示已在上一行 ShowIslandNotice 显示，页签同步失败不影响登录本身。 */ } }
             });
         }
 
@@ -386,7 +401,7 @@ namespace GeZi
         {
             if (_islandPumpTimer != null)
             {
-                try { _islandPumpTimer.Stop(); } catch { }
+                try { _islandPumpTimer.Stop(); } catch { /* 停止 30ms 泵定时器没有可泄漏资源；下一行无条件置空，StopIslandPump 可重复调用。 */ }
                 _islandPumpTimer = null;
             }
         }
@@ -404,7 +419,10 @@ namespace GeZi
                 if (NavList != null && NavList.SelectedIndex != 1)
                     NavList.SelectedIndex = 1;
             }
-            catch { }
+            catch
+            {
+                // 跳页失败只是没切到任务页；HideIsland 在下一行无条件执行，用户仍可从导航栏进入。
+            }
             HideIsland();
         }
 
@@ -440,11 +458,17 @@ namespace GeZi
                         Island.Visibility = Visibility.Collapsed;
                         IslandShift.Y = 18;
                     }
-                    catch { }
+                    catch
+                    {
+                        // 淡出动画已把 Opacity 降到 0，即使 Collapsed/位移没设上岛也不可见；状态字段已在上方清空，下一次 ShowIsland 会重新设 Visible。
+                    }
                 };
                 Island.BeginAnimation(UIElement.OpacityProperty, fade);
             }
-            catch { }
+            catch
+            {
+                // BeginAnimation 只在动画/属性非法时抛，这里都是常量；_islandOpen 已置 false，下一次 ShowIsland 会重新 EnsureIslandVisible，不会永久卡住。
+            }
         }
     }
 }

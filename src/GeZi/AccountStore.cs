@@ -76,6 +76,24 @@ namespace GeZi
         /// <summary>用户自己起的备注名（留空则显示昵称）。同一家网盘两个账号昵称相同时靠它区分。</summary>
         public string Remark { get; set; } = "";
 
+        /// <summary>
+        /// 账号头像 URL（登录时接口给的；取不到为空）。账号列表用它显示头像，空则回退网盘缩写块。
+        /// </summary>
+        public string AvatarUrl { get; set; } = "";
+
+        /// <summary>
+        /// 接口给的**真实账号 id**（阿里 <c>user_id</c> / 迅雷 <c>sub</c>）。
+        /// <para>
+        /// 🚨 2026-12-06 修「同一个阿里账号冒出两份档案」：查重原来只比
+        /// <see cref="StableCookieFingerprint(string, string)"/>，而新档案的指纹是
+        /// 「调用方传入的 accountId → <c>aid:xxx</c>」，扫旧档案时却没传 accountId，
+        /// 阿里的 <c>rt:</c>/<c>at:</c> 凭证串里也没有 id ⇒ 旧档案只能算出 <c>raw:xxx</c>。
+        /// 两个指纹永远不相等 → 查重落空 → 「同名不同号」分支给 Key 加后缀 → 新建一份。
+        /// 现在把这个 id 一起落盘，查重时先比它，再比指纹。
+        /// </para>
+        /// </summary>
+        public string AccountId { get; set; } = "";
+
         [XmlIgnore]
         public string DisplayName => string.IsNullOrEmpty(Nick) ? Key : Nick;
 
@@ -211,6 +229,198 @@ namespace GeZi
         /// 保存/更新一个账号档案。close 时把同一标识的旧档案覆盖（不递增），
         /// 不同账号标识不同 → 各自独立，同名也不冲突。
         /// </summary>
+        /// <summary>
+        /// 阿里/迅雷：把本家目录里「同一个账号」的历史重复档案收敛成一份。
+        /// <para>
+        /// 🚨 2026-12-06（用户实测：阿里只有 1 个账号，account 列表里却排了三个、
+        /// 目录里实际堆了 6 份）：这两家的凭证**每次续期都会变**，而阿里凭证串里
+        /// 没有账号 id（迅雷有 sub，但网页登录早期版本也没解析出来），
+        /// 于是「指纹」只能退回整串凭证 → 每续期一次就被当成新账号 → 每次登录都
+        /// 走「同名不同号」分支加后缀、再建一份。删也删不干净：删完下一次心跳续期又长出来。
+        /// </para>
+        /// <para>
+        /// 清理规则（保守）：
+        /// <list type="bullet">
+        /// <item>AccountId 相同、key 不同 → 同一账号的重复，删；</item>
+        /// <item>AccountId 为空的**历史档案**、昵称与这次登录相同 → 视为同一账号的残留，删；</item>
+        /// <item>带用户备注的档案**不删**（备注是用户手输的唯一数据，宁可留一份重复）；</item>
+        /// <item>保留 <paramref name="keepKey"/> 那一份。</item>
+        /// </list>
+        /// </para>
+        /// </summary>
+        /// <returns>删掉的份数（0 = 没有重复）。</returns>
+        /// <summary>
+        /// 启动时收敛阿里/迅雷的历史重复档案（同一昵称只留一份）。
+        /// <para>
+        /// 🚨 2026-12-06（用户：「我的阿里云盘里为什么会有三个账号，明明我只登录了一个」）：
+        /// 旧版每次续期都会把同一个账号建成新档案（阿里凭证串里没有账号 id，
+        /// 指纹退回整串凭证 → 每次续期算出一个新账号）。<see cref="Save(string, string, string, int, string)"/>
+        /// 那边已经改成同昵称归并、不再新增，但**已经存在的重复不会自己消失** ——
+        /// 这里在启动时收敛一次，保留优先级：有备注 &gt; 有 AccountId &gt; 主账号 &gt; 最近使用。
+        /// </para>
+        /// <para>
+        /// 只动阿里/迅雷：夸克/UC 的 `__uid`/`__pus` 是稳定身份，重复只可能是真·两个账号。
+        /// </para>
+        /// </summary>
+        /// <returns>收敛掉的份数（0 = 没有重复）。</returns>
+        public static int DedupeAllProviderAccounts()
+        {
+            int removed = 0;
+            foreach (var kind in new[] { (int)PanKind.Aliyun, (int)PanKind.Xunlei })
+            {
+                lock (Locker)
+                {
+                    try
+                    {
+                        string dir = KindDirPath(kind);
+                        if (!Directory.Exists(dir))
+                            continue;
+
+                        var list = new List<AccountProfile>();
+                        foreach (var f in Directory.GetFiles(dir, "*.xml"))
+                        {
+                            var o = LoadRaw(f);
+                            if (o != null && !string.IsNullOrEmpty(o.Key))
+                                list.Add(o);
+                        }
+
+                        var groups = new Dictionary<string, List<AccountProfile>>(StringComparer.Ordinal);
+                        foreach (var a in list)
+                        {
+                            // 昵称为空的档案不参与归并 —— 没有判断依据时宁可不动。
+                            if (string.IsNullOrEmpty(a.Nick))
+                                continue;
+                            List<AccountProfile> g;
+                            if (!groups.TryGetValue(a.Nick, out g))
+                            {
+                                g = new List<AccountProfile>();
+                                groups[a.Nick] = g;
+                            }
+                            g.Add(a);
+                        }
+
+                        foreach (var g in groups.Values)
+                        {
+                            if (g.Count <= 1)
+                                continue;
+
+                            g.Sort((x, y) =>
+                            {
+                                int c = (!string.IsNullOrEmpty(y.Remark)).CompareTo(!string.IsNullOrEmpty(x.Remark));
+                                if (c != 0) return c;
+                                c = (string.IsNullOrEmpty(y.AccountId) ? 0 : 1)
+                                    .CompareTo(string.IsNullOrEmpty(x.AccountId) ? 0 : 1);
+                                if (c != 0) return c;
+                                c = y.IsPrimary.CompareTo(x.IsPrimary);
+                                if (c != 0) return c;
+                                return y.LastUsedUtc.CompareTo(x.LastUsedUtc);
+                            });
+
+                            for (int i = 1; i < g.Count; i++)
+                            {
+                                try
+                                {
+                                    var dupPath = ProfilePath(kind, g[i].Key);
+                                    File.Delete(dupPath);
+                                    try { string bak = AtomicFile.BackupPath(dupPath); if (File.Exists(bak)) File.Delete(bak); } catch { /* 清理重複檔案的備份失敗只會殘留 .bak，不影響主檔移除 */ }
+                                    removed++;
+                                }
+                                catch { /* 删除失败的那一份会留到下个启动再试；不影响保留下来的那一份 */ }
+                            }
+                        }
+                    }
+                    catch
+                    {
+                        // 收敛失败只是多留几份历史档案，不影响登录与列表展示
+                    }
+                }
+            }
+            return removed;
+        }
+
+        public static int DedupeSameAccount(int panKind, string keepKey, string stableId, string nick)
+        {
+            if (string.IsNullOrEmpty(keepKey))
+                return 0;
+            int removed = 0;
+            lock (Locker)
+            {
+                try
+                {
+                    string dir = KindDirPath(panKind);
+                    if (!Directory.Exists(dir))
+                        return 0;
+                    string keepPath = ProfilePath(panKind, keepKey);
+                    foreach (var f in Directory.GetFiles(dir, "*.xml"))
+                    {
+                        if (string.Equals(Path.GetFullPath(f), Path.GetFullPath(keepPath), StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        var o = LoadRaw(f);
+                        if (o == null || string.IsNullOrEmpty(o.Key))
+                            continue;
+                        // 用户手动改过备注的档案不自动删 —— 先留给人自己判断。
+                        if (!string.IsNullOrEmpty(o.Remark))
+                            continue;
+
+                        bool sameId = !string.IsNullOrEmpty(stableId)
+                            && !string.IsNullOrEmpty(o.AccountId)
+                            && string.Equals(o.AccountId, stableId, StringComparison.Ordinal);
+                        bool legacySame = string.IsNullOrEmpty(o.AccountId)
+                            && !string.IsNullOrEmpty(nick)
+                            && !string.IsNullOrEmpty(o.Nick)
+                            && string.Equals(o.Nick, nick, StringComparison.Ordinal);
+                        if (!sameId && !legacySame)
+                            continue;
+
+                        File.Delete(f);
+                        try { string bak = AtomicFile.BackupPath(f); if (File.Exists(bak)) File.Delete(bak); } catch { /* 清理重複檔案的備份失敗只會殘留 .bak，不影響主檔移除 */ }
+                        removed++;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    WriteAccountErrorLog(panKind, keepKey, "清理重复档案", ex);
+                }
+            }
+            return removed;
+        }
+
+        /// <summary>
+        /// 更新已有档案的头像 URL（登录时顺手写；找不到档案就忽略）。
+        /// <para>
+        /// 单独一个方法而不是给 <c>Save</c> 加参数：头像可能来自登录之后的第二次接口
+        /// （夸克要过 OpenSSL 桥、PRovider 要等 <c>/v2/user/get</c>），
+        /// 不想为了一个展示字段把 4 个调用点的签名全改一遍。
+        /// </para>
+        /// </summary>
+        public static void UpdateAvatar(int panKind, string key, string avatarUrl)
+        {
+            if (string.IsNullOrEmpty(key) || string.IsNullOrEmpty(avatarUrl))
+                return;
+            lock (Locker)
+            {
+                try
+                {
+                    string path = ProfilePath(panKind, key);
+                    if (!File.Exists(path))
+                        return;
+                    var p = LoadRaw(path);
+                    if (p == null || string.Equals(p.AvatarUrl, avatarUrl, StringComparison.Ordinal))
+                        return;
+                    p.AvatarUrl = avatarUrl;
+
+                    string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                    using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    {
+                        Ser.Serialize(fs, p);
+                        fs.Flush(true);
+                    }
+                    File.Replace(tmp, path, AtomicFile.BackupPath(path), true);
+                }
+                catch (Exception ex) { WriteAccountErrorLog(panKind, key, "更新头像", ex); }
+            }
+        }
+
         public static void Save(string key, string nick, string cookie)
         {
             Save(key, nick, cookie, 0);
@@ -227,6 +437,18 @@ namespace GeZi
         /// </summary>
         public static void Save(string key, string nick, string cookie, int panKind)
         {
+            Save(key, nick, cookie, panKind, null);
+        }
+
+        /// <summary>
+        /// 同上，并带上**账号 id**（阿里 <c>user_id</c> / 迅雷 <c>sub</c>）。
+        /// <para>
+        /// 有了它，同一个账号无论换设备还是换登录方式，指纹都不变 ——
+        /// 档案查重才真的能认出「这是同一个人」。没给时退回凭证串解析。
+        /// </para>
+        /// </summary>
+        public static void Save(string key, string nick, string cookie, int panKind, string accountId)
+        {
             if (string.IsNullOrEmpty(key))
                 return;
             lock (Locker)
@@ -239,7 +461,11 @@ namespace GeZi
                     //    有就沿用它的 Key 覆盖写。否则每次登录（昵称/AccountSig 拿不到时
                     //    会回退成别的字符串）都会新建一份，账号列表里就会冒出好几个
                     //    「名字不同的同一个自己」—— 实测踩过三条。
-                    string fp = StableCookieFingerprint(cookie);
+                    string fp = StableCookieFingerprint(cookie, accountId);
+                    // 真实账号 id（有就直接用；没有就从凭证串里解析，和指纹用的是同一份判据）
+                    string stableId = !string.IsNullOrEmpty(accountId)
+                        ? accountId
+                        : AccountIdOf(cookie ?? "");
                     if (!string.IsNullOrEmpty(fp))
                     {
                         try
@@ -255,6 +481,15 @@ namespace GeZi
                                     var old = LoadRaw(f);
                                     if (old == null || string.IsNullOrEmpty(old.Key))
                                         continue;
+                                    // ① 先比真实账号 id —— 阿里/迅雷的凭证串里没有 id，
+                                    //    只有这条能把「同一个账号」认出来（见 AccountProfile.AccountId 的注释）。
+                                    if (!string.IsNullOrEmpty(stableId)
+                                        && !string.IsNullOrEmpty(old.AccountId)
+                                        && string.Equals(old.AccountId, stableId, StringComparison.Ordinal))
+                                    {
+                                        key = old.Key;
+                                        break;
+                                    }
                                     string oldPlain = SecretProtector.Unprotect(old.Cookie);
                                     if (StableCookieFingerprint(oldPlain) != fp)
                                         continue;
@@ -263,11 +498,54 @@ namespace GeZi
                                 }
                             }
                         }
-                        catch { }
+                        // 2026-12-04（T40）：原来这里是裸 catch，查重失败会静默退化成
+                        // 「同名不同号」——正是历史上冒出重复账号的根因之一。必须留日志。
+                        catch (Exception ex) { WriteAccountErrorLog(panKind, key, "查重(指纹)", ex); }
                     }
 
                     Directory.CreateDirectory(KindDirPath(panKind));
                     string profilePath = ProfilePath(panKind, key);
+                    // 🚨🚨 2026-12-06：阿里/迅雷**永远不要**靠凭证指纹区分账号。
+                    //   这两家的凭证每次续期都会变；阿里凭证串里没有账号 id，
+                    //   指纹只能退回整串凭证 ⇒ 每续期一次就算出一个新账号 ⇒
+                    //   下面「同名不同号」分支给它加后缀、再建一份（用户实测目录里堆了 6 份同一个阿里账号）。
+                    //   所以：本家已有**同名**档案时直接复用它，不新增。
+                    //   有 AccountId 且相同的优先（迅雷能精确区分时仍然精确）。
+                    if ((panKind == (int)PanKind.Aliyun || panKind == (int)PanKind.Xunlei)
+                        && !string.IsNullOrEmpty(nick))
+                    {
+                        try
+                        {
+                            string mergeDir = KindDirPath(panKind);
+                            if (Directory.Exists(mergeDir))
+                            {
+                                string bestKey = null;
+                                bool bestIdMatch = false;
+                                foreach (var mf in Directory.GetFiles(mergeDir, "*.xml"))
+                                {
+                                    var mo = LoadRaw(mf);
+                                    if (mo == null || string.IsNullOrEmpty(mo.Key)) continue;
+                                    if (!string.IsNullOrEmpty(mo.Nick)
+                                        && !string.Equals(mo.Nick, nick, StringComparison.Ordinal))
+                                        continue;
+
+                                    bool idMatch = !string.IsNullOrEmpty(stableId)
+                                        && !string.IsNullOrEmpty(mo.AccountId)
+                                        && string.Equals(mo.AccountId, stableId, StringComparison.Ordinal);
+                                    if (idMatch) { bestKey = mo.Key; bestIdMatch = true; break; }
+                                    if (bestKey == null || (mo.IsPrimary && !bestIdMatch))
+                                        bestKey = mo.Key;
+                                }
+                                if (!string.IsNullOrEmpty(bestKey))
+                                {
+                                    key = bestKey;
+                                    profilePath = ProfilePath(panKind, key);
+                                }
+                            }
+                        }
+                        catch (Exception ex) { WriteAccountErrorLog(panKind, key, "同昵称归并", ex); }
+                    }
+
                     // 🚨 2026-10-28：同名不同号 —— 必须在这里挡住，否则直接销毁一个账号。
                     //   夸克/UC 的 Key 来自 client.AccountSig（每号唯一），但阿里/迅雷的
                     //   Key 来自**昵称**，而迅雷网页登录拿不到真实昵称，恒为「迅雷用户」。
@@ -283,7 +561,10 @@ namespace GeZi
                             {
                                 string existFp = StableCookieFingerprint(
                                     SecretProtector.Unprotect(exist.Cookie));
-                                if (!string.IsNullOrEmpty(existFp) && existFp != fp)
+                                bool sameAccountId = !string.IsNullOrEmpty(stableId)
+                                    && !string.IsNullOrEmpty(exist.AccountId)
+                                    && string.Equals(exist.AccountId, stableId, StringComparison.Ordinal);
+                                if (!sameAccountId && !string.IsNullOrEmpty(existFp) && existFp != fp)
                                 {
                                     string suffix = ShortFingerprint(fp);
                                     string candidate = key + "-" + suffix;
@@ -304,7 +585,7 @@ namespace GeZi
                             }
                         }
                     }
-                    catch { }
+                    catch (Exception ex) { WriteAccountErrorLog(panKind, key, "查重(设备号)", ex); }
 
                     // 🚨🚨 2026-11-07 修「阿里/迅雷冒出好多个相同账号」的第二条根因：
                     //   StableCookieFingerprint 在老凭证里提取不到设备号时会退回
@@ -351,7 +632,10 @@ namespace GeZi
                                 }
                             }
                         }
-                        catch { }
+                        catch
+                        {
+                            // 归并扫描失败就按指纹算出的 key 继续建新档案，代价只是可能多一份档案，不会丢账号
+                        }
                     }
 
                     var p = LoadRaw(profilePath) ?? new AccountProfile { Key = key };
@@ -360,6 +644,8 @@ namespace GeZi
                         p.Nick = nick;
                     p.Cookie = SecretProtector.Protect(cookie ?? "");
                     p.PanKind = panKind;
+                    if (!string.IsNullOrEmpty(stableId))
+                        p.AccountId = stableId;
                     p.LastUsedUtc = DateTime.UtcNow;
 
                     // 主账号标记：老档案沿用原值；新档案在「本家还没有主账号」时自动补位。
@@ -378,6 +664,16 @@ namespace GeZi
                     else
                         File.Move(tmp, profilePath);
 
+                    // 落盘后收敛同账号的重复档案（阿里/迅雷凭证轮换产生的历史残留）。
+                    // 必须在写完之后做：keepKey 就是刚写的那份，删别的不会动到它。
+                    if (panKind == (int)PanKind.Aliyun || panKind == (int)PanKind.Xunlei)
+                    {
+                        int dup = DedupeSameAccount(panKind, key, stableId, nick);
+                        if (dup > 0)
+                            WriteAccountErrorLog(panKind, key, "重复档案已收敛",
+                                new InvalidOperationException("删掉了 " + dup + " 份同一账号的历史档案"));
+                    }
+
                     // 迁移：同一个 key 的旧版档案（根目录下带前缀 / 无前缀）已经没用了，删掉避免重复。
                     try
                     {
@@ -394,7 +690,10 @@ namespace GeZi
                                 File.Delete(legacy);
                         }
                     }
-                    catch { }
+                    catch
+                    {
+                        // 旧档案清理是迁移收尾；删不掉只会在根目录留一份过期文件，新档案已原子替换落盘
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -420,47 +719,32 @@ namespace GeZi
         /// </summary>
         public static string StableCookieFingerprint(string cookie)
         {
-            if (string.IsNullOrEmpty(cookie))
-                return "";
-            string pus = null, uid = null, ctoken = null;
-            foreach (var seg in cookie.Split(';'))
-            {
-                var s = seg.Trim();
-                int eq = s.IndexOf('=');
-                if (eq <= 0)
-                    continue;
-                string k = s.Substring(0, eq).Trim();
-                string v = s.Substring(eq + 1).Trim();
-                if (k == "__pus") pus = v;
-                else if (k == "__uid") uid = v;
-                else if (k == "ctoken") ctoken = v;
-            }
-            if (!string.IsNullOrEmpty(pus))
-                return "pus:" + pus;
-            if (!string.IsNullOrEmpty(uid))
-                return "uid:" + uid;
-            if (!string.IsNullOrEmpty(ctoken))
-                return "ctk:" + ctoken;
+            return StableCookieFingerprint(cookie, null);
+        }
 
-            // 🚨🚨🚨 2026-11-03 修「迅雷/阿里每次续期就多一个账号」：
+        /// <summary>
+        /// 同上，但允许调用方**直接给出账号 id**（例如阿里的 <c>user_id</c> ——
+        /// 它不在凭证串里，只能从接口响应拿）。给了就用它，比任何解析都可靠。
+        /// </summary>
+        public static string StableCookieFingerprint(string cookie, string accountId)
+        {
+            // 🚨 2026-11-22：判据只剩**一份**实现，在 GeZi.Core.Support.AccountIdentity。
             //
-            //   原来这里直接 `return "raw:" + cookie`（整串凭证参与指纹）。
-            //   而阿里/迅雷的凭证**不是 Cookie**，是 access_token + refresh_token ——
-            //   两者每次续期都会轮换（迅雷 refresh_token 单次有效、阿里 access_token 约 2 小时过期），
-            //   于是同一个账号每续期一次就算出一个新指纹 → 新建一份档案。
-            //   实测：`accounts/xunlei/` 里堆了 4 份「迅雷用户」，全是同一个账号；
-            //        `accounts/aliyun/` 里 2 份。用户以为「怎么冒出这么多账号」。
-            //
-            //   正解：用**设备标识**做指纹 —— 它是稳定的，且本来就是同一账号的判据。
-            //   · 迅雷：XunleiDeviceId（AGENTS.md 明确要求「设备标识必须稳定复用」）
-            //   · 阿里：AliyunDeviceId（设备签名用，账号级别固定不变）
-            //   两者都在凭证串里有对应字段，解析出来即可。
-            string deviceId = ExtractDeviceId(cookie);
-            if (!string.IsNullOrEmpty(deviceId))
-                return "dev:" + deviceId;
+            //   这里原来自己写了一套（账号 id / Cookie 字段 / 设备号 / 整串凭证），
+            //   而续传校验那边的 ComputeAccountTag 是另一套 —— 两份判据各改各的，
+            //   11-03「迅雷每次续期就多一个账号」与 11-14「同账号续传被误判成换账号」
+            //   都是只改了其中一份造成的。而且旧版只认 `xlrec:{json}` 形态，
+            //   网页登录的 `xlrec:at|rt|sub|dev|cap` 一概解析不出来 →
+            //   指纹退回「整串凭证」（含两小时轮换的 access_token）→ 每次续期都换一个人。
+            //   现在统一走 AccountIdentity，账号 id（sub）优先，设备号只做兜底。
+            return GeZi.Core.Support.AccountIdentity.Fingerprint(cookie, accountId);
+        }
 
-            // 真的提取不到设备号时，才退回整串（老凭证格式可能没有这个字段）。
-            return "raw:" + cookie;
+        /// <summary>这个凭证串属于哪个账号（稳定 id）；取不到返回空串。</summary>
+        public static string AccountIdOf(string credential)
+        {
+            string id = GeZi.Core.Support.AccountIdentity.AccountIdFrom(credential);
+            return id ?? "";
         }
 
         /// <summary>
@@ -490,61 +774,12 @@ namespace GeZi
 
         private static string ExtractDeviceId(string credential)
         {
-            if (string.IsNullOrEmpty(credential))
-                return null;
-            try
-            {
-                // ① 迅雷：xlrec:{...json...}
-                const string xlrec = "xlrec:";
-                if (credential.StartsWith(xlrec, StringComparison.Ordinal))
-                {
-                    string json = credential.Substring(xlrec.Length);
-                    // 不做完整 JSON 解析（这里在 Core 层，避免引入序列化依赖）：
-                    // 直接找 "device_id":"xxx" 这种模式，够用且不会抛异常。
-                    return ExtractJsonField(json, "device_id");
-                }
-
-                // ② 阿里/迅雷也可能存成 key=value 的 Cookie 风格串
-                foreach (var seg in credential.Split(';'))
-                {
-                    var s = seg.Trim();
-                    int eq = s.IndexOf('=');
-                    if (eq <= 0) continue;
-                    string k = s.Substring(0, eq).Trim();
-                    string v = s.Substring(eq + 1).Trim();
-                    if (k.Equals("device_id", StringComparison.OrdinalIgnoreCase)
-                        || k.Equals("deviceId", StringComparison.OrdinalIgnoreCase)
-                        || k.Equals("aliyun_device_id", StringComparison.OrdinalIgnoreCase))
-                    {
-                        if (!string.IsNullOrEmpty(v)) return v;
-                    }
-                }
-            }
-            catch
-            {
-                // 指纹计算绝不能抛 —— 抛了会让整个存档流程失败。
-            }
-            return null;
+            // 见 AccountIdentity.DeviceIdFrom 的注释：网页登录的凭证是
+            // `xlrec:at|rt|sub|dev|cap` 形态，原来这里只认 JSON，于是恒解析出空设备号。
+            return GeZi.Core.Support.AccountIdentity.DeviceIdFrom(credential);
         }
 
         /// <summary>从一段 JSON 文本里抠出某个字符串字段（不引序列化器，容错优先）。</summary>
-        private static string ExtractJsonField(string json, string field)
-        {
-            if (string.IsNullOrEmpty(json) || string.IsNullOrEmpty(field))
-                return null;
-            // 匹配 "field" : "value"（允许冒号两侧有空格）
-            string needle = "\"" + field + "\"";
-            int i = json.IndexOf(needle, StringComparison.OrdinalIgnoreCase);
-            if (i < 0) return null;
-            int colon = json.IndexOf(':', i + needle.Length);
-            if (colon < 0) return null;
-            int q1 = json.IndexOf('"', colon + 1);
-            if (q1 < 0) return null;
-            int q2 = json.IndexOf('"', q1 + 1);
-            if (q2 <= q1) return null;
-            string val = json.Substring(q1 + 1, q2 - q1 - 1);
-            return string.IsNullOrEmpty(val) ? null : val;
-        }
 
         /// <summary>
         /// 把稳定指纹压成 8 位十六进制短码，用于「同名不同号」时区分档案文件名。
@@ -736,12 +971,12 @@ namespace GeZi
                     // 内存里先改对（界面立刻正确），落盘交给 SetPrimary
                     primary.IsPrimary = false;
                     dedup[0].IsPrimary = true;
-                    try { SetPrimary((int)dedup[0].PanKind, dedup[0].Key); } catch { }
+                    try { SetPrimary((int)dedup[0].PanKind, dedup[0].Key); } catch { /* 内存里的主账号标记已改对（界面立即正确）；落盘失败时下次 LoadAll 会按最近使用再纠正一次 */ }
                 }
                 else if (primary == null)
                 {
                     dedup[0].IsPrimary = true;
-                    try { SetPrimary((int)dedup[0].PanKind, dedup[0].Key); } catch { }
+                    try { SetPrimary((int)dedup[0].PanKind, dedup[0].Key); } catch { /* 本家原本没有主账号：内存已补上标记；落盘失败时下次 LoadAll 仍会按最近使用补，界面这次已正确 */ }
                 }
             }
             return dedup;
@@ -815,6 +1050,42 @@ namespace GeZi
             }
         }
 
+        /// <summary>
+        /// 按 Cookie 的稳定指纹，在本家网盘的档案目录里反查它属于哪个账号。找不到返回空串。
+        ///
+        /// <para>
+        /// 🚨 2026-11-22：Cookie 续期落盘时用这个方法确定归属。
+        /// 不能拿全局的 <c>CurrentAccountKey</c> 去猜 —— 那是「登录身份」，
+        /// 而此刻在续期的可能是另一个正在浏览的账号（方案 A 允许两者不一致），
+        /// 猜错就会把 A 的 Cookie 写进 B 的档案里，账号列表直接串掉。
+        /// </para>
+        /// </summary>
+        public static string FindKeyByCookie(int panKind, string cookie)
+        {
+            string fp = StableCookieFingerprint(cookie);
+            if (string.IsNullOrEmpty(fp)) return "";
+
+            try
+            {
+                string dir = KindDirPath(panKind);
+                if (!Directory.Exists(dir)) return "";
+
+                foreach (var f in Directory.GetFiles(dir, "*.xml"))
+                {
+                    var p = LoadRaw(f);
+                    if (p == null || string.IsNullOrEmpty(p.Key)) continue;
+                    if (StableCookieFingerprint(SecretProtector.Unprotect(p.Cookie)) == fp)
+                        return p.Key;
+                }
+            }
+            catch
+            {
+                // 认不出来就当没找到 —— 调用方会退回到"不写档案"
+            }
+
+            return "";
+        }
+
         /// <summary>按（网盘, 标识）取一个档案（含已解密的 cookie）。找不到返回 null。</summary>
         public static AccountProfile Get(int panKind, string key)
         {
@@ -866,7 +1137,7 @@ namespace GeZi
                         var old = LoadRaw(p);
                         wasPrimary = old != null && old.IsPrimary;
                         File.Delete(p);
-                        try { string bak = AtomicFile.BackupPath(p); if (File.Exists(bak)) File.Delete(bak); } catch { }
+                        try { string bak = AtomicFile.BackupPath(p); if (File.Exists(bak)) File.Delete(bak); } catch { /* 刪除備份失敗只會留下一份殘餘 .bak，不影響主檔案已刪除的結果 */ }
                         any = true;
                     }
                     // 顺带清掉根目录下同名的旧版档案，避免下次启动又被迁移回来。
@@ -944,7 +1215,10 @@ namespace GeZi
                         System.Text.Encoding.UTF8);
                 }
             }
-            catch { }
+            catch
+            {
+                // 这是账号档案错误日志自身的最后兜底，再写失败已无处可写，档案操作结果不受影响
+            }
         }
 
         /// <summary>把某个档案设为本家网盘的**主账号**（同家其余档案一律取消标记）。</summary>
@@ -971,7 +1245,11 @@ namespace GeZi
                         WriteRaw(f, o);
                     }
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    // GetPrimary 会退回「最近使用」那份，行为有兜底；但标记为何没更新必须可查。
+                    WriteAccountErrorLog(panKind, key, "设主账号", ex);
+                }
             }
         }
 
@@ -996,11 +1274,11 @@ namespace GeZi
         }
 
 
-        /// <summary>给某个账号设置备注名（传空串 = 恢复显示昵称）。</summary>
-        public static void SetRemark(int panKind, string key, string remark)
+        /// <summary>给某个账号设置备注名（传空串 = 恢复显示昵称）。返回 false = 没能落盘。</summary>
+        public static bool SetRemark(int panKind, string key, string remark)
         {
             if (string.IsNullOrEmpty(key))
-                return;
+                return false;
             lock (Locker)
             {
                 try
@@ -1008,11 +1286,17 @@ namespace GeZi
                     string path = ProfilePath(panKind, key);
                     var p = LoadRaw(path);
                     if (p == null)
-                        return;
+                        return false;
                     p.Remark = (remark ?? "").Trim();
                     WriteRaw(path, p);
+                    return true;
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    // 写盘失败后 rebuild 会从磁盘读回旧值：必须返回 false，让调用方别再报「已改为」。
+                    WriteAccountErrorLog(panKind, key, "改备注", ex);
+                    return false;
+                }
             }
         }
 
@@ -1027,7 +1311,10 @@ namespace GeZi
             foreach (PanKind k in new[] { PanKind.Quark, PanKind.Uc, PanKind.Aliyun, PanKind.Xunlei })
             {
                 try { EnsurePrimaryForKind((int)k); }
-                catch { }
+                catch
+                {
+                    // 单家网盘补标记失败不影响其余三家继续；界面读 GetPrimary 时仍会按最近使用兜底
+                }
             }
         }
 
@@ -1047,7 +1334,10 @@ namespace GeZi
                         return true;
                 }
             }
-            catch { }
+            catch
+            {
+                // 读盘失败按没有主账号处理，调用方会补一个；下次启动 EnsurePrimaryFlags 还会再校一次
+            }
             return false;
         }
 

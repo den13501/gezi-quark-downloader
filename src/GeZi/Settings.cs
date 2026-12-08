@@ -49,9 +49,13 @@ namespace GeZi
         /// <para>
         /// 🚨 2026-11-07 语义降级：设置页的**全局并发下拉已删除**，本字段不再是
         /// "当前生效并发数"，而是「四家网盘都没有单独配置时的**回落基准**」。
-        /// 唯一读取点是 <c>MainWindow.DefaultThreadsFor(PanKind)</c>，
         /// 各网盘真正生效的值走 <c>MainWindow.ThreadsFor(PanKind)</c>
-        /// （per-pan 覆盖值 → 回落本字段 → 再与各家服务端上限取 min）。
+        /// （per-pan 覆盖值 → 回落各家的硬编码默认值 → 再与各家服务端上限取 min）。
+        /// <para>
+        /// ⚠️ 2026-12-04 核实：<c>DefaultThreadsFor</c> 已经是四家硬编码默认值
+        /// （2026-11-07 那次改造的产物），**本字段现在没有任何真实读取点**，
+        /// 只剩 XmlSerializer 的兼容价值。别再照这句话去找读取点。
+        /// </para>
         /// </para>
         /// <para>
         /// ⚠️ **字段必须保留，不能删**：老 <c>GeZi.config.xml</c> 已存过该值，
@@ -66,8 +70,13 @@ namespace GeZi
         /// 速度档位（设置页「网络与下载」卡片标题右侧的三档滑块）。
         /// <para>
         /// 0 = 标准（滑块白色，单文件最多 512 条连接）<br/>
-        /// 1 = 输出（滑块金色，单文件最多 2048 条连接）<br/>
-        /// 2 = 超载（滑块红色，单文件最多 4096 条连接）
+        /// 1 = 输出（滑块金色，单文件最多 1024 条连接）<br/>
+        /// 2 = 超载（滑块红色，单文件最多 3000 条连接）
+        /// <para>
+        /// ⚠️ 2026-12-04 更正：这里原来写 2048 / 4096，与
+        /// <c>GeZi.Core.Support.SpeedTier.Ceiling</c> 的实际值（512 / 1024 / 3000）不符 ——
+        /// 2026-11-08 用户拍板 3000 后这段注释没跟着改。以 <c>SpeedTier</c> 为准。
+        /// </para>
         /// </para>
         /// <para>
         /// 🚨 语义是「**天花板**」不是「预设值」：改档位只决定用户最多能选到多少，
@@ -105,11 +114,43 @@ namespace GeZi
         /// </para>
         /// <para>用户可以自己调：设置页「机械盘连接上限」。调低更护盘，调高更快。</para>
         /// </summary>
-        public int HddMaxConcurrency { get; set; } = 128;
+        /// <summary>
+        /// 机械盘（HDD）并发上限。默认 32（2026-12-04 用户拍板，原为 128）。
+        /// <para>
+        /// 为什么 32：HDD 的瓶颈是随机寻道而不是带宽，128 路并发会让磁头来回奔波，
+        /// 实测经验值是 32 路左右到顶（≈60 MB/s），再高掉速。SSD 不受这个字段影响。
+        /// </para>
+        /// </summary>
+        public int HddMaxConcurrency { get; set; } = 32;
+
+        /// <summary>
+        /// 每个 host 最多开几条 HTTP/2 连接（默认 48，与引擎侧的既有常量一致）。
+        /// 0 表示未配置（老配置文件）—— 归一化时补默认值，不能让 0 变成「一条都不开」。
+        /// </summary>
+        public int H2MaxConnections { get; set; } = 48;
 
         public int ConcurrentTasks { get; set; } = 3;
         public string OutDir { get; set; } = "";
+        /// <summary>
+        /// 上一次因为「目录不可写」被临时降级时，用户原本选的目录。
+        /// 下次启动若它已恢复可写，就自动切回去（T03）。
+        /// </summary>
+        public string OutDirFallbackFrom { get; set; } = "";
         public bool AutoClean { get; set; } = true;
+
+
+        /// <summary>
+        /// 全场总速上限（KB/s）。0 = 不限速。
+        /// <para>
+        /// 2026-11-21 新增：用户报「开高线程下载时家里其他设备都卡」。
+        /// 那是出口带宽被吃满，不是连接数问题 —— 减连接只会降速，不会让其他设备变快。
+        /// 这里给一个显式总速上限，把下载的出口流量压到用户能接受的水平。
+        /// </para>
+        /// <para>
+        /// ⚠️ 默认 0（不限）与升级前行为完全一致，老配置反序列化缺该字段也得 0。
+        /// </para>
+        /// </summary>
+        public int MaxTotalSpeedKb { get; set; } = 0;
 
         /// <summary>
         /// 严格校验（下载完成后全量哈希比对）。默认 <c>false</c> = 快速校验：
@@ -120,6 +161,45 @@ namespace GeZi
         /// </para>
         /// </summary>
         public bool StrictVerify { get; set; } = false;
+
+        /// <summary>
+        /// 大文件一次取几条直链存进池子（≥200 MB 才生效），默认 3。
+        ///
+        /// <para>
+        /// 换链能拿到新的突发窗口（实测服务端给一条新直链的高速期只有 20~40 秒），
+        /// 但每次换链都重新取链会被夸克 <c>23018</c>「取链频率过快」风控盯上。
+        /// 一次取 N 条存池、换链时切池内下一条，就能把取链次数降到 1/N。
+        /// </para>
+        /// <para>
+        /// 设 1 或 0 = 关闭（走原来的单链自愈）。环境变量 <c>GEZI_ALT_LINKS</c> 优先于这里，
+        /// 方便临时试参数而不用改配置文件。
+        /// </para>
+        /// <para>
+        /// ⚠️ 如果服务端对同一 fid 短时间内只回同一条签名，池子建不起来（去重后不足 2 条），
+        /// 程序会自动退回单链并且**本轮不再重试** —— 不会为了凑数反复打取链接口。
+        /// </para>
+        /// </summary>
+        public int AltLinks { get; set; } = 1;
+
+        /// <summary>
+        /// 用户是否动过「链接池换链加速」开关。
+        /// <para>
+        /// 🚨 2026-12-05：链接池改成**默认关**（用户拍板）。老配置里已经被写成 3，
+        /// 不能直接当成"用户选了开"—— 所以用这个标记区分「老默认」与「用户主动开」：
+        /// 没标记的一律按关处理（AltLinks=1），用户拨开关时才置 true。
+        /// </para>
+        /// </summary>
+        public bool LinkPoolConfigured { get; set; }
+
+        /// <summary>
+        /// 走 HTTP/2 通道（默认开）。环境变量 <c>GEZI_H2=0</c> 可临时强制退回 h1 做对比。
+        ///
+        /// <para>
+        /// 2026-11-21 之前这个开关只在环境变量里，双击启动的程序永远走 h1。
+        /// 用户坚持 h2 路线，所以默认值搬进配置文件，双击即生效。
+        /// </para>
+        /// </summary>
+        public bool UseH2 { get; set; } = true;
 
         /// <summary>
         /// 【已废弃，仅保留字段兼容旧配置】「未完成」入口静音标志（2026-11-03 引入，2026-11-04 废弃）。
@@ -169,8 +249,14 @@ namespace GeZi
         public string PartsRoot { get; set; } = "";
 
         /// <summary>
-        /// 落盘方式：<b>-1 = 自动（默认）</b>，0 = 强制顺序写，1 = 强制随机写。
+        /// 落盘方式：<b>-1 = 自动</b>，0 = 顺序写，1 = 共写。
         /// 存 int 而不是枚举，理由同 ActivePanKind：将来枚举增删值不会让整份配置反序列化失败。
+        ///
+        /// <para><b>2026-11-22：顺序写已下架，产品恒走共写</b>（见
+        /// <see cref="GeZi.DownloadEngine.Storage.DiskMedia.StorageModeForPath"/>）。
+        /// 这个字段与 <see cref="StorageModeExplicit"/> 只为兼容老配置而保留：
+        /// 读到什么都原样留着，不参与任何决策，也不改用户磁盘上的旧值。</para>
+        /// <para>恢复顺序写时：把 StorageModeForPath 改回 AutoModeForPath，再恢复设置页单选。</para>
         /// <para><b>2026-10-24 起固定为 1（共写 + 16 MB 写合并）</b>，不再由用户选择。
         /// 预分配 + 多连接各写最终偏移 + 批量排序刷盘 = 没有合并阶段，
         /// 固态盘与机械盘走同一套（机械盘的寻道代价由写合并窗口压到每 16 MB 2~4 段）。</para>
@@ -188,12 +274,32 @@ namespace GeZi
         /// </para>
         /// <para>
         /// 现在序列化面上暴露的是字符串 <see cref="StorageModeText"/>，
-        /// 数字与老的枚举名都能读进来，未知值一律当作当前的固定值 1。
+        /// 数字与老的枚举名都能读进来，未知值一律当作 2（自动，按介质选）。
         /// 对外的 <see cref="StorageMode"/> 仍然是 int，调用方无需改动。
         /// </para>
         /// </summary>
         [XmlIgnore]
-        public int StorageMode { get; set; } = 1;
+        public int StorageMode { get; set; } = 2;
+
+        /// <summary>
+        /// 用户有没有**亲手点过**落盘方式（历史字段）。
+        ///
+        /// <para>2026-11-22 顺序写下架后，产品里已经没有「落盘方式」这个选项，
+        /// 本字段与 <see cref="EffectiveStorageMode"/> 都只保留给老配置兼容与将来恢复用，
+        /// <b>不再有任何代码读它做决策</b>。</para>
+        /// </summary>
+        public bool StorageModeExplicit { get; set; }
+
+        /// <summary>
+        /// 历史值：0 = 顺序写，1 = 共写，2 = 自动。
+        /// <para>2026-11-22 起产品恒走共写（<c>DiskMedia.StorageModeForPath</c>），
+        /// 本属性只留给以后恢复顺序写时使用，当前没有任何调用方。</para>
+        /// </summary>
+        [XmlIgnore]
+        public int EffectiveStorageMode
+        {
+            get { return StorageModeExplicit ? StorageMode : 2; }
+        }
 
         /// <summary>
         /// <see cref="StorageMode"/> 的序列化载体（映射到 XML 元素 <c>StorageMode</c>）。
@@ -313,6 +419,16 @@ namespace GeZi
         /// <summary>阿里云盘设备私钥（64 hex secp256k1），与 <see cref="AliyunDeviceId"/> 成对。</summary>
         public string AliyunDevicePrivateKey { get; set; } = "";
 
+        /// <summary>
+        /// 阿里云盘的账号 id（<c>/v2/user/get</c> 的 <c>user_id</c>），登录/校验成功时写入。
+        /// <para>
+        /// 用途是**账号身份**：昵称会重名、会被改，设备号换机器就变，
+        /// 只有这个 id 能稳定回答「是不是同一个人」。账号档案与续传校验都用它。
+        /// 不是秘密（公开的账号标识），明文保存。
+        /// </para>
+        /// </summary>
+        public string AliyunUserId { get; set; } = "";
+
         /// <summary>迅雷云盘的极验验证码 token（x-captcha-token），会过期，属于临时值。</summary>
         public string XunleiCaptchaToken { get; set; } = "";
 
@@ -335,6 +451,17 @@ namespace GeZi
         /// </para>
         /// </summary>
         public string XunleiWebRefreshToken { get; set; } = "";
+
+        /// <summary>
+        /// 迅雷续期**连续被服务端拒绝（HTTP 400 / invalid_grant）的次数**。
+        /// <para>
+        /// 🚨 2026-12-04（T35）：refresh_token 被吊销后，每次启动都会再试一次，
+        /// 用户看到的是「登录态无效」反复出现却永远修不好；而日志里每次都是同一条 400。
+        /// 连续 2 次 400 就认定这条吊销了，停止自动重试，明确告诉用户「必须重新扫码」。
+        /// 登录成功 / 续期成功时归零。
+        /// </para>
+        /// </summary>
+        public int XunleiRefreshFailStreak { get; set; }
 
         /// <summary>
         /// 网页登录的子账号标识（localStorage 的 <c>current_sub</c>）。
@@ -370,7 +497,7 @@ namespace GeZi
         /// <para>
         /// 为什么不用 Cookie 判断：Cookie 里的 <c>__puus</c> 约 3 小时刷新一次，
         /// 每次刷新整串都变。早先的缓存判据是 <c>_settings.Cookie == cookie</c>，
-        /// 于是「切到另一个账号再切回来」几乎必然对不上 → 每次都要起 Python 桥
+        /// 于是「切到另一个账号再切回来」几乎必然对不上 → 每次都要起 OpenSSL 桥
         /// 重新抓昵称头像（进程启动 + TLS 握手 5~6 秒）—— 这正是用户反馈
         /// 「一切换到夸克就特别慢」的主要来源。
         /// 换成稳定的 uid 之后，同一账号反复切换直接命中缓存，不再起进程。
@@ -390,7 +517,7 @@ namespace GeZi
         /// </summary>
         /// <remarks>
         /// 用来判断"账号列表里哪一行是当前账号"。
-        /// 原来是用**整串 Cookie 做字符串比较**（`acc.Cookie == _client.CookieStr`），
+        /// 原来是用**整串 Cookie 做字符串比较**（`acc.Cookie == _panAccount.Client.CookieStr`），
         /// 但运行时 Cookie 会被重建/刷新（顺序、条目都可能变），所以永远比不中 ——
         /// 表现为「正在登录的那个账号，它的『切换』按钮居然还是可点的」（用户反馈）。
         /// 存 Key 就没有这个问题：Key 是夸克返回的 uid，稳定不变。
@@ -458,7 +585,7 @@ namespace GeZi
         public long UpdateLastCheckTicks { get; set; }
 
         /// <summary>
-        /// 上次查到的最新版本号（"2.4.4"）。空/null = 目前没有待提示的更新。
+        /// 上次查到的最新版本号（"4.4.5"）。空/null = 目前没有待提示的更新。
         /// ⚠️ 存它是为了**红点能跨会话保持**：检查只在启动时做，而「关于」窗口是后来才打开的，
         ///    打开时不能再去查一次（会卡一下 UI），只能读这里。
         /// </summary>
@@ -543,7 +670,10 @@ namespace GeZi
                 if (File.Exists(portable))
                     return portable;
             }
-            catch { }
+            catch
+            {
+                // 探测便携配置失败就走下面的 IsWritable 判据，仍会选出一个可写路径
+            }
 
             // 试着真的在 exe 同目录落一个文件，确认可写
             if (Util.IsWritable(AppDomain.CurrentDomain.BaseDirectory))
@@ -554,7 +684,10 @@ namespace GeZi
             {
                 Directory.CreateDirectory(fallbackDir);
             }
-            catch { }
+            catch
+            {
+                // 建目录失败时仍返回该路径，真正写盘失败会在 Save 里记进 LastError
+            }
             return Path.Combine(fallbackDir, "GeZi.config.xml");
         }
 
@@ -581,24 +714,25 @@ namespace GeZi
             var s = new AppSettings();
             try
             {
-                if (File.Exists(FilePath))
-                {
-                    var loaded = TryReadSettings(FilePath);
-                    if (loaded != null)
-                        s = loaded;
-                }
-                else
-                {
-                    // 便携路径没文件时，兜底再看一眼 %LOCALAPPDATA%，实现两种位置互认
-                    string alt = Path.Combine(Util.GetLocalAppDataDir(), "GeZi.config.xml");
-                    var loaded = TryReadSettings(alt);
-                    if (loaded != null)
-                        s = loaded;
-                }
+                var loaded = TryReadSettings(FilePath);
+                if (loaded != null)
+                    s = loaded;
+                // 2026-12-05（用户要求）：**不再跨位置互认配置**。
+                //    原来这里在便携目录没有配置时，会去读
+                //    %LOCALAPPDATA%\鸽子下载\GeZi.config.xml。后果是：把包解压到一个**全新文件夹**，
+                //    程序却默默继承了老配置 —— 下载目录、账号、设置全是旧的，
+                //    用户以为解压出来的就是默认状态，却发现下载目录变成了旧路径。
+                //    现在：没有便携配置 = 真正的首次启动，用默认值（下载目录 = 系统「下载」鸽子下载）。
+                //    想带着老设置过去的用户，把旧的 GeZi.config.xml 复制到新目录即可。
+                //    （exe 目录不可写时 FilePath 本身就是 %LOCALAPPDATA% 那份，不影响安装版读取。）
             }
             catch (Exception ex)
             {
                 LastError = ex.Message;
+                // 🚨 2026-12-05：LastError 全项目没有任何读取方 —— 只记它等于完全静默。
+                //    读失败必须同时落一条 Detail，否则用户拷 GeZi.log 求助时看不到「配置读不出来」。
+                GeZi.FileLog.Write(GeZi.Core.Support.LogLevel.Detail,
+                    "[state] 配置文件读失败: " + ex.GetType().Name + " " + ex.Message);
                 // 主檔損毀時先將壞檔留檔，再嘗試從 .bak 復原，最後才降級為預設值。
                 TryQuarantineBrokenConfig();
                 try
@@ -609,6 +743,7 @@ namespace GeZi
                 }
                 catch
                 {
+                    // 備份檔同樣無法讀取時降級為預設值，損毀主檔已留檔
                 }
             }
 
@@ -635,9 +770,16 @@ namespace GeZi
                 s.Threads = GeZi.DownloadEngine.Planning.ChunkSplitter.MaxRealConcurrency;
             // 机械盘上限：老配置文件里没有这个字段，反序列化后是 0 —— 必须补默认值，
             // 否则会变成「机械盘 0 条连接」直接下不动。
-            if (s.HddMaxConcurrency <= 0) s.HddMaxConcurrency = 128;
+            if (s.HddMaxConcurrency <= 0) s.HddMaxConcurrency = 32;
             if (s.HddMaxConcurrency > GeZi.DownloadEngine.Planning.ChunkSplitter.MaxRealConcurrency)
                 s.HddMaxConcurrency = GeZi.DownloadEngine.Planning.ChunkSplitter.MaxRealConcurrency;
+            // 链接池默认关：没动过开关的老配置（AltLinks 可能是旧默认 3）一律按 1 处理。
+            if (!s.LinkPoolConfigured) s.AltLinks = 1;
+            if (s.AltLinks < 1) s.AltLinks = 1;
+            if (s.AltLinks > 5) s.AltLinks = 5;
+            if (s.H2MaxConnections <= 0) s.H2MaxConnections = 48;
+            if (s.H2MaxConnections > 64) s.H2MaxConnections = 64;
+            if (s.H2MaxConnections < 2) s.H2MaxConnections = 2;
             if (s.ConcurrentTasks <= 0) s.ConcurrentTasks = 3;
             // 老配置（没有 ClipboardAutoParseSet 节点）→ 按默认值「开」，
             // 而不是让 default(bool) 的 false 把功能悄悄关掉。见该属性的注释。
@@ -689,39 +831,34 @@ namespace GeZi
             if (s == null)
                 return;
 
-            string rawCookie = s.Cookie;   // 内存中始终明文，落盘前临时加密
-            // 多网盘凭证：同样「内存明文、落盘加密」，Save 后必须原样还原，
-            // 否则调用方手里的对象会被污染（下次再 Save 就会二次加密，解不回来）。
-            string rawUcCookie = s.UcCookie;
-            string rawAliToken = s.AliyunRefreshToken;
-            string rawAliAccess = s.AliyunAccessToken;
-            string rawXlToken = s.XunleiPanToken;
-            string rawXlCaptcha = s.XunleiCaptchaToken;
-            string rawXlRefresh = s.XunleiRefreshToken;
-            string rawXlWebRefresh = s.XunleiWebRefreshToken;
-            string rawAliDeviceKey = s.AliyunDevicePrivateKey;
+            // 🚨 2026-12-05（Step 6）：落盘用**副本**，绝不再临时改调用方手里的对象。
+            //    老做法是「改 s 的 9 个凭证字段 → 序列化 → finally 还原」：
+            //    ① Save 的那几十毫秒里，别的线程读 _settings.Cookie 拿到的是**密文** ——
+            //       凭证轮换会频繁触发 Save，正好撞上取链/心跳就会「登录已失效」；
+            //    ② 还原漏一个字段，内存里就永久留下密文，下次 Save 二次加密后解不回来。
+            //    现在内存对象一个字节都不动，两个问题一起消失。
+            AppSettings onDisk = CloneForSave(s);
+            onDisk.Cookie = SecretProtector.Protect(s.Cookie);
+            onDisk.UcCookie = SecretProtector.Protect(s.UcCookie);
+            onDisk.AliyunRefreshToken = SecretProtector.Protect(s.AliyunRefreshToken);
+            onDisk.AliyunAccessToken = SecretProtector.Protect(s.AliyunAccessToken);
+            onDisk.XunleiPanToken = SecretProtector.Protect(s.XunleiPanToken);
+            onDisk.XunleiCaptchaToken = SecretProtector.Protect(s.XunleiCaptchaToken);
+            onDisk.XunleiRefreshToken = SecretProtector.Protect(s.XunleiRefreshToken);
+            onDisk.XunleiWebRefreshToken = SecretProtector.Protect(s.XunleiWebRefreshToken);
+            onDisk.AliyunDevicePrivateKey = SecretProtector.Protect(s.AliyunDevicePrivateKey);
+            // 落过盘就置位：下次 Load 才能区分"用户主动关掉了"与"老配置里没这个节点"
+            // （见 ClipboardAutoParseSet 的注释）。只置副本，调用方对象保持原值。
+            onDisk.ClipboardAutoParseSet = true;
+
             string tmpPath = FilePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
-                s.Cookie = SecretProtector.Protect(rawCookie);
-                s.UcCookie = SecretProtector.Protect(rawUcCookie);
-                s.AliyunRefreshToken = SecretProtector.Protect(rawAliToken);
-                s.AliyunAccessToken = SecretProtector.Protect(rawAliAccess);
-                s.XunleiPanToken = SecretProtector.Protect(rawXlToken);
-                s.XunleiCaptchaToken = SecretProtector.Protect(rawXlCaptcha);
-                s.XunleiRefreshToken = SecretProtector.Protect(rawXlRefresh);
-                s.XunleiWebRefreshToken = SecretProtector.Protect(rawXlWebRefresh);
-                s.AliyunDevicePrivateKey = SecretProtector.Protect(rawAliDeviceKey);
-                // 落过盘就置位：下次 Load 才能区分"用户主动关掉了"与"老配置里没这个节点"
-                // （见 ClipboardAutoParseSet 的注释）。放在这里而不是各个调用点，
-                // 是为了覆盖所有写盘路径，避免漏一处就退回"默认关"。
-                s.ClipboardAutoParseSet = true;
-
                 // 先写临时文件再原子替换：避免写一半断电/异常留下半截 XML，
                 // 下次启动 Load 直接抛异常、用户设置全丢。
                 using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
-                    Ser.Serialize(fs, s);
+                    Ser.Serialize(fs, onDisk);
                     fs.Flush(true);
                 }
 
@@ -734,19 +871,29 @@ namespace GeZi
             catch (Exception ex)
             {
                 LastError = ex.Message;
-                try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+                // 🚨 2026-12-05：设置/凭证保存失败原先只写 LastError（无人读）—— 用户看到「已保存」，
+                //    重开程序却全丢。这里必须落 Detail：写盘失败、权限、磁盘满都能在日志里查到。
+                GeZi.FileLog.Write(GeZi.Core.Support.LogLevel.Detail,
+                    "[state] 设置保存失败: " + ex.GetType().Name + " " + ex.Message
+                    + " path=" + FilePath);
+                try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { /* 清理写失败留下的临时文件；原配置未被替换，失败原因已记进 Detail 日志 */ }
             }
-            finally
+        }
+
+        /// <summary>
+        /// 复制一份用于落盘的对象（XmlSerializer 往返，等同于逐字段深拷贝）。
+        /// <para>
+        /// 用序列化往返而不是手写 60 个字段：手写副本漏一个字段就是「设置保存后悄悄丢值」，
+        /// 而且每加一个设置就要记得同步两处 —— 那正是这次要消掉的坏结构。
+        /// </para>
+        /// </summary>
+        private static AppSettings CloneForSave(AppSettings s)
+        {
+            using (var ms = new MemoryStream())
             {
-                s.Cookie = rawCookie;   // 还原内存明文，调用方拿到的对象不被污染
-                s.UcCookie = rawUcCookie;
-                s.AliyunRefreshToken = rawAliToken;
-                s.AliyunAccessToken = rawAliAccess;
-                s.XunleiPanToken = rawXlToken;
-                s.XunleiCaptchaToken = rawXlCaptcha;
-                s.XunleiRefreshToken = rawXlRefresh;
-                s.XunleiWebRefreshToken = rawXlWebRefresh;
-                s.AliyunDevicePrivateKey = rawAliDeviceKey;
+                Ser.Serialize(ms, s);
+                ms.Position = 0;
+                return (AppSettings)Ser.Deserialize(ms);
             }
         }
     }

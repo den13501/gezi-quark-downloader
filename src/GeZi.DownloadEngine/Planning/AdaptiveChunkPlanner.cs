@@ -58,7 +58,28 @@ namespace GeZi.DownloadEngine.Planning
             // 真正想要的并发由调用方通过 ChunkCount/ParallelCount 传入。
             int threads = config.ChunkCount > 0 ? config.ChunkCount : 1;
 
-            List<(long Start, long End)> ranges = ChunkSplitter.Split(totalFileSize, threads);
+            // 🚨 2026-11-22：只有顺序写需要「头部快点落盘」——它的进度是按连续前缀算的。
+            //   共写不依赖连续性，传 false 就走原规则，片表与以前逐字节相同。
+            bool zoomHead = config.StorageMode == GeZi.DownloadEngine.Storage.StorageMode.Sequential;
+
+            // 🚨 2026-11-22：顺序写要把片长压到「窗口 ÷ 并发」以内，否则 spinner
+            //   在飞字节会撑爆内存重排窗口，超出的连接全卡在背压里（实测 512 路只有
+            //   40 路真正在跑，1.47 MB/s）。窗口优先用调用方算好的那个值（Fusion 在
+            //   BuildOptions 里已经按并发定档），拿不到时退到同一个纯函数，两处公式一致。
+            long seqMaxSegBytes = 0;
+            // 2026-11-22：分片落盘（SequentialFragmentMerge）没有重排窗口，片长不需要被窗口约束 ——
+            //   那边的上限是「未合并字节」，只拦跑得太靠前的写入方，不冻全队。
+            //   这里保留旧实现的约束（SequentialFileStorage 仍然靠窗口吃饭），保证回退可用。
+            if (zoomHead && !config.SequentialFragmentMerge)
+            {
+                long window = config.SequentialWindowBytes;
+                if (window <= 0)
+                    window = GeZi.Core.Support.DownloadSizing.SequentialWindowBytes(threads);
+                int conn = threads > 0 ? threads : 1;
+                seqMaxSegBytes = window / conn;
+            }
+
+            List<(long Start, long End)> ranges = ChunkSplitter.Split(totalFileSize, threads, zoomHead, seqMaxSegBytes);
 
             if (ranges.Count == 0)
             {

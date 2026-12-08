@@ -56,7 +56,20 @@ namespace GeZi.Core.Support
         private static readonly Regex QuerySecret = new Regex(
             @"(?<![A-Za-z0-9])" +
             @"(?<name>Signature|sign|st|auth_key|authkey|token|access_token|refresh_token|" +
-            @"pan_token|__puus|__pus|ckey|expires_key|e)[=:](?<value>[^&\s""'<>]{4,})",
+            @"pan_token|__puus|__pus|ckey|expires_key)[=:](?<value>[^&\s""'<>]{4,})",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        // ---- 单字母参数 e：只在查询串语境里算参数（前面必须是 ? 或 &） ----
+        //
+        // 🚨 2026-11-22 修的真 bug：原来把裸 `e` 混在上面的名字表里，于是
+        // `E:\CUSTOM\重力异想世界 重制版.part1.rar` 被当成
+        // 「参数名 E + 分隔符 : + 值 \CUSTOM\重力异想世界」→ 打码成 `E=\CUS***`。
+        // 后果不是「看着别扭」：日志里**每一个盘符路径**都会被吃掉一段，
+        // 排查时看到的是 `未能找到路径“E=\CUS*** 重制版.part1.rar”的一部分`，
+        // 真实路径全丢了 —— 实测就是这样误导了一整轮分析。
+        // 盘符后面跟的一定是 `\` 或 `/`，而真正的 e 参数一定跟着 `?` 或 `&`。
+        private static readonly Regex QueryExpirySecret = new Regex(
+            @"(?<=[?&])e=(?<value>[^&\s""'<>]{4,})",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         // ---- 请求头 / Cookie 串：Key: value 或 Key=value ----
@@ -86,6 +99,8 @@ namespace GeZi.Core.Support
                 string v = m.Groups["value"].Value;
                 return m.Groups["name"].Value + "=" + MaskValue(v);
             });
+
+            s = QueryExpirySecret.Replace(s, m => "e=" + MaskValue(m.Groups["value"].Value));
 
             s = HeaderSecret.Replace(s, m =>
             {

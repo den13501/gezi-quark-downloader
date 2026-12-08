@@ -97,7 +97,10 @@ namespace GeZi
                         return;
                 }
             }
-            catch { }
+            catch
+            {
+                // 持久化冷却读失败只影响跨重启的那 10 分钟，同一次运行里下一行仍用 _xunleiAutoRenewLastTry 做 30 秒去重，不会连着换两次 token。
+            }
             if (now - _xunleiAutoRenewLastTry < XunleiAutoRenewDebounce)
                 return;
 
@@ -187,7 +190,7 @@ namespace GeZi
                     if (valid)
                     {
                         renewed = true;
-                        if (_activeKind == PanKind.Xunlei)
+                        if (_panAccount.ActiveKind == PanKind.Xunlei)
                         {
                             // 当前账号就是迅雷 → 走完整落地：重建 provider、刷新容量与列表。
                             // probe 只是用来验证新令牌，落地会另建一个 provider，这里弃掉。
@@ -201,15 +204,16 @@ namespace GeZi
                             PrewarmProvider(PanKind.Xunlei, probe);
                         }
 
-                        _panLive[PanKind.Xunlei] = true;
-                        _panNick[PanKind.Xunlei] = newNick;
+                        _panAccount.PanLive[PanKind.Xunlei] = true;
+                        _panAccount.PanNeedRenew.Remove(PanKind.Xunlei);
+                        _panAccount.PanNick[PanKind.Xunlei] = newNick;
                         // 续期成功 → 清掉跨重启冷却标记。
                         try { _settings.XunleiRenewFailedTicks = 0; SettingsStore.Save(_settings); } catch { }
                         Log(UiText.Get("String.Code.MainWindow.XunleiRenew.3cd34a7763"));
                     }
                     else
                     {
-                        try { probe.Dispose(); } catch { }
+                        try { probe.Dispose(); } catch { /* 续期后仍无效的分支在退出前释放临时 provider；Dispose 失败只是晚到 GC，没有状态需要回滚。 */ }
                         Log(UiText.Get("String.Code.MainWindow.XunleiRenew.3fe6061e01") + probe.LastError);
                     }
                 }
@@ -228,7 +232,7 @@ namespace GeZi
                 _xunleiAutoRenewBlockedUntil = DateTime.UtcNow + XunleiAutoRenewCooldown;
                 // 失败时刻落盘，重启后仍在冷却期内直接跳过，不再白耗 refresh_token。
                 try { _settings.XunleiRenewFailedTicks = DateTime.UtcNow.Ticks; SettingsStore.Save(_settings); } catch { }
-                _panLive[PanKind.Xunlei] = false;
+                _panAccount.PanLive[PanKind.Xunlei] = false;
                 Log(UiText.Get("String.Code.MainWindow.XunleiRenew.9531abab1a")
                     + (int)XunleiAutoRenewCooldown.TotalMinutes
                     + UiText.Get("String.Code.MainWindow.XunleiRenew.3651abd399"));

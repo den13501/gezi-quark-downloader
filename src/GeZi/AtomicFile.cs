@@ -41,7 +41,7 @@ namespace GeZi
             }
             catch
             {
-                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { /* 清理失敗只留下暫存檔殘片，不影響原檔與拋出例外 */ }
                 throw;
             }
         }

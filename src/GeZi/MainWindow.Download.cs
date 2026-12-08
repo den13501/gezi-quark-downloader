@@ -1,4 +1,4 @@
-// GeZi —— 多网盘下载器 (Multi-cloud downloader)
+﻿// GeZi —— 多网盘下载器 (Multi-cloud downloader)
 // Copyright (C) 2026  Yi Yuan
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as published by
@@ -36,6 +36,7 @@ using System.Windows.Media.Imaging;   // RenderTargetBitmap（主题切换的双
 using System.Windows.Threading;
 using GeZi.Core.Api;
 using GeZi.DownloadEngine;
+using GeZi.DownloadEngine.Planning;
 using GeZi.Core.Models;
 using GeZi.Core.Support;
 using GeZi.Services;
@@ -63,49 +64,85 @@ namespace GeZi
     {
 
         /// <summary>取当前账号网盘里这些文件的直链。</summary>
+        /// <summary>取当前账号网盘里这些文件的直链。</summary>
         private async Task<IReadOnlyList<DownloadLink>> OwnLinksAsync(IList<PanFileEntry> files)
         {
             if (files == null || files.Count == 0)
                 return new List<DownloadLink>();
 
-            if (OwnIsQuarkLike)
-            {
-                var fids = new List<string>(files.Count);
-                foreach (var f in files)
-                    fids.Add(f.Fid);
-                return await _client.GetDownloadAsync(fids).ConfigureAwait(true);
-            }
+            var targets = new List<LinkTarget>(files.Count);
+            foreach (var f in files)
+                targets.Add(new LinkTarget { Fid = f.Fid, Token = f.Token ?? "", Name = f.Name ?? "" });
 
-            if (_ownProvider == null)
+            if (OwnIsQuarkLike)
+                return await LinkFetchGateway.FetchQuarkOwnAsync(_panAccount.Client, targets).ConfigureAwait(true);
+
+            if (_panAccount.OwnProvider == null)
                 throw new InvalidOperationException(ActivePanDisplayName + UiText.Get("String.Code.MainWindow.Download.2e6434d1e5"));
-            var links = await _ownProvider.GetOwnDownloadLinksAsync(files).ConfigureAwait(true);
+            var links = await LinkFetchGateway
+                .FetchProviderOwnAsync(_panAccount.OwnProvider, targets).ConfigureAwait(true);
             PersistProviderToken();      // 同上：取直链同样会走换 token
             return links;
         }
 
+
+
+        /// <summary>
+        /// 内存日志队列上限（2026-12-04，针对「内存占用过高」）。
+        /// <para>
+        /// 🚨 队列消费端每轮最多取 500 条，而下载 worker 可能每秒产生上千条
+        /// （分片级日志），生产快于消费就会无界堆积 —— 一条 LogLine 含完整文本，
+        /// 几十万条就是几百 MB。满了直接丢新行并在下一次入队时提示一次，
+        /// 磁盘上的 GeZi.log 仍完整（诊断包不受影响）。
+        /// </para>
+        /// </summary>
+        private const int MaxQueuedLogLines = 20000;
 
         private void EnqueueLog(string msg, bool detail)
         {
             try
             {
                 string text = DateTime.Now.ToString("HH:mm:ss") + "  " + msg;
+                // 诊断级：引擎的分片级噪音 —— 连「详细」视图都不显示，只落盘进诊断包。
+                bool summaryLine = msg != null && msg.StartsWith(UiText.Get("String.Code.MainWindow.Download.9d5296f443"), StringComparison.Ordinal);
+                LogLevel level = summaryLine ? LogLevel.Trace : LogClassify.Of(msg, detail);
+                bool trace = level == LogLevel.Trace;
+
+                // 🚨🚨 2026-12-05：**先落盘，再判队列容量**。
+                //   原来 `_logQueue.Count >= MaxQueuedLogLines` 会提前 return，
+                //   连 FileLog.Write 都跳过 —— 于是 GeZi.log 号称「全量」实际会缺行，
+                //   而诊断包读的是内存 _logAll，看起来反而更全。
+                //   界面可以丢行（防止内存堆积），磁盘一行都不能少。
+                FileLog.Write(level, text);
+
+                if (_logQueue.Count >= MaxQueuedLogLines)
+                {
+                    // 只提示一次：再入队一条「已丢弃」反而会继续撑大队列。
+                    if (Interlocked.Exchange(ref _logQueueOverflowNotified, 1) == 0)
+                    {
+                        _logQueue.Enqueue(new LogLine
+                        {
+                            Text = DateTime.Now.ToString("HH:mm:ss") + UiText.Get("String.Code.MainWindow.Download.1e8216e3f3")
+                                + UiText.Get("String.Code.MainWindow.Download.c878bfe465"),
+                            Detail = false,
+                            Trace = false,
+                        });
+                    }
+                    return;
+                }
+
                 _logQueue.Enqueue(new LogLine
                 {
                     Text = text,
                     Detail = detail,
+                    Trace = trace,
                 });
-                // 2026-10-26 用户诉求「日志与下载记录持久化，退出重进不丢」：
-                // 下载记录/解析历史本来就在 GeZi.state.json 里，只有运行日志是纯内存的。
-                // 这里同步追加到 GeZi.log（内部加锁，失败静默 —— 写日志绝不能影响下载）。
-                //
-                // 🚨 2026-11-07 落盘前**必须脱敏**：GeZi.log 是用户会主动发给别人求助的文件，
-                //    而直链查询串里带 CDN 签名（阿里 Signature=、夸克/UC sign=、迅雷 auth_key=），
-                //    拿到的人在有效期内能直接下别人的文件。
-                //    ⚠️ 只有落盘这一路脱敏，**界面 LogBox 保留原文** ——
-                //       界面上看到的确切内容用户自己负责，而文件会离开这台机器。
-                LogStore.Append(LogRedactor.Redact((detail ? UiText.Get("String.Code.MainWindow.Download.8e19757444") : "") + text));
             }
-            catch { }
+            catch
+            {
+                // 落盘一路由 FileLog.Write 自己兜底；这里吞的是分级/入队异常，
+                // 该行界面日志会丢，下载主流程不受影响。
+            }
         }
 
 
@@ -154,14 +191,17 @@ namespace GeZi
                     _enqueueBusyBtn.IsHitTestVisible = false;
                 }
             }
-            catch { }
+            catch
+            {
+                // LogDetail 走 EnqueueLog 自带 try/catch 不会抛，所以 _enqueueCts.Cancel 一定执行；按钮文案只是即时反馈，EndEnqueueAsync 收尾时还会再还原。
+            }
         }
 
 
         /// <summary>退出「入队中」态：清掉取消源并把按钮还原（保证至少显示 MinBusyMs）。</summary>
         private async Task EndEnqueueAsync(Button btn, long startedTicks)
         {
-            try { _enqueueCts?.Dispose(); } catch { }
+            try { _enqueueCts?.Dispose(); } catch { /* CancellationTokenSource.Dispose 失败只意味着内部计时器/等待句柄晚一点回收；下一行无条件清空 _enqueueCts，入队状态照常退出。 */ }
             _enqueueCts = null;
             _enqueueBusyBtn = null;
             await EndBusyAsync(btn, startedTicks);
@@ -178,7 +218,10 @@ namespace GeZi
                 LinkBox.Clear();
                 LinkBox.Focus();   // 清空后把焦点还回去，方便直接粘贴下一条
             }
-            catch { }
+            catch
+            {
+                // 清空只动输入框本身，失败时框里还是原文、用户可自行删；按钮与解析状态都不依赖这一步。
+            }
         }
 
 
@@ -285,8 +328,8 @@ namespace GeZi
         /// <summary>取一页目录（分享模式 / 网盘模式走各自接口）。</summary>
         private Task<QuarkClient.DirPage> FetchDirPageAsync(string fid, int page)
         {
-            // 「我的网盘」永远走**当前账号**的接口（夸克/UC 用 _client 自带 Kind，
-            // 阿里/迅雷用 _ownProvider —— 统一由 OwnListDirPageAsync 分派），
+            // 「我的网盘」永远走**当前账号**的接口（夸克/UC 用 _panAccount.Client 自带 Kind，
+            // 阿里/迅雷用 _panAccount.OwnProvider —— 统一由 OwnListDirPageAsync 分派），
             // 与当前解析的分享属于哪家无关。必须放在 UsesProvider 判断之前，
             // 否则解析过 UC 分享后切到「我的网盘」会跑到分享接口上去。
             if (!ShareMode)
@@ -298,7 +341,7 @@ namespace GeZi
             if (UsesProvider)
                 return FetchOtherPanDirPageAsync(fid, page);
 
-            return ShareClient.ShareDetailPageAsync(_pwdId, _stoken, fid, page);
+            return ShareClient.ShareDetailPageAsync(_share.PwdId, _share.Stoken, fid, page);
         }
 
 
@@ -309,10 +352,10 @@ namespace GeZi
             if (page > 1)
                 return one;     // 已经把整份目录取回来了，没有第二页
 
-            if (_panProvider == null || _panShareRef == null)
+            if (_share.Provider == null || _share.ShareRef == null)
                 throw new InvalidOperationException(UiText.Get("String.Code.MainWindow.Download.43a4f8182e"));
 
-            var entries = await _panProvider.ListShareAsync(_panShareRef, fid)
+            var entries = await _share.Provider.ListShareAsync(_share.ShareRef, fid)
                 .ConfigureAwait(false);
 
             // 字段搬运统一走 Core 的 PanEntryMapper（可被自测覆盖）
@@ -376,7 +419,7 @@ namespace GeZi
             }
             else
             {
-                items = await ShareClient.ShareDetailAsync(_pwdId, _stoken, fid);
+                items = await ShareClient.ShareDetailAsync(_share.PwdId, _share.Stoken, fid);
             }
 
             long sum = 0;
@@ -567,7 +610,15 @@ namespace GeZi
                 Title = UiText.Get("String.Code.MainWindow.Download.07727b9b12"),
             };
             // 统一弹窗外观（背景 / 字体 / 尺寸习惯），不再裸用系统默认样式
-            DialogChrome.StyleWindow(win, 700, 520);
+            // 2026-12-06（用户要求）：与续传弹窗同一套尺寸逻辑 —— 不再用 700×520 的
+            // 大窗，收到 560，高度固定 460（列表吃剩余空间并自己滚动）。
+            win.ResizeMode = ResizeMode.NoResize;
+            DialogChrome.StyleWindow(win, 560, 460);
+            // 2026-12-06（用户要求）：去掉「外面一层灰包着里面一层白」。
+            // 弹窗底色改成和内容同一层 Surface，列表不再套卡片 ——
+            // 整窗一色，分区靠行的悬停/勾选反馈、隔线和间距，而不靠两层色块。
+            win.SetResourceReference(Window.BackgroundProperty, "SurfaceBrush");
+            DialogChrome.SetWindowSurface(win, "SurfaceBrush", "SurfaceBrush");
 
             var root = DialogChrome.DialogRoot();
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });   // 标题
@@ -593,18 +644,18 @@ namespace GeZi
             // 与其他弹窗的 Hint 同一档灰（原来是三级灰，12px 在浅底上偏虚）
             var hintFg = TryFindResource("TextSecondaryBrush") as Brush;
             if (hintFg != null) head.Foreground = hintFg;
-            head.Inlines.Add(new Run(string.Format(UiText.Get("String.Code.MainWindow.Download.ab2b727843"), items.Count)) { FontWeight = FontWeights.SemiBold });
-            head.Inlines.Add(new Run(UiText.Get("String.Code.MainWindow.Download.6c03816a03")));
-            var hintWarn = new Run(UiText.Get("String.Code.MainWindow.Download.c320bbea8c"));
-            var hintWarnBrush = TryFindResource("DangerBrush") as Brush;
-            if (hintWarnBrush != null) hintWarn.Foreground = hintWarnBrush;
-            head.Inlines.Add(hintWarn);
-            // 🚨 必须告诉用户链接会过期（2026-10-30）。
-            //    导出之后我们就不再管这些链接了，用户若过一阵才粘进 aria2，拿到的就是死链，
-            //    只会以为「这软件导出的链接是坏的」。服务端有效期取全局唯一来源。
-            head.Inlines.Add(new Run(string.Format(
-                UiText.Get("String.Code.MainWindow.Download.95b5539fe9"),
+            // 2026-12-06（用户要求）：这里原来用红字标「后三者自带 UA 与 Cookie」，
+            // 但红色在这个位置只表示“确认危险”，用来提醒信息只会像报错。
+            // 现在一律用二级灰，重点靠句子结构而不是颜色：能做什么 → 怎么用 → 有什么前提。
+            // 2026-12-06（用户要求）：上方文字太多。
+            // 一眼需要的只有三件：几个文件、选中的格式怎么用、链接多久过期。
+            // 其余细节能省就省 —— 用户明确说不要在上方堆文字，也不要悬浮提示。
+            head.Inlines.Add(new Run(string.Format(UiText.Get("String.Code.MainWindow.Download.ec1862d029"), items.Count)) { FontWeight = FontWeights.SemiBold });
+            head.Inlines.Add(new Run(UiText.Get("String.Code.MainWindow.Download.6fa9666719")));
+            head.Inlines.Add(new Run(string.Format(UiText.Get("String.Code.MainWindow.Download.d302ceb334"),
                 GeZi.Core.Support.LinkLifetime.ServerSeconds / 60)));
+            // 2026-12-06（用户要求）：不要 ToolTip —— 上一版把细节塞进悬浮提示，
+            // 结果就是一条横跨半个屏幕的小黑框；一句话说不清的就不说。
             if (noUrlCount > 0)
                 head.Inlines.Add(new Run(string.Format(UiText.Get("String.Code.MainWindow.Download.c3efa0f630"), noUrlCount)));
 
@@ -671,13 +722,9 @@ namespace GeZi
             // ⚠️ 这里用的是**本地值**：WPF 里本地值优先级高于样式触发器，
             //    所以 FileTabItem 那个「选中变主色」的触发器不会把红色覆盖掉 ——
             //    正是我们要的（这几个页签任何状态下都是红的）。
-            var warnBrush = TryFindResource("DangerBrush") as Brush;
-            if (warnBrush != null)
-            {
-                tabCurl.Foreground = warnBrush;
-                tabAria.Foreground = warnBrush;
-                tabMotrix.Foreground = warnBrush;
-            }
+            // 2026-12-06（用户要求）：两个分段标签不再染红。
+            // 红色在全站只用于破坏性操作；这里只是“这种格式会带凭证”，
+            // 属于提醒不是警告，上面那句灰字已经说清楚。
             // 分段控件容器：凹陷底 + 3px 内边距；滑块是容器内第一个子元素（垫底）
             var tabBar = new StackPanel { Orientation = Orientation.Horizontal };
             var segGrid = new Grid();
@@ -710,10 +757,10 @@ namespace GeZi
             tabBar.Children.Add(tabMotrix);
 
             // 互斥 + 默认选中「纯直链」（原首位按钮的位置）
-            LinkExporter.Format chosen = LinkExporter.Format.Labeled;
+            LinkExporter.Format chosen = LinkExporter.Format.PlainUrls;
             Action syncTabs = () =>
             {
-                tabPlain.IsChecked = chosen == LinkExporter.Format.Labeled;
+                tabPlain.IsChecked = chosen == LinkExporter.Format.PlainUrls;
                 tabCurl.IsChecked = chosen == LinkExporter.Format.Curl;
                 tabAria.IsChecked = chosen == LinkExporter.Format.Aria2;
                 tabMotrix.IsChecked = chosen == LinkExporter.Format.MotrixGui;
@@ -743,27 +790,41 @@ namespace GeZi
                 hintBusy.Visibility = Visibility.Collapsed;
                 head.Visibility = Visibility.Visible;
             };
-            tabPlain.Click += (s, e) => { _ = switchTo(LinkExporter.Format.Labeled, UiText.Get("String.Code.MainWindow.Download.7e948b3bba")); };
+            tabPlain.Click += (s, e) => { _ = switchTo(LinkExporter.Format.PlainUrls, UiText.Get("String.Code.MainWindow.Download.7e948b3bba")); };
             tabCurl.Click += (s, e) => { _ = switchTo(LinkExporter.Format.Curl, UiText.Get("String.Code.MainWindow.Download.8516bcb8cb")); };
             tabAria.Click += (s, e) => { _ = switchTo(LinkExporter.Format.Aria2, UiText.Get("String.Code.MainWindow.Download.5ca576e248")); };
             tabMotrix.Click += (s, e) => { _ = switchTo(LinkExporter.Format.MotrixGui, UiText.Get("String.Code.MainWindow.Download.6faa405388")); };
             syncTabs();
 
-            var list = DialogChrome.StyledList();
-            list.FontSize = 12.5;
-            list.SelectionMode = SelectionMode.Extended;
-            list.Padding = new Thickness(4, 5, 4, 5);
-            var itemStyle = TryFindResource("DialogListItem") as Style;
-            if (itemStyle != null) list.ItemContainerStyle = itemStyle;
+            // 2026-12-06（用户要求）：这里只是「要导出的文件清单」，不是选择列表。
+            // 用 ItemsControl 而不是 ListBox —— 点上去没有选中高亮、不抢焦点、不能用键盘上下选，
+            // 语义上就是一段只读内容。
+            var list = new ItemsControl
+            {
+                FontSize = 12.5,
+                Padding = new Thickness(4, 4, 4, 4),
+                Background = Brushes.Transparent,
+            };
             // 列表项分两级显示（符合整体 UI 的层次语言）：
             //   路径（含末尾的 \）= 三级文字色，弱化
             //   文件名           = 一级文字色，主体
             // 一整行同色同字重的「路径 \ 文件名」太朴素，是用户说"不符合 UI"的那处。
             var pathBrush = TryFindResource("TextTertiaryBrush") as Brush;
             var nameBrush = TryFindResource("TextPrimaryBrush") as Brush;
+            int seq = 0;
             foreach (var it in items)
             {
-                var row = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis };
+                seq++;
+                var row = new TextBlock
+                {
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    Margin = new Thickness(4, 6, 4, 6),
+                };
+                // 2026-12-06（用户要求）：左侧加序号 —— 导出后是多行文本，
+                // 有编号才能和界面上的清单一条条对上。
+                var seqRun = new Run(seq.ToString() + ". ");
+                if (pathBrush != null) seqRun.Foreground = pathBrush;
+                row.Inlines.Add(seqRun);
                 if (!string.IsNullOrEmpty(it.RelDir) && pathBrush != null)
                 {
                     row.Inlines.Add(new Run(it.RelDir + " \\ ") { Foreground = pathBrush });
@@ -781,11 +842,18 @@ namespace GeZi
             Grid.SetRow(segHost, 0);
             contentArea.Children.Add(segHost);
 
-            var listCard = DialogChrome.Card(list);
-            // 列表自带内边距（Padding 4,5），卡片不再重复缩进，保持贴边观感
-            listCard.Padding = new Thickness(0);
-            Grid.SetRow(listCard, 1);
-            contentArea.Children.Add(listCard);
+            // 2026-12-06（用户要求）：列表不再套在白卡里。
+            // 整窗一色之后，卡片的圆角与边框只会在底色上再画一层轮廓，反而显脏。
+            var listScroller = new ScrollViewer
+            {
+                Content = list,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Focusable = false,
+                Background = Brushes.Transparent,
+            };
+            Grid.SetRow(listScroller, 1);
+            contentArea.Children.Add(listScroller);
 
             Grid.SetRow(contentArea, 2);
             root.Children.Add(contentArea);
@@ -799,21 +867,42 @@ namespace GeZi
             copyAll.MinWidth = 126;
             dlBtn.MinWidth = 126;
             close.MinWidth = 90;
-            var btns = DialogChrome.ButtonRow(copyAll, dlBtn, close);
-            // 与列表卡留出明显的间距，避免"按钮压在列表上"（用户反馈「别和这些按钮重叠」）
-            btns.Margin = new Thickness(0, 16, 0, 0);
-            Grid.SetRow(btns, 3);
-            root.Children.Add(btns);
+            // 2026-12-06（用户要求）：与续传弹窗同一套底部排布。
+            //   「下载文件」是另一条主线任务，靠左；「关闭」是取消类，紧挨主按钮；
+            //   「导出直链」贴最右 —— 这是一个弹窗里唯一的实心主按钮。
+            var btns = new Grid();
+            btns.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            btns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            btns.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            btns.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            Grid.SetColumn(dlBtn, 0);
+            btns.Children.Add(dlBtn);
+
+            close.Margin = new Thickness(0, 0, 8, 0);
+            Grid.SetColumn(close, 2);
+            btns.Children.Add(close);
+
+            Grid.SetColumn(copyAll, 3);
+            btns.Children.Add(copyAll);
+
+            var footer = new StackPanel { Margin = new Thickness(0, 16, 0, 0) };
+            var footerDivider = new Border { Height = 1, Margin = new Thickness(0, 0, 0, 14) };
+            footerDivider.SetResourceReference(Border.BackgroundProperty, "BorderBrushSoft");
+            footer.Children.Add(footerDivider);
+            footer.Children.Add(btns);
+            Grid.SetRow(footer, 3);
+            root.Children.Add(footer);
 
             win.Content = root;
 
             // 导出动作只在这里发生：读页签当前选中的种类。
             copyAll.Click += (s, e) => ExportLinksFromDialog(win, items, chosen);
-            dlBtn.Click += (s, e) =>
+            dlBtn.Click += async (s, e) =>
             {
                 win.Close();
                 // 直接复用已取到的链接入队（避免二次取链）
-                StartDownloadFromItems(items);
+                await StartDownloadFromItems(items);
             };
             close.Click += (s, e) => win.Close();
 
@@ -830,7 +919,7 @@ namespace GeZi
         private void ExportLinksFromDialog(Window owner, List<DownloadItem> items,
             LinkExporter.Format format)
         {
-            if (!IsLoggedInAny && _panProvider == null) { NoticeNeedLogin(UiText.Get("String.Code.MainWindow.Download.f552b321ac")); return; }
+            if (!IsLoggedInAny && _share.Provider == null) { NoticeNeedLogin(UiText.Get("String.Code.MainWindow.Download.f552b321ac")); return; }
 
             var list = new List<LinkExporter.Item>();
             int skipped = 0;
@@ -887,8 +976,8 @@ namespace GeZi
         /// 按**文件大小比例**把总连接预算分给这一批任务，返回与入参等长的线程数数组。
         /// </summary>
         /// <param name="kind">
-        /// 这一批任务来自哪家网盘。**必须传任务的真实来源**（分享看 <c>_panKind</c>、
-        /// 我的网盘看 <c>_activeKind</c>，统一走 <see cref="DownloadPanKind"/>），
+        /// 这一批任务来自哪家网盘。**必须传任务的真实来源**（分享看 <c>_share.Kind</c>、
+        /// 我的网盘看 <c>_panAccount.ActiveKind</c>，统一走 <see cref="DownloadPanKind"/>），
         /// 不能传「当前登录账号」。
         /// </param>
         /// <remarks>
@@ -938,7 +1027,7 @@ namespace GeZi
                 budget > 0 ? budget : DownloadConnBudget,
                 MinThreadsPerFile,
                 // 同时最多跑几个 —— 预算约束的是"同时并发"的量级，不是整批的账面总和
-                Math.Max(1, _settings.ConcurrentTasks));
+                EffectiveConcurrentTasks());
         }
 
 
@@ -1028,10 +1117,13 @@ namespace GeZi
         /// 用**已取到的链接**直接建任务入队（不再重新取链）。
         /// 给「获取直链」对话框的「下载这些文件」按钮用。
         /// </summary>
-        private void StartDownloadFromItems(List<DownloadItem> items)
+        private async Task StartDownloadFromItems(List<DownloadItem> items)
         {
-            // 🚨 归属判定必须用 DownloadPanKind（分享看 _panKind、我的网盘看 _activeKind）。
-            // 以前这里直接用 _panKind，而 _panKind **只在「解析分享」时被赋值**，
+            // 2026-12-05：这一批用的策略在**入口取一次**，之后不再读可变的 _settings ——
+            // 否则用户在这批跑到一半时改设置，同一条链上会混用两版值。
+            DownloadPolicy policy = UiPolicy;
+            // 🚨 归属判定必须用 DownloadPanKind（分享看 _share.Kind、我的网盘看 _panAccount.ActiveKind）。
+            // 以前这里直接用 _share.Kind，而 _share.Kind **只在「解析分享」时被赋值**，
             // 「我的网盘」路径从不赋值 ⇒ 恒等于初值 Quark。三个后果：
             //   ① 任务分组全归「夸克」；
             //   ② 迅雷拿夸克的 0（不限流）→ 256 并发 → 大面积 503 失败；
@@ -1055,16 +1147,28 @@ namespace GeZi
                 jobs.Add(new DownloadJob
                 {
                     Name = item.Name, Url = item.Url, Dest = dest,
+                    // 链龄起点：排队太久时引擎会在开跑前主动换链（见 UrlIssuedUtc 的注释）。
+                    UrlIssuedUtc = DateTime.UtcNow,
+                    // T71：链自身声明的过期时刻（夸克/UC 300 秒、阿里 4 小时、迅雷随分享方）。
+                    // 引擎有它就不用固定 TTL 猜，阿里任务不会再每 4 分钟白换一次链。
+                    UrlExpiresUnix = LinkQuality.ExpiresUnix(item.Url),
                     // 非夸克网盘用签名直链，不带夸克 Cookie（避免把夸克登录态发给别家 CDN）
                     Cookie = DownloadCookie,
+                    // 🚨 2026-11-22：会话续期后（__puus 约 3 小时一换）让下载请求跟着用新 Cookie，
+                    //   否则「换链成功、下载一直 401」——长任务必然踩到。
+                    //   回调在账号被切走时会返回 null（引擎退回上面的快照），不会串到别人名下。
+                    CookieProvider = () => LiveCookieFor(srcKind, item.AccountKey),
                     Referer = OwnDownloadReferer,
                     UserAgent = OwnDownloadUserAgent,
                     Origin = OwnDownloadOrigin,
                     UseOpenSsl = OwnDownloadUseOpenSsl,
-                    // 按「本任务来自哪家网盘」限流，不能按 _activeKind（当前登录账号）：
-                    // 登录夸克却解析 UC 分享时 _activeKind 仍是 Quark，UC 的 256 上限会失效；
+                    UseH2 = GeZi.DownloadEngine.Models.H2Switch.Enabled,
+                    // 按「本任务来自哪家网盘」限流，不能按 _panAccount.ActiveKind（当前登录账号）：
+                    // 登录夸克却解析 UC 分享时 _panAccount.ActiveKind 仍是 Quark，UC 的 256 上限会失效；
                     // 迅雷更危险 —— 32 条就大面积 503，按夸克（不限）跑必然失败。
                     MaxParallelCount = ThreadsFor(srcKind),
+                    // 全场总速上限（0 = 不限）：用户报「全家网络卡」时靠它压住出口带宽。
+                    MaxTotalSpeedBytes = TotalSpeedCapBytes,
                     // 慢连接的绝对下限也按网盘分档（见 SlowFloorFor 的注释）：
                     // 阿里/UC 单 IP 总配额低，用夸克的 16KB/s 会把全部连接误判成慢。
                     SlowFloorBps = SlowFloorFor(srcKind),
@@ -1072,26 +1176,28 @@ namespace GeZi
                     PanKind = (int)srcKind,
                     // 🚨 2026-11-14：快速校验开关（设置页「严格校验」默认关）。
                     //   true = 全量哈希/抽样；false = 只做分片覆盖+长度，收尾毫秒级。
-                    StrictVerify = _settings.StrictVerify,
+                    StrictVerify = policy.StrictVerify,
                     ExtraHeaders = DownloadExtraHeadersFor(srcKind),
                     Threads = i < alloc.Length ? alloc[i] : ThreadsFor(srcKind),
                     Md5 = item.Md5, Sha1 = item.Sha1, Sha256 = item.Sha256,
                     // 写入方式统一取设置页的全局值（原来靠下载区的「边下边播」勾选框，
                     // 与设置页重复且容易误导，已移除该勾选框）。
-                    PartsRoot = string.IsNullOrWhiteSpace(_settings.PartsRoot) ? null : _settings.PartsRoot,
+                    PartsRoot = string.IsNullOrWhiteSpace(policy.PartsRoot) ? null : policy.PartsRoot,
                     // 2026-11-04：源文件指纹，写进 .geziresume，防止「同一路径换成另一个源文件」时串进度。
                     SourceKey = BuildSourceKey(item.Size, (int)srcKind, item.Fid),
                     LinkRefresher = ct => RefreshLinkAsync(item, ct),
+                    AlternateUrls = await ResolveAlternateUrlsAsync(item, CancellationToken.None).ConfigureAwait(true),
+                    AlternateUrlsRefresher = c => ResolveAlternateUrlsAsync(item, c),
                     // 免转存（从分享直接取链）→ 续传取不到新链，失败文案别承诺"可续传"
                     ResumeCannotRefresh = item.FromShare,
                     Pending = new PendingInfo
                     {
-                        PwdId = _pwdId, Stoken = _stoken, Passcode = item.Passcode,
+                        PwdId = _share.PwdId, Stoken = _share.Stoken, Passcode = item.Passcode,
                         Fid = item.Fid, Token = item.Token, FromShare = item.FromShare,
                         // 🚨 2026-11-03：把「原始分享链接」和「转存后 fid」也带进续传记录。
                         //   链接是百分百兜底（PwdId 丢了还能重解析），
                         //   SavedFid 决定取链该用哪个 fid（转存后文件在网盘里）。
-                        ShareUrl = item.ShareUrl ?? _shareUrl,
+                        ShareUrl = item.ShareUrl ?? _share.ShareUrl,
                         SavedFid = item.SavedFid,
                         RelDir = item.RelDir ?? "", Dest = dest, Size = item.Size,
                         Md5 = item.Md5, Sha1 = item.Sha1, Sha256 = item.Sha256,
@@ -1127,10 +1233,42 @@ namespace GeZi
         }
 
 
+
+        /// <summary>
+        /// 网盘容量不足的事前提示（T37，2026-12-04）。
+        ///
+        /// <para>
+        /// 只在**容量数字已经查到**且**明显不够**时说一句；查不到（<c>PanTotalOf</c> 为 -1）时
+        /// 保持沉默 —— 宁可不说，也不要拿一个过期/错误的配额去吓用户。
+        /// 不改变任何下载路径：转存失败时本来就会自动降级免转存，这里只是把原因提前讲清楚。
+        /// </para>
+        /// </summary>
+        private void NoticePanCapacityShortfall(PanKind kind, List<ShareFileItem> files)
+        {
+            long total = PanTotalOf(kind);
+            long used = PanUsedOf(kind);
+            if (total <= 0 || used < 0) return;
+
+            long free = total - used;
+            if (free <= 0) return;
+
+            long need = 0;
+            foreach (var f in files)
+            {
+                if (f != null && f.Size > 0) need += f.Size;
+            }
+            if (need <= 0 || need <= free) return;
+
+            Log(UiText.Get("String.Code.MainWindow.Download.df55936104") + Util.FormatSize(need)
+                + UiText.Get("String.Code.MainWindow.Download.36b2dd5483") + Util.FormatSize(free) + UiText.Get("String.Code.MainWindow.Download.a9a1ebb907"));
+            ShowIslandNotice(UiText.Get("String.Code.MainWindow.Download.59da972bf4"));
+        }
+
+
         private async Task StartDownloadAsync(List<ShareFileItem> selected,
             CancellationToken ct = default(CancellationToken), bool forceNoSave = false)
         {
-            if (!IsLoggedInAny && _panProvider == null)
+            if (!IsLoggedInAny && _share.Provider == null)
             {
                 // 🚨 2026-10-26：原来这里只往日志写一行「请先登录或解析分享」，
                 //   用户点了「下载」看起来毫无反应（日志在下方不起眼）。
@@ -1147,7 +1285,7 @@ namespace GeZi
 
             // 明确告诉用户分片怎么落盘 ——
             // 用户问过「默认不是先下载引擎吗，先下载引擎有没有分片」。
-            LogDetail(UiText.Get("String.Code.MainWindow.Download.dbf2373a95"));
+            LogDetail(UiText.Get("String.Code.MainWindow.Download.06beac607c"));
 
             SetBusy(true);
             try
@@ -1157,11 +1295,13 @@ namespace GeZi
                 //      就有相应的文案」）。
                 //    展开文件夹 + 统计文件数这段还没有任何进度可报，但可能要好几百毫秒，
                 //    期间界面什么都不动，用户会以为点了没反应。
-                SetIslandStage(UiText.Get("String.Code.MainWindow.Download.cb463d2cbf"));
+                // 2026-12-05 用户要求：一开始就把计数显示出来，
+                // 不要只写一句「正在统计文件…」让人以为卡住。
+                SetIslandStage(UiText.Get("String.Code.MainWindow.Download.451d9e3829"));
                 // 🚨 归属判定必须在**任何 await 之前**取好快照。
                 // 原因有两个：① DownloadPanKind 内部读 ShareModeRadio.IsChecked，
                 // 而 WPF 控件只能在 UI 线程访问，await 之后可能已经在线程池线程上；
-                // ② 同 StartDownloadFromItems 的注释 —— _panKind 在「我的网盘」路径恒为 Quark。
+                // ② 同 StartDownloadFromItems 的注释 —— _share.Kind 在「我的网盘」路径恒为 Quark。
                 PanKind srcKind = DownloadPanKind;
                 ct.ThrowIfCancellationRequested();
                 // 把选中的文件夹递归展开成文件列表（保留相对目录）
@@ -1172,7 +1312,9 @@ namespace GeZi
                 var files = await CollectFilesAsync(selected, "", 0, ct, () =>
                 {
                     foundCount++;
-                    if (foundCount % 20 == 1)
+                    // 每 5 个刷一次（原来 20）：上千个文件时，20 个一跳
+                    // 在开头几百毫秒里完全看不到数字在动，依然像卡住。
+                    if (foundCount % 5 == 1)
                         SetIslandStage(UiText.Get("String.Code.MainWindow.Download.4658bf5b0d") + foundCount + UiText.Get("String.Code.MainWindow.Download.92706ef9a0"));
                 });
                 if (files.Count == 0)
@@ -1181,6 +1323,11 @@ namespace GeZi
                     return;
                 }
                 LogDetail(UiText.Get("String.Code.MainWindow.Download.4ca4465346") + files.Count + UiText.Get("String.Code.MainWindow.Download.bf719e6555"));
+
+                // 2026-12-04（T37）：网盘容量不足的**事前**说明。
+                // 之前只有转存失败后自动降级免转存的那条日志，用户事前完全不知道；
+                // 这里在开跑前把「可能不够 + 会自动走免转存」讲清楚，不阻断、不改路径。
+                try { NoticePanCapacityShortfall(srcKind, files); } catch { }
 
                 // ---- 文件数只提醒、不限制（2026-10-26 用户要求）----
                 // 原来这里有一道 MaxFiles=1000 的硬拒：超过就整个中止。
@@ -1268,8 +1415,7 @@ namespace GeZi
         /// </summary>
         private void ResetQueueWatermark()
         {
-            int conc = _settings != null ? _settings.ConcurrentTasks : 3;
-            if (conc < 1) conc = 1;
+            int conc = EffectiveConcurrentTasks();
             // 下限 3：至少要够「一两条在跑 + 两条缓冲」，否则取链延迟会变成空转。
             _queueLowWater = Math.Max(3, conc + QueueAheadLimit);
         }
@@ -1588,7 +1734,7 @@ namespace GeZi
                         items = await GetDownloadItemsAsync(chunk, ct, true);
                     }
 
-                    var jobs = BuildJobs(items, srcKind, ct, takenDests);
+                    var jobs = await BuildJobs(items, srcKind, ct, takenDests).ConfigureAwait(true);
                     if (jobs.Count == 0)
                     {
                         chain.SkipChunk();
@@ -1642,7 +1788,7 @@ namespace GeZi
             {
                 // 🚨 文案按网盘区分：阿里/迅雷必须转存才有直链，扯「游客额度」纯属误导；
                 //    夸克/UC 才有免转存（游客额度）这条路。
-                bool canFree = srcKind == PanKind.Quark || srcKind == PanKind.Uc;
+                bool canFree = LinkRoutePolicy.SupportsNoSaveDirectLink(srcKind);
                 Log(canFree
                     ? UiText.Get("String.Code.MainWindow.Download.bce2af25a2")
                     : UiText.Get("String.Code.MainWindow.Download.14d88407c2") + PanUrlParser.DisplayNameOf(srcKind)
@@ -1709,9 +1855,11 @@ namespace GeZi
         /// 把取到直链的文件组装成下载任务
         /// （唯一目标路径、连接数分配、续传上下文）。
         /// </summary>
-        private List<DownloadJob> BuildJobs(List<DownloadItem> items, PanKind srcKind,
+        private async Task<List<DownloadJob>> BuildJobs(List<DownloadItem> items, PanKind srcKind,
             CancellationToken ct, HashSet<string> takenDests)
         {
+            // 同上：批处理入口取一次策略，避免批内混用两版配置。
+            DownloadPolicy policy = UiPolicy;
             var jobs = new List<DownloadJob>();
             if (items == null || items.Count == 0)
                 return jobs;
@@ -1733,37 +1881,50 @@ namespace GeZi
                 jobs.Add(new DownloadJob
                 {
                     Name = item.Name, Url = item.Url, Dest = dest,
+                    // 链龄起点：排队太久时引擎会在开跑前主动换链（见 UrlIssuedUtc 的注释）。
+                    UrlIssuedUtc = DateTime.UtcNow,
+                    // T71：链自身声明的过期时刻（夸克/UC 300 秒、阿里 4 小时、迅雷随分享方）。
+                    // 引擎有它就不用固定 TTL 猜，阿里任务不会再每 4 分钟白换一次链。
+                    UrlExpiresUnix = LinkQuality.ExpiresUnix(item.Url),
                     Cookie = DownloadCookie,
+                    // 🚨 2026-11-22：同第一处 —— 会话续期后让下载请求跟着用新 Cookie；
+                    //   账号被切走时回调返回 null，引擎退回这份快照。
+                    CookieProvider = () => LiveCookieFor(srcKind, item.AccountKey),
                     Referer = OwnDownloadReferer,
                     UserAgent = OwnDownloadUserAgent,
                     Origin = OwnDownloadOrigin,
                     UseOpenSsl = OwnDownloadUseOpenSsl,
+                    UseH2 = GeZi.DownloadEngine.Models.H2Switch.Enabled,
                     // 同上：按任务实际来源网盘限流，不按当前登录账号。
                     MaxParallelCount = ThreadsFor(srcKind),
+                    // 全场总速上限（0 = 不限）：用户报「全家网络卡」时靠它压住出口带宽。
+                    MaxTotalSpeedBytes = TotalSpeedCapBytes,
                     // 慢连接的绝对下限也按网盘分档（见 SlowFloorFor 的注释）：
                     // 阿里/UC 单 IP 总配额低，用夸克的 16KB/s 会把全部连接误判成慢。
                     SlowFloorBps = SlowFloorFor(srcKind),
                     // 2026-11-05：下载数据面按网盘补齐客户端头，与取链身份一致。
                     PanKind = (int)srcKind,
                     // 🚨 2026-11-14：快速校验开关（设置页「严格校验」默认关）。
-                    StrictVerify = _settings.StrictVerify,
+                    StrictVerify = policy.StrictVerify,
                     ExtraHeaders = DownloadExtraHeadersFor(srcKind),
                     Threads = i < alloc.Length ? alloc[i] : ThreadsFor(srcKind),
                     Md5 = item.Md5, Sha1 = item.Sha1, Sha256 = item.Sha256,
                     // 分片根目录：留空 = 与目标同级（默认）。非空则分片集中存放，
                     // 下载目录不被 .qparts 污染，也支持分片跨盘（如放 SSD）。
-                    PartsRoot = string.IsNullOrWhiteSpace(_settings.PartsRoot) ? null : _settings.PartsRoot,
+                    PartsRoot = string.IsNullOrWhiteSpace(policy.PartsRoot) ? null : policy.PartsRoot,
                     // 2026-11-04：源文件指纹（同上一处，见 BuildSourceKey 的注释）。
                     SourceKey = BuildSourceKey(item.Size, (int)srcKind, item.Fid),
                     // 直链带时效签名，长任务下到一半会过期。
                     // 给下载器一个"重新取链"的口子，它就能自动换链续传，而不是整个任务失败。
                     LinkRefresher = ct2 => RefreshLinkAsync(item, ct2),
+                    AlternateUrls = await ResolveAlternateUrlsAsync(item, ct).ConfigureAwait(true),
+                    AlternateUrlsRefresher = c => ResolveAlternateUrlsAsync(item, c),
                     // 免转存（从分享直接取链）→ 续传取不到新链，失败文案别承诺"可续传"
                     ResumeCannotRefresh = item.FromShare,
                     // 续传上下文：写进「未完成任务」记录后，程序重启也能重取链接着下。
                     Pending = new PendingInfo
                     {
-                        PwdId = _pwdId, Stoken = _stoken,
+                        PwdId = _share.PwdId, Stoken = _share.Stoken,
                         Passcode = item.Passcode,   // 从 item 拿（await 之后不在 UI 线程）
                         Fid = item.Fid, Token = item.Token,
                         FromShare = item.FromShare, RelDir = item.RelDir ?? "",
@@ -1775,7 +1936,7 @@ namespace GeZi
                         // 🚨 2026-11-14：同第一处 —— 记下账号指纹，避免换账号后续传串号。
                         AccountTag = ComputeAccountTag((int)srcKind),
                         // 🚨 2026-11-03：同第一处 —— 链接与转存 fid 都要落进续传记录。
-                        ShareUrl = item.ShareUrl ?? _shareUrl,
+                        ShareUrl = item.ShareUrl ?? _share.ShareUrl,
                         SavedFid = item.SavedFid,
                     },
                 });
@@ -1818,7 +1979,7 @@ namespace GeZi
                         }
                         else
                         {
-                            children = await ShareClient.ShareDetailAsync(_pwdId, _stoken, it.Fid);
+                            children = await ShareClient.ShareDetailAsync(_share.PwdId, _share.Stoken, it.Fid);
                         }
                     }
                     catch (OperationCanceledException)
@@ -1872,10 +2033,10 @@ namespace GeZi
                 //    上层只需要把「从分享取链」这个意图交给它，不要在这里替它做转存决策。
                 // ⚠️ 只把**阿里 / 迅雷**分流出去。UC 不在此列：UC 与夸克同源，
                 //    走的就是下面这套夸克链路（只是 Cookie 与域名换成 UC 的，
-                //    见 OnParseClick 里 _shareClient 的构造），转存 / 免转存两条路都通。
-                if (_panKind == PanKind.Aliyun || _panKind == PanKind.Xunlei)
+                //    见 OnParseClick 里 _share.Client 的构造），转存 / 免转存两条路都通。
+                if (_share.Kind == PanKind.Aliyun || _share.Kind == PanKind.Xunlei)
                 {
-                    LogDetail(UiText.Get("String.Code.MainWindow.Download.84b212a542") + PanUrlParser.DisplayNameOf(_panKind) + UiText.Get("String.Code.MainWindow.Download.e48fe7a003"));
+                    LogDetail(UiText.Get("String.Code.MainWindow.Download.84b212a542") + PanUrlParser.DisplayNameOf(_share.Kind) + UiText.Get("String.Code.MainWindow.Download.e48fe7a003"));
                     return await NoSaveGetItemsAsync(files, ct);
                 }
 
@@ -1891,7 +2052,7 @@ namespace GeZi
                 // ⚠️ 这里必须按**当前分享属于哪家**取 Cookie，不能用夸克那份：
                 //    UC 分享时夸克 Cookie 可能是空的（用户只登了 UC），
                 //    用 _settings.Cookie 判断会把「已登录的 UC」当成游客。
-                string shareCookie = _panKind == PanKind.Uc
+                string shareCookie = _share.Kind == PanKind.Uc
                     ? _settings.UcCookie
                     : _settings.Cookie;
                 bool loggedIn = !string.IsNullOrEmpty(shareCookie);
@@ -1924,11 +2085,14 @@ namespace GeZi
 
 
         /// <summary>
-        /// 批量取直链 + 多轮重试。对应原版 fetch_links / fetch_share_links。
-        /// 相比早先的实现，补了原版有、C# 之前缺的两点：
-        ///  1. **失败原因不再被吞掉**。以前是 `catch { links = new List&lt;DownloadLink&gt;(); }`，
-        ///     用户只看到「跳过（无直链）」，无从判断是会员额度、风控还是分享被关。
-        ///  2. **多一轮"逐个单请求"兜底**。批量接口更易被限流，剩少量文件时逐个问成功率更高。
+        /// 取一批文件的直链（UI 侧薄包装）。
+        ///
+        /// <para>
+        /// 2026-12-05（取链收敛 S2）：编排（缓存 → 5 轮批量重试 → 逐个单请求兜底 → 逐条归因）
+        /// 已下沉到 <see cref="LinkFetchPipeline"/>。这里只负责回答「这一批该找谁取」——
+        /// 也就是把 <see cref="FetchBatchAsync"/> 交出去；等 S3 把路由也下沉成 gateway 之后，
+        /// 这个方法会彻底消失。
+        /// </para>
         /// </summary>
         /// <param name="transit">
         /// true = 这些 fid 在「转存用的中转文件夹」里，归属**当前分享那一家**的账号，
@@ -1938,268 +2102,269 @@ namespace GeZi
             List<LinkTarget> targets, bool fromShare, CancellationToken ct = default(CancellationToken),
             bool transit = false)
         {
-            ct.ThrowIfCancellationRequested();
-            // fid → 完整取链结果（含 download_url 与内容哈希）。
-            // 只存 string 会把哈希丢掉，完成时只能显示“未校验”。
-            var urls = new Dictionary<string, DownloadLink>();
-            var pending = new List<LinkTarget>(targets);
-            var reason = new Dictionary<string, string>();
-            int[] delays = { 0, 800, 1600, 3000, 5000 };
-
-            // ---- 先查直链缓存（对应 Python 的 LINK_TTL 复用）----
-            // 命中的直接从 pending 里摘掉，不再发请求。
-            int cached = 0;
-            var miss = new List<LinkTarget>();
-            foreach (var t in pending)
-            {
-                var hit = _linkCache.GetLink(t.Fid);
-                if (hit != null) { urls[t.Fid] = hit; cached++; }
-                else miss.Add(t);
-            }
-            if (cached > 0)
-                LogDetail(string.Format(UiText.Get("String.Code.MainWindow.Download.30d83a341b"), cached));
-            pending = miss;
-
-            for (int round = 0; round < delays.Length && pending.Count > 0; round++)
-            {
-                ct.ThrowIfCancellationRequested();
-                if (round > 0)
-                {
-                    LogDetail(string.Format(UiText.Get("String.Code.MainWindow.Download.ad706d418e"), pending.Count, round));
-                    await Task.Delay(delays[round], ct);
-                }
-                var next = new List<LinkTarget>();
-
-                // 并发取链（2026-10-29）：原来是 20 个一批纯串行，2000 个文件要排队上百轮，
-                // 每轮都要干等一次网络往返。现在仍然 20 个一批，但让 4 批同时跑，
-                // 把「等网络往返」的时间叠起来。
-                // 注意：真正限制请求频率的是 QuarkSession 的令牌桶
-                // （平均每 MinIntervalMs 一个请求），这里的并发不会提高对服务端的请求频率。
-                const int FetchConcurrency = 4;
-                var batches = new List<List<LinkTarget>>();
-                for (int i = 0; i < pending.Count; i += 20)
-                    batches.Add(pending.Skip(i).Take(20).ToList());
-
-                var sync = new object();
-                using (var gate = new SemaphoreSlim(FetchConcurrency))
-                {
-                    async Task RunBatchAsync(List<LinkTarget> batch)
-                    {
-                        await gate.WaitAsync(ct).ConfigureAwait(false);
-                        try
-                        {
-                            List<DownloadLink> links = null;
-                            string err = null;
-                            try { links = await FetchBatchAsync(batch, fromShare, transit).ConfigureAwait(false); }
-                            catch (OperationCanceledException) { throw; }
-                            catch (Exception ex) { err = ex.Message; }
-
-                            var got = new Dictionary<string, DownloadLink>();
-                            if (links != null)
-                            {
-                                foreach (var l in links)
-                                {
-                                    if (!string.IsNullOrEmpty(l.Fid) && !string.IsNullOrEmpty(l.DownloadUrl))
-                                        got[l.Fid] = l;
-                                }
-                            }
-
-                            lock (sync)
-                            {
-                                if (err != null)
-                                {
-                                    foreach (var t in batch)
-                                        reason[t.Fid] = UiText.Get("String.Code.MainWindow.Download.294e9ab9aa") + err;
-                                }
-                                foreach (var t in batch)
-                                {
-                                    DownloadLink link;
-                                    if (got.TryGetValue(t.Fid, out link))
-                                    {
-                                        urls[t.Fid] = link;
-                                    }
-                                    else
-                                    {
-                                        if (err == null)
-                                            reason[t.Fid] = UiText.Get("String.Code.MainWindow.Download.7b709eb01a");
-                                        next.Add(t);
-                                    }
-                                }
-                            }
-                        }
-                        finally { gate.Release(); }
-                    }
-
-                    var tasks = new List<Task>(batches.Count);
-                    foreach (var b in batches) tasks.Add(RunBatchAsync(b));
-                    await Task.WhenAll(tasks).ConfigureAwait(false);
-                }
-                pending = next;
-            }
-
-            // 逐个单请求兜底：批量接口更容易被限流，剩少量文件时单独问成功率明显更高。
-            if (pending.Count > 0 && pending.Count <= 30)
-            {
-                LogDetail(string.Format(UiText.Get("String.Code.MainWindow.Download.c263da6f14"), pending.Count));
-                var still = new List<LinkTarget>();
-                foreach (var t in pending)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    await Task.Delay(150, ct);
-                    try
-                    {
-                        var one = await FetchBatchAsync(new List<LinkTarget> { t }, fromShare, transit);
-                        var hit = one == null ? null : one.FirstOrDefault(l => !string.IsNullOrEmpty(l.DownloadUrl));
-                        if (hit != null)
-                        {
-                            urls[t.Fid] = hit;
-                        }
-                        else
-                        {
-                            reason[t.Fid] = UiText.Get("String.Code.MainWindow.Download.f8c6af2bc0");
-                            still.Add(t);
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        reason[t.Fid] = UiText.Get("String.Code.MainWindow.Download.71786d7a56") + ex.Message;
-                        still.Add(t);
-                    }
-                }
-                pending = still;
-            }
-
-            if (pending.Count > 0)
-            {
-                Log(string.Format(UiText.Get("String.Code.MainWindow.Download.766d4006cb"), pending.Count));
-                foreach (var t in pending)
-                {
-                    string r;
-                    Log(string.Format("  - {0}  ->  {1}", t.Name, reason.TryGetValue(t.Fid, out r) ? r : UiText.Get("String.Code.MainWindow.Download.c224d7966b")));
-                }
-                LogDetail(UiText.Get("String.Code.MainWindow.Download.c408325d1d")
-                    + UiText.Get("String.Code.MainWindow.Download.1815923aef")
-                    + UiText.Get("String.Code.MainWindow.Download.7a05231073"));
-            }
-
-            // ---- 写回缓存：本次取到的链 + 哈希在 TTL 内可被后续操作复用 ----
-            foreach (var kv in urls)
-                _linkCache.PutLink(kv.Value);
-
-            return urls;
+            var outcome = await LinkFetchPipeline.FetchAsync(
+                targets,
+                // ⚠️ 每次都重新走属性（它会同步账号指纹），不要在方法开头取一次快照：
+                //    取链耗时几秒到几十秒，期间用户可能切了账号，用旧作用域的缓存等于把别家的链喂给下载器。
+                fid => LinkCacheForAccount.GetLink(fid),
+                link => LinkCacheForAccount.PutLink(link),
+                batch => FetchBatchAsync(batch, fromShare, transit),
+                LogDetail, Log, ct);
+            return outcome.Links;
         }
 
 
-        private async Task<List<DownloadLink>> FetchBatchAsync(List<LinkTarget> batch, bool fromShare,
+
+
+        /// <summary>
+        /// 取一批的原始实现（路由 → 网关）。
+        ///
+        /// <para>
+        /// 2026-12-05（取链收敛 S3）：四个分支里「调哪个客户端、怎么投影 fid/token」已下沉到
+        /// <see cref="LinkFetchGateway"/>；这里只保留**判据**（<see cref="LinkRoutePolicy"/>）与
+        /// 「自有网盘」那条要走 <see cref="OwnLinksAsync"/> 的分派（它还要写 provider token）。
+        /// </para>
+        /// </summary>
+        private async Task<List<DownloadLink>> FetchBatchAsync(IList<LinkTarget> batch, bool fromShare,
             bool transit = false)
         {
-            // 转存到中转文件夹后的取链：文件属于**当前分享那一家**的账号（夸克或 UC），
-            // 必须用 TransitClient。用 _client 会在「登录迅雷、下 UC 分享」时拿错客户端。
-            if (transit)
+            // 「走哪条取链路」只有一份判据（LinkRoutePolicy）：原来这段 if 链里散着
+            // `fromShare && ShareMode && UsesProvider` 这类组合，与续传换链那份实现已经分叉过一次
+            // （UC 被判成「其他网盘」→ CDN 403）。
+            switch (LinkRoutePolicy.Decide(transit, fromShare, ShareMode, _share.Kind, _panAccount.ActiveKind))
             {
-                QuarkClient cli = TransitClient;
-                if (cli == null)
-                    throw new InvalidOperationException(UiText.Get("String.Code.MainWindow.Download.8d2e4ea778"));
-                var transitFids = new List<string>(batch.Count);
-                foreach (var t in batch)
-                    transitFids.Add(t.Fid);
-                return await cli.GetDownloadAsync(transitFids).ConfigureAwait(true);
-            }
+                case LinkFetchRoute.Transit:
+                    // 转存到中转文件夹后的取链：文件属于**当前分享那一家**的账号（夸克或 UC），
+                    // 必须用 TransitClient。用 _panAccount.Client 会在「登录迅雷、下 UC 分享」时拿错客户端。
+                    return await LinkFetchGateway
+                        .FetchTransitAsync(TransitClient, batch).ConfigureAwait(true);
 
-            // 非夸克网盘：分享模式走 provider 的免转存取链；
-            // 自有网盘（阿里/迅雷）走 _ownProvider —— 两者都由下面的助手分派，
-            // 所以这里必须先按"是不是分享"分开，否则解析过分享后回到
-            // 「我的网盘」下文件会走错分支。
-            if (fromShare && ShareMode && UsesProvider)
-                return await FetchOtherPanLinksAsync(batch).ConfigureAwait(true);
+                case LinkFetchRoute.PanProviderShare:
+                    // 阿里/迅雷分享：provider 的免转存取链。
+                    return await LinkFetchGateway
+                        .FetchProviderShareAsync(_share.Provider, _share.ShareRef, batch).ConfigureAwait(true);
 
-            if (fromShare)
-            {
-                return await ShareClient.GetShareDownloadAsync(
-                    batch.Select(t => t.Fid).ToList(),
-                    batch.Select(t => t.Token ?? "").ToList(),
-                    _pwdId, _stoken).ConfigureAwait(true);
-            }
+                case LinkFetchRoute.QuarkShare:
+                    return await LinkFetchGateway
+                        .FetchQuarkShareAsync(ShareClient, _share.PwdId, _share.Stoken, batch).ConfigureAwait(true);
 
-            var files = new List<PanFileEntry>(batch.Count);
-            foreach (var t in batch)
-            {
-                files.Add(new PanFileEntry
+                default:
                 {
-                    Fid = t.Fid,
-                    Token = t.Token ?? "",
-                    Name = t.Name ?? "",
-                });
+                    // 自有网盘：夸克/UC 走全局活客户端，阿里/迅雷走 provider
+                    // （区别由 OwnLinksAsync 内部按同一份判据分派）。
+                    var files = new List<PanFileEntry>(batch.Count);
+                    foreach (var t in batch)
+                    {
+                        files.Add(new PanFileEntry
+                        {
+                            Fid = t.Fid,
+                            Token = t.Token ?? "",
+                            Name = t.Name ?? "",
+                        });
+                    }
+                    var links = await OwnLinksAsync(files).ConfigureAwait(true);
+                    return links == null ? new List<DownloadLink>() : new List<DownloadLink>(links);
+                }
             }
-            var links = await OwnLinksAsync(files).ConfigureAwait(true);
-            return links == null ? new List<DownloadLink>() : new List<DownloadLink>(links);
         }
 
-
-        /// <summary>非夸克网盘的免转存取直链。</summary>
-        private async Task<List<DownloadLink>> FetchOtherPanLinksAsync(List<LinkTarget> batch)
-        {
-            if (_panProvider == null || _panShareRef == null)
-                throw new InvalidOperationException(UiText.Get("String.Code.MainWindow.Download.43a4f8182e"));
-
-            var files = PanEntryMapper.ToPanEntries(batch.Select(t =>
-                new QuarkFileEntry { Fid = t.Fid, Name = t.Name, Token = t.Token ?? "" }));
-
-            var links = await _panProvider
-                .GetShareDownloadLinksAsync(_panShareRef, files)
-                .ConfigureAwait(false);
-
-            var result = new List<DownloadLink>();
-            if (links != null)
-                result.AddRange(links);
-            return result;
-        }
 
 
         /// <summary>
         /// 重新获取某个文件的直链。下载中直链签名过期时由下载器回调触发。
         /// 按这个文件当初走的是哪条路径取链（分享免转存 / 我的网盘），保证刷新方式一致。
         /// </summary>
+        /// <summary>
+        /// 取多条备用直链，供分片分流使用。返回 null 表示只有一条（不启用分流）。
+        /// <para>
+        /// 2026-11-21 实测：降速后重新取链能把速度从 2 MB/s 拉回 20 MB/s，
+        /// 证明服务端额度是按**直链/会话**发的。既然如此，同时挂 N 条直链
+        /// 就应该是 N 份额度 —— 分片按起点取模分给不同链，各降各的、各换各的。
+        /// </para>
+        /// <para>
+        /// 条数由环境变量 <c>GEZI_ALT_LINKS</c> 控制，默认 1（关闭，行为与改造前一致）。
+        /// 想试就设成 3；发现账号被限得更狠就设回 0。
+        /// </para>
+        /// </summary>
+        private async Task<IList<string>> ResolveAlternateUrlsAsync(DownloadItem item, CancellationToken ct)
+        {
+            // 2026-11-21：开关从「只能靠环境变量」改成「读配置文件，环境变量可临时覆盖」。
+            // 原来只有跑特定启动脚本才会带 GEZI_ALT_LINKS，用户自己双击开程序就是单链 ——
+            // 实测两轮下载都因为这个原因没跑上链池，白改一场。
+            if (_altLinksUnavailable)
+            {
+                LogDetail(UiText.Get("String.Code.MainWindow.Download.1024a20fbd"));
+                return null;
+            }
+
+            int want = 1;
+            string env = null;
+            try
+            {
+                env = Environment.GetEnvironmentVariable("GEZI_ALT_LINKS");
+                int n;
+                if (!string.IsNullOrEmpty(env) && int.TryParse(env, out n)) want = n;
+                else if (_settings != null) want = _settings.AltLinks;
+            }
+            catch { want = 1; }
+
+            if (want < 2)
+            {
+                // 这条以前是静默返回的，结果整轮下载跑完都不知道多链到底有没有开起来。
+                LogDetail(UiText.Get("String.Code.MainWindow.Download.e1e7b32085") + (_settings == null ? "?" : _settings.AltLinks.ToString())
+                    + UiText.Get("String.Code.MainWindow.Download.0d3648d655") + (env ?? UiText.Get("String.Code.MainWindow.Download.d94812f5f9")) + UiText.Get("String.Code.MainWindow.Download.82a272de25") + want + UiText.Get("String.Code.MainWindow.Download.0a0e40c8ac"));
+                return null;
+            }
+            if (want > 5) want = 5;   // 再多就是明显的异常客户端特征
+
+            // 只给大文件分流：小文件几秒就下完，多取两次链不划算，
+            // 一次下几百个小文件时还会把取链接口打成热点。
+            if (item == null || item.Size < 200L * 1024 * 1024)
+            {
+                LogDetail(UiText.Get("String.Code.MainWindow.Download.38123f6ef2") + (item == null ? -1 : item.Size) + UiText.Get("String.Code.MainWindow.Download.92c1167e15"));
+                return null;
+            }
+
+            var list = new List<string>(want);
+            for (int i = 0; i < want; i++)
+            {
+                try
+                {
+                    string u = await RefreshLinkAsync(item, ct).ConfigureAwait(true);
+                    if (string.IsNullOrEmpty(u))
+                    {
+                        LogDetail(UiText.Get("String.Code.MainWindow.Download.8f06a804e4") + (i + 1) + "/" + want + UiText.Get("String.Code.MainWindow.Download.d86a01e45b"));
+                        continue;
+                    }
+                    if (list.Contains(u))
+                    {
+                        // 关键判据：如果每次都落在这里，说明服务端对同一 fid
+                        // 短时间内返回同一条签名，「一次取 N 条不同链」这条路不成立。
+                        LogDetail(UiText.Get("String.Code.MainWindow.Download.8f06a804e4") + (i + 1) + "/" + want + UiText.Get("String.Code.MainWindow.Download.fa83986d06")
+                            + LinkFingerprint(u) + UiText.Get("String.Code.MainWindow.Download.300800c2ca"));
+                        continue;
+                    }
+                    list.Add(u);
+                    LogDetail(UiText.Get("String.Code.MainWindow.Download.8f06a804e4") + (i + 1) + "/" + want + UiText.Get("String.Code.MainWindow.Download.fa83986d06") + LinkFingerprint(u) + UiText.Get("String.Code.MainWindow.Download.2c159457fb"));
+                }
+                catch (Exception ex)
+                {
+                    // 单次取链失败不算错，能凑几条算几条
+                    LogDetail(UiText.Get("String.Code.MainWindow.Download.8f06a804e4") + (i + 1) + "/" + want + UiText.Get("String.Code.MainWindow.Download.822b6e4bf2") + ex.Message);
+                }
+            }
+
+            if (list.Count < 2)
+            {
+                // 本轮不再试了。否则每次自愈都会再打 N 次取链接口，
+                // 恰好是 23018 风控最敏感的行为 —— 拿不到就该老实退回去。
+                _altLinksUnavailable = true;
+                LogDetail(UiText.Get("String.Code.MainWindow.Download.3cdc0d2fac") + list.Count + UiText.Get("String.Code.MainWindow.Download.17883ffeef")
+                    + UiText.Get("String.Code.MainWindow.Download.f01c1f8a1f"));
+                return null;
+            }
+            // 连接池是按 host 分的：只有落在不同 host 上的链才会各自建池、各吃一份连接额度。
+            // 同一个 host 的多条链只是换个签名，能不能叠加额度就全看服务端怎么算 —— 这条日志是判断依据。
+            var hosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string u in list)
+            {
+                try { hosts.Add(new Uri(u).Authority); }
+                catch
+                {
+                    // 这里只是给下面那行 LogDetail 统计落在几个 host；解析失败的链照样参与分片分配，hosts.Count 少算一个只影响日志可读性。
+                }
+            }
+            LogDetail(UiText.Get("String.Code.MainWindow.Download.2dcc60b7f1") + list.Count + UiText.Get("String.Code.MainWindow.Download.1ae43b55dc") + hosts.Count
+                + UiText.Get("String.Code.MainWindow.Download.df24dfde26") + string.Join("、", hosts) + UiText.Get("String.Code.MainWindow.Download.090093f86e"));
+            return list;
+        }
+
+        /// <summary>
+        /// 直链的不可逆指纹：只用于日志判断「两次取链拿到的是不是同一条」。
+        /// 直链本身不落盘、不打印，这里只留 host 和 URL 哈希的前 8 位。
+        /// </summary>
+        private static string LinkFingerprint(string url)
+        {
+            try
+            {
+                var u = new Uri(url);
+                using (var md5 = System.Security.Cryptography.MD5.Create())
+                {
+                    byte[] h = md5.ComputeHash(System.Text.Encoding.UTF8.GetBytes(url));
+                    return u.Authority + "#" + BitConverter.ToString(h, 0, 4).Replace("-", "").ToLowerInvariant();
+                }
+            }
+            catch
+            {
+                return UiText.Get("String.Code.MainWindow.Download.b6927a1a92");
+            }
+        }
+
         private async Task<string> RefreshLinkAsync(DownloadItem item, CancellationToken ct)
         {
             if (item == null || string.IsNullOrEmpty(item.Fid))
                 return null;
 
+            // 🚨 2026-11-22：换链一律用**任务自己的**上下文（item 上的快照）。
+            //   原来这里读的是 MainWindow 的全局 `_share.PwdId` / `_share.Stoken` / `_share.Kind` / `_panAccount.Client`，
+            //   而那几个是「界面现在停在哪」—— 用户在任务运行期间又解析了一个分享、
+            //   或切到另一家网盘/另一个账号，全局值就被覆盖了。
+            //   这条任务再去换链，等于拿别人的凭证取自己的文件：
+            //   轻则取不到链（任务失败），重则取到**另一个账号里的同名文件**。
+            PanKind kind = item.PanKind;
+
+            // 账号校验：只提示不拦。
+            // 2026-11-22：这里原来直接 return null —— 指纹对不上就不换链。可指纹会误判
+            // （阿里/迅雷的设备号是登录方式级的，同一账号重登一次就变），拦下来就是
+            // 「同一个账号永远换不了链」。照常取链，真换了账号时取链会失败，
+            // 那时这句话正好用来解释原因；`AccountKey` 为空（老任务）不校验。
+            string mismatch = CheckItemAccountMismatch(item);
+            if (!string.IsNullOrEmpty(mismatch))
+                Log(UiText.Get("String.Code.MainWindow.Download.bf29e9ea94") + item.Name + "」：" + mismatch);
+
             // 缓存里的链可能仍然有效（例如只是瞬时网络抖动触发了重取），
             // 先看一眼能省一次接口调用。但注意：下载器**是因为旧链失败才来刷新**的，
             // 所以这里必须**绕过命中缓存**，否则会把同一条坏链再喂回去 → 死循环。
             // 因此不用 _linkCache.Get，而是直接取新链后刷新缓存。
-            _linkCache.Invalidate(item.Fid);
+            LinkCacheForAccount.Invalidate(item.Fid);
 
             List<DownloadLink> links;
-            if (item.FromShare && UsesProvider)
+            if (item.FromShare && (kind == PanKind.Aliyun || kind == PanKind.Xunlei))
             {
-                // 非夸克网盘：直接向对应 provider 重新取一次链。
+                // 非夸克系分享：用**这条任务所属网盘**的 provider，分享引用按任务自己的字段重建。
+                // 🚨 2026-11-22：原来是 `UsesProvider`（读全局 _share.Kind）+ `_share.Provider` / `_share.ShareRef`，
+                //   用户解析别的分享后，这里就会拿错网盘的客户端和别人的分享去取链。
                 // 这些客户端的取链接口每次都重新换 token，天然支持"过期重取"，
                 // 不需要夸克那套 GetShareLinkWithReResolveAsync（重解析分享换 stoken）。
+                var shareProvider = ProviderForKind(kind);
+                if (shareProvider == null)
+                {
+                    LogDetail(UiText.Get("String.Code.MainWindow.Download.d179aa5df8") + PanUrlParser.DisplayNameOf(kind)
+                        + UiText.Get("String.Code.MainWindow.Download.80c3df7636"));
+                    return null;
+                }
+
                 try
                 {
-                    var one = new List<PanFileEntry>
+                    var oneTarget = new List<LinkTarget>
                     {
-                        new PanFileEntry { Fid = item.Fid, Name = item.Name, Token = item.Token ?? "" },
+                        new LinkTarget { Fid = item.Fid, Name = item.Name, Token = item.Token ?? "" },
                     };
-                    var fresh = await _panProvider
-                        .GetShareDownloadLinksAsync(_panShareRef, one, ct)
+                    var fresh = await LinkFetchGateway
+                        .FetchProviderShareAsync(shareProvider, BuildShareRefForItem(item), oneTarget, ct)
                         .ConfigureAwait(false);
-                    var hit2 = fresh == null
-                        ? null
-                        : fresh.FirstOrDefault(l => !string.IsNullOrEmpty(l.DownloadUrl));
+                    var hit2 = LinkPick.FirstUsable(fresh);
                     if (hit2 != null)
                     {
                         // 重取链又转存了一份 —— 记下来（含落盘），终态一起删。
-                        NoteStored(item, _panKind, hit2.StoredId);
-                        _linkCache.Put(item.Fid, hit2.DownloadUrl);
+                        NoteStored(item, kind, hit2.StoredId);
+                        LinkCacheForAccount.Put(item.Fid, hit2.DownloadUrl);
                         return hit2.DownloadUrl;
                     }
                 }
                 catch (Exception ex)
                 {
-                    LogDetail(UiText.Get("String.Code.MainWindow.Download.678f3a43d8") + PanUrlParser.DisplayNameOf(_panKind) + "）: " + ex.Message);
+                    LogDetail(UiText.Get("String.Code.MainWindow.Download.678f3a43d8") + PanUrlParser.DisplayNameOf(_share.Kind) + "）: " + ex.Message);
                 }
                 return null;
             }
@@ -2207,34 +2372,48 @@ namespace GeZi
             if (item.FromShare)
             {
                 // stoken 过期时自动重解析分享：换新 stoken + 新
-                // share_fid_token 再取链。写回 _stoken / item.Token ——
+                // share_fid_token 再取链。写回**这条任务**的 item.Stoken / item.Token ——
                 // 当前会话后续取链都用新值（下载器回调在线程池线程，不能读 PassBox，
                 // 所以提取码从 item 字段拿）。
+                // 🚨 2026-11-22：改用 item 自己的 PwdId/Stoken 与按任务网盘取的 client。
+                //   原来传的是全局 `_share.PwdId` / `_share.Stoken` / `ShareClient`，
+                //   用户解析别的分享之后这里就会拿别人的分享 id 去取链。
+                var shareClient = ClientForKind(kind);
+                if (shareClient == null)
+                {
+                    LogDetail(UiText.Get("String.Code.MainWindow.Download.d179aa5df8") + PanUrlParser.DisplayNameOf(kind)
+                        + UiText.Get("String.Code.MainWindow.Download.dde71f0d5c"));
+                    return null;
+                }
+
                 string url = await GetShareLinkWithReResolveAsync(
-                    ShareClient, item.Fid, item.Token, _pwdId, _stoken, item.Passcode,
+                    shareClient, item.Fid, item.Token, item.PwdId, item.Stoken, item.Passcode,
                     item.StartFid, item.ShareRelDir,
                     (freshStoken, freshToken) =>
                     {
-                        _stoken = freshStoken;
+                        // 新凭证只回写这条任务，**绝不再动全局 _share.Stoken** ——
+                        // 全局那份可能已经是另一个分享的了，写回去就是串台。
+                        item.Stoken = freshStoken;
                         item.Token = freshToken;
                     }, ct).ConfigureAwait(false);
                 if (url != null)
-                    _linkCache.Put(item.Fid, url);   // 新链写回缓存，供后续同类操作复用
+                    LinkCacheForAccount.Put(item.Fid, url);   // 新链写回缓存，供后续同类操作复用
                 return url;
             }
             else
             {
-                // 自有网盘：夸克/UC 走 _client，阿里/迅雷走 _ownProvider（由助手分派）。
+                // 自有网盘：按**这条任务所属的网盘**取客户端（夸克/UC 走 QuarkClient，
+                // 阿里/迅雷走 provider）。不能再用"当前网盘"那套 —— 切过网盘之后就取错了家。
                 var one = new List<PanFileEntry>
                 {
                     new PanFileEntry { Fid = item.Fid, Token = item.Token ?? "" },
                 };
-                links = (await OwnLinksAsync(one).ConfigureAwait(false)).ToList();
+                links = (await OwnLinksForKindAsync(kind, one).ConfigureAwait(false)).ToList();
             }
 
             if (links == null)
                 return null;
-            var hit = links.FirstOrDefault(l => !string.IsNullOrEmpty(l.DownloadUrl));
+            var hit = LinkPick.FirstUsable(links);
             string u = hit == null ? null : hit.DownloadUrl;
             if (u != null)
             {
@@ -2245,15 +2424,129 @@ namespace GeZi
                 // 自有网盘重取链（阿里走转存兜底）也可能再转存一份。
                 if (!string.IsNullOrEmpty(hit.StoredId))
                 {
-                    // 兜底判据用 DownloadPanKind（分享看 _panKind、自有看 _activeKind），
-                    // 不能用 _activeKind：登录夸克却下阿里分享时，会把转存副本记到夸克名下，
-                    // 终态清理就会去找夸克客户端删 —— 删不掉，还留一堆残留目录。
-                    PanKind storedKind = item.StoredKind == default(PanKind) ? DownloadPanKind : item.StoredKind;
+                    // 兜底判据用**这条任务的网盘**（2026-11-22 起不再读全局 DownloadPanKind）：
+                    // 记错网盘的话，终态清理会去找错客户端删，删不掉还留一堆残留目录。
+                    PanKind storedKind = item.StoredKind == default(PanKind) ? item.PanKind : item.StoredKind;
                     NoteStored(item, storedKind, hit.StoredId);
                 }
-                _linkCache.PutLink(hit);   // 新链写回缓存，供后续同类操作复用
+                LinkCacheForAccount.PutLink(hit);   // 新链写回缓存，供后续同类操作复用
             }
             return u;
+        }
+
+        /// <summary>
+        /// 这条任务所属网盘的 QuarkClient（夸克/UC）。缓存里没有就退回当前实例。
+        /// <para>返回 null 表示"这家现在没有可用会话"，调用方应明确报错而不是硬闯。</para>
+        /// </summary>
+        private QuarkClient ClientForKind(PanKind kind)
+        {
+            QuarkClient c;
+            if (_panAccount.QuarkCache.TryGetValue(kind, out c) && c != null)
+                return c;
+            if (_panAccount.ActiveKind == kind && _panAccount.Client != null)
+                return _panAccount.Client;
+            return null;
+        }
+
+        /// <summary>
+        /// 这条任务所属网盘的 provider（阿里/迅雷）。缓存里没有就退回当前实例。
+        /// </summary>
+        private IPanProvider ProviderForKind(PanKind kind)
+        {
+            IPanProvider p;
+            if (_panAccount.ProviderCache.TryGetValue(kind, out p) && p != null)
+                return p;
+            if (_panAccount.ActiveKind == kind && _panAccount.OwnProvider != null)
+                return _panAccount.OwnProvider;
+            return null;
+        }
+
+        /// <summary>
+        /// 按任务自己的字段重建分享引用（阿里/迅雷分享换链要用）。
+        /// 不能再用全局 <c>_share.ShareRef</c> —— 那是"当前解析的这个分享"。
+        /// </summary>
+        private PanShareRef BuildShareRefForItem(DownloadItem item)
+        {
+            return new PanShareRef
+            {
+                Kind = item.PanKind,
+                ShareId = item.PwdId ?? "",
+                Passcode = item.Passcode ?? "",
+                StartFid = string.IsNullOrEmpty(item.StartFid) ? "0" : item.StartFid,
+                RawUrl = item.ShareUrl ?? "",
+            };
+        }
+
+        /// <summary>
+        /// 按指定网盘取自有网盘的直链。
+        /// <para>
+        /// 与 <see cref="OwnLinksAsync"/> 的区别：那个按"当前网盘"（<c>OwnIsQuarkLike</c>）分派，
+        /// 用户一切网盘就会把旧任务送到错的家。这里按任务自己的网盘分派。
+        /// </para>
+        /// </summary>
+        private async Task<IReadOnlyList<DownloadLink>> OwnLinksForKindAsync(PanKind kind, IList<PanFileEntry> files)
+        {
+            if (files == null || files.Count == 0)
+                return new List<DownloadLink>();
+
+            if (LinkRoutePolicy.ChannelOf(kind) == LinkChannel.QuarkLike)
+            {
+                var client = ClientForKind(kind);
+                if (client == null)
+                {
+                    LogDetail(UiText.Get("String.Code.MainWindow.Download.d179aa5df8") + PanUrlParser.DisplayNameOf(kind) + UiText.Get("String.Code.MainWindow.Download.e2429cef85"));
+                    return new List<DownloadLink>();
+                }
+
+                var targets = new List<LinkTarget>(files.Count);
+                foreach (var f in files)
+                    targets.Add(new LinkTarget { Fid = f.Fid, Token = f.Token ?? "", Name = f.Name ?? "" });
+                return await LinkFetchGateway.FetchQuarkOwnAsync(client, targets).ConfigureAwait(false);
+            }
+
+            var provider = ProviderForKind(kind);
+            if (provider == null)
+            {
+                LogDetail(UiText.Get("String.Code.MainWindow.Download.d179aa5df8") + PanUrlParser.DisplayNameOf(kind) + UiText.Get("String.Code.MainWindow.Download.70b3c37297"));
+                return new List<DownloadLink>();
+            }
+            var targets2 = new List<LinkTarget>(files.Count);
+            foreach (var f in files)
+                targets2.Add(new LinkTarget { Fid = f.Fid, Token = f.Token ?? "", Name = f.Name ?? "" });
+            return await LinkFetchGateway.FetchProviderOwnAsync(provider, targets2).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// 这条任务的账号和「现在登录的账号」是不是同一个 —— 只用来**解释**，不拦截。
+        /// <para>
+        /// 🚨 2026-11-22：同网盘多账号时，A 账号建的任务切到 B 再去换链，拿的确实是 B 的
+        /// 凭证、也取不到链。但这道判据本身会误报（阿里/迅雷的设备号是登录方式级的），
+        /// 直接拦下来等于把「同一个账号」永久封死 —— 用户重登一次指纹就变一次，越登越续不上。
+        /// 所以：照常取链，这句话只在失败时当线索。
+        /// </para>
+        /// <para>
+        /// 返回空串 = 没意见；非空 = 一句给人看的提示。`AccountKey` 为空（老任务）不校验。
+        /// </para>
+        /// </summary>
+        private string CheckItemAccountMismatch(DownloadItem item)
+        {
+            if (item == null || string.IsNullOrEmpty(item.AccountKey))
+                return "";
+
+            string now = ComputeAccountTag((int)item.PanKind);
+            if (string.IsNullOrEmpty(now))
+                return "";
+            if (string.Equals(now, item.AccountKey, StringComparison.Ordinal))
+                return "";
+            // 只有同一类可靠身份才比较（见 Pending 那边同款注释）：
+            // 老任务是 dev: 设备号，现在算出来是 aid: 账号 id，比了只会误报。
+            if (!GeZi.Core.Support.AccountIdentity.Comparable(now, item.AccountKey))
+                return "";
+
+            string panName = PanUrlParser.DisplayNameOf(item.PanKind);
+            string shortKey = item.AccountKey.Length > 8 ? item.AccountKey.Substring(0, 8) + "…" : item.AccountKey;
+            return UiText.Get("String.Code.MainWindow.Download.0bc1352ab7") + panName + UiText.Get("String.Code.MainWindow.Download.fd2aee10c9") + shortKey + UiText.Get("String.Code.MainWindow.Download.bd65cc15be")
+                + UiText.Get("String.Code.MainWindow.Download.1b19e6c04b");
         }
 
 
@@ -2397,7 +2690,7 @@ namespace GeZi
                         if (File.Exists(dest))
                         {
                             freed += PathSizeSafe(dest);
-                            try { File.Delete(dest); } catch { }
+                            try { File.Delete(dest); } catch { /* 删不掉通常是文件还被占用；紧接的 File.Exists(dest) 复查会把它记成未清干净（ok=false），下次启动的自动清扫再兜底回收。 */ }
                             if (File.Exists(dest)) ok = false;
                         }
                     }
@@ -2414,7 +2707,10 @@ namespace GeZi
                         : string.Format(UiText.Get("String.Code.MainWindow.Download.1eb6b19a91")
                             + UiText.Get("String.Code.MainWindow.Download.0f97d6c6b3"), name));
                 }
-                catch { }
+                catch
+                {
+                    // LogFromWorker 只走 EnqueueLog / FileLog，两者各自带 try/catch，后台线程不会因为最后一行日志抛错；清扫结果已经写进日志。
+                }
             })
             {
                 IsBackground = true,          // 后台线程：不阻止程序退出
@@ -2548,7 +2844,7 @@ namespace GeZi
                 }
                 catch (Exception ex)
                 {
-                    try { LogFromWorker(UiText.Get("String.Code.MainWindow.Download.c23b686cf0") + ex.Message); } catch { }
+                    try { LogFromWorker(UiText.Get("String.Code.MainWindow.Download.c23b686cf0") + ex.Message); } catch { /* 包的是 LogFromWorker，日志链路自身已兜底；清扫失败本来就被设计成「下次启动再试」，不影响本次启动。 */ }
                 }
             })
             {
@@ -2574,15 +2870,17 @@ namespace GeZi
         /// 现在改成点一次续传/换链即自愈（分享被取消/改密码仍救不回，如实返回 null
         /// 让上层按原逻辑提示）。
         /// </summary>
-        /// <param name="client">取链用的客户端（续传路径可能是局部 client，不能假设是 _client）。</param>
-        /// <param name="fid">分享内文件 fid（分享内稳定不变，重解析后仍用它定位）。</param>
-        /// <param name="token">share_fid_token。</param>
-        /// <param name="pwdId">分享 ID。</param>
-        /// <param name="stoken">分享凭证。</param>
-        /// <param name="passcode">提取码；无码分享为空串/null。</param>
-        /// <param name="startFid">分享进入目录 fid（普通分享为 "0"）。</param>
-        /// <param name="shareRelDir">文件在分享内的完整相对目录（相对 startFid；"" = 进入目录本身）。</param>
-        /// <param name="onReResolved">重解析成功时回调，把 (新 stoken, 新 token) 写回调用方记录。</param>
+        /// <param name="client">取链用的客户端（续传路径可能是局部 client，不能假设是 _panAccount.Client）。</param>
+        /// <summary>
+        /// 取一个分享内文件的直链（UI 侧包装）。
+        ///
+        /// <para>
+        /// 2026-12-05：真正的编排（先试 → 重解析 → 再试）已下沉到
+        /// <see cref="QuarkClient.ResolveShareLinkAsync"/> —— 那是夸克协议专有的流程，不属于界面。
+        /// 这里只剩两件事：把 UI 的 <c>LogDetail</c> 接到 <c>note</c> 上，以及打首尾两句总结文案
+        /// （文案、出现顺序与下沉前逐字一致）。
+        /// </para>
+        /// </summary>
         /// <returns>直链；彻底失败返回 null（调用方按原逻辑提示"需重新解析分享"）。</returns>
         private async Task<string> GetShareLinkWithReResolveAsync(
             QuarkClient client, string fid, string token, string pwdId, string stoken,
@@ -2592,53 +2890,21 @@ namespace GeZi
             if (client == null || string.IsNullOrEmpty(fid) || string.IsNullOrEmpty(pwdId))
                 return null;
 
-            // ① 先用现有凭据试一次 —— 绝大多数情况这一步就成，不值得惊动重解析
-            string url = await TryShareDownloadAsync(client, fid, token, pwdId, stoken).ConfigureAwait(false);
-            if (url != null)
-                return url;
+            var res = await client.ResolveShareLinkAsync(
+                fid, token, pwdId, stoken, passcode, startFid, shareRelDir,
+                onReResolved, LogDetail, ct).ConfigureAwait(false);
 
-            ct.ThrowIfCancellationRequested();
-
-            // ② 自动重解析：换新 stoken + 新 share_fid_token
-            //    （async 方法不能用 out 参数，用 Tuple 回传：Item1 = 新 stoken，Item2 = 新 token）
-            var fresh = await TryReResolveShareTokenAsync(
-                client, pwdId, passcode, startFid, shareRelDir, fid, ct).ConfigureAwait(false);
-            if (fresh == null)
+            if (res == null || res.Url == null)
             {
-                LogDetail(UiText.Get("String.Code.MainWindow.Download.375a820fa7"));
+                // 重解析成功但第二次取链还是失败 → 静默返回 null（onReResolved 已经把新凭据写回）
+                if (res != null && !res.ReResolved)
+                    LogDetail(UiText.Get("String.Code.MainWindow.Download.375a820fa7"));
                 return null;
             }
 
-            if (onReResolved != null)
-                onReResolved(fresh.Item1, fresh.Item2);
-
-            // ③ 用新凭据再取一次
-            url = await TryShareDownloadAsync(client, fid, fresh.Item2, pwdId, fresh.Item1).ConfigureAwait(false);
-            if (url != null)
+            if (res.ReResolved)
                 LogDetail(UiText.Get("String.Code.MainWindow.Download.c7d44faaea"));
-            return url;
-        }
-
-
-        /// <summary>取分享直链；吞掉一切接口异常，失败只返回 null（由上层决定提示文案）。</summary>
-        private async Task<string> TryShareDownloadAsync(
-            QuarkClient client, string fid, string token, string pwdId, string stoken)
-        {
-            try
-            {
-                var links = await client.GetShareDownloadAsync(
-                    new List<string> { fid },
-                    new List<string> { token ?? "" },
-                    pwdId, stoken).ConfigureAwait(false);
-                return links == null
-                    ? null
-                    : links.FirstOrDefault(l => !string.IsNullOrEmpty(l.DownloadUrl)).DownloadUrl;
-            }
-            catch (Exception ex)
-            {
-                LogDetail(UiText.Get("String.Code.MainWindow.Download.94a95b463e") + ex.Message);
-                return null;
-            }
+            return res.Url;
         }
 
 
@@ -2676,9 +2942,10 @@ namespace GeZi
             // 2026-11-01（方案 B）：设置页的「分片/缓存根目录」输入框已删除，
             // 但 **历史清单必须继续读** —— 老用户旧目录里的 .qparts 残留就靠它才扫得到、清得掉。
             // PartsRoot 字段本身保留（老配置里可能存着值），仍然纳入清理范围。
-            Add(_settings.PartsRoot);
-            if (_settings.PartsDirsKnown != null)
-                foreach (var d in _settings.PartsDirsKnown) Add(d);
+            // 2026-12-05：走策略快照（Volatile 读，后台线程安全；值与 _settings 一致）。
+            var policy = UiPolicy;
+            Add(policy.PartsRoot);
+            foreach (var d in policy.PartsDirsKnown) Add(d);
             return outList;
         }
 

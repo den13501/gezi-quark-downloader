@@ -329,6 +329,7 @@ namespace GeZi
         {
             if (_service != null)
             {
+                // 登录窗销毁时释放 WebView2 服务失败只留一份进程内残留，窗口已关，不影响下次登录
                 try { _service.Dispose(); } catch { }
                 _service = null;
             }

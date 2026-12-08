@@ -1,6 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
+using System.Threading;
+using System.Threading.Tasks;
 using GeZi.DownloadEngine.Planning;
 using GeZi.DownloadEngine.Storage;
 using GeZi.DownloadEngine.Resume;
@@ -130,8 +133,19 @@ public class DownloadConfiguration : ICloneable, INotifyPropertyChanged
     private int _overallSlowHoldMs = 30_000;
     /// <summary>2026-11-05：整体限速进行中的实时标记（由 DownloadService 监控任务维护）。</summary>
     private volatile bool _overallSlowActive;
+    /// <summary>
+    /// 2026-11-21：整体限速时是否**抑制慢连接重连**（由 DownloadService 维护，只读）。
+    /// 与 <see cref="OverallSlowActive"/> 分开是刻意的：后者有「绝不能外泄给别的机制」
+    /// 的历史教训（老引擎用它拦假死抢救 → 自我锁定），这里只开一个语义明确的窄口子。
+    /// </summary>
+    private volatile bool _suppressSlowReconnect;
     /// <summary>2026-11-08：收尾期标志（在飞连接数已很少），由 DownloadService 每轮 PreemptRound 维护，供 ChunkDownloader 放缓慢重连。</summary>
     private volatile bool _endgameNow;
+    /// <summary>
+    /// 2026-11-21：本轮生效的「死亡底线」字节/秒，由 DownloadService 每轮按同伴中位数收缩。
+    /// 默认 4 KB/s；限速期会降到 2 KB/s 甚至 512 B/s，避免把「整条链路被限速」误判成「每条流都死了」。
+    /// </summary>
+    private long _slowDeathFloorBps = GeZi.Core.Support.SlowWatchdog.DeathFloorBps;
     /// <summary>2026-11-05：慢分片判定的绝对下限，默认 12 KB/s。</summary>
     private long _preemptMinBps = 12L * 1024;
     /// <summary>2026-11-05：收尾期在飞连接数门槛，默认 3。</summary>
@@ -150,12 +164,19 @@ public class DownloadConfiguration : ICloneable, INotifyPropertyChanged
     private IContentValidator _validator;
     /// <summary>2026-11-04：源文件指纹，见 <see cref="SourceKey"/>。</summary>
     private string _sourceKey;
-    private int _resumeSaveIntervalMs = 3000;
+    /// <summary>
+    /// 续传快照落盘间隔。2026-11-22 从 3000 降到 1000：
+    /// 512 路并发跑满时 3 秒就是几 MB 的空白，强杀或断电那几 MB 要重下；
+    /// 而快照本身只有几十 KB，多写两次的代价远小于用户白等。
+    /// </summary>
+    private int _resumeSaveIntervalMs = 1000;
     private string _expectedSha256;
     private string _expectedSha1;
     private string _expectedMd5;
     private StorageMode _storageMode = StorageMode.Shared;
     private long _sequentialWindowBytes;
+
+    private bool _sequentialFragmentMerge = true;
     private bool _enableMoovFirst = true;
     private int _batchMaxCount;
     private long _batchMaxBytes;
@@ -572,6 +593,61 @@ public class DownloadConfiguration : ICloneable, INotifyPropertyChanged
     }
 
     /// <summary>
+    /// 「整体限速」进行中时，**抑制因慢而重连**（2026-11-21 新增，只读）。
+    ///
+    /// <para>
+    /// 为什么单独一个开关、不复用 <see cref="OverallSlowActive"/>：
+    /// 后者历史上被老引擎拿去拦「假死抢救」，造成自我锁定，注释里明确写了
+    /// 「绝不能外泄给别的机制」。这里只放开一个**语义精确**的口子 ——
+    /// 只拦「这条连接比同伴慢」这一种重连。
+    /// </para>
+    ///
+    /// <para>
+    /// ⚠️ **不影响错误重连**：超时、断连、服务端掐断这些真故障仍然照常重连。
+    /// 被抑制的只是「慢但还活着」的连接 —— 它们会继续慢慢啃，
+    /// 总比反复握手、每次都从零开始强。
+    /// </para>
+    /// </summary>
+    public bool SuppressSlowReconnect
+    {
+        get { return _suppressSlowReconnect; }
+        set
+        {
+            if (value == _suppressSlowReconnect) return;
+            _suppressSlowReconnect = value;
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>
+    /// 本轮生效的「死亡底线」（字节/秒），低于它的连接不管同伴多慢都会被断开重连。
+    /// 由 <c>DownloadService</c> 每轮按在飞连接速度的中位数收缩，默认
+    /// <see cref="GeZi.Core.Support.SlowWatchdog.DeathFloorBps"/>（4 KB/s）。
+    ///
+    /// <para>
+    /// 🚨 2026-11-21 用户日志坐实的问题：h2 下 512 条流压在 8 条 TCP 上，
+    /// 服务端一旦把整条 IP 的配额压到 2~4 MB/s，单流就只有 3~4 KB/s ——
+    /// 正好卡在固定 4 KB/s 死亡底线附近，于是几百条流轮番被判慢、断开、重连。
+    /// 日志里「分片 0010 速度 3133 B/s 低于下限 4096 B/s」成片出现，
+    /// 每次重连都要重发 HEADERS 抢窗口，反而把总速压得更低。
+    /// </para>
+    /// <para>
+    /// 底线跟着中位数收缩后：正常期（中位数 30 KB/s）仍是 4 KB/s，判据不变；
+    /// 限速期（中位数 4 KB/s）降到 2 KB/s，只抓真正卡死的流。
+    /// </para>
+    /// </summary>
+    public long SlowDeathFloorBps
+    {
+        get { return _slowDeathFloorBps; }
+        set
+        {
+            if (value == _slowDeathFloorBps) return;
+            _slowDeathFloorBps = value;
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>
     /// 收尾期标志（2026-11-08 新增）。由 <c>DownloadService.PreemptRound</c> 每轮维护：
     /// 在飞连接数 ≤ <see cref="PreemptEndgameInflight"/> 即为收尾期。
     ///
@@ -614,6 +690,57 @@ public class DownloadConfiguration : ICloneable, INotifyPropertyChanged
     /// 传 null 时 <c>ChunkDownloader</c> 退回老行为（直接致命错误），保证默认等价。
     /// </para>
     /// </summary>
+    /// <summary>
+    /// 换链回调（由宿主注入，通常是「重新取一条直链」）。
+    /// <para>
+    /// 🚨 2026-11-22：给**分片级**换链用 —— 某个分片撞到 401/403/412 时不再让整个任务失败，
+    /// 而是就地要一条新链、换地址、立刻重试。服务实例与连接数全程不动，
+    /// 用户看不到「速度归零 → 重新爬」的过程。
+    /// </para>
+    /// </summary>
+    public Func<CancellationToken, Task<string>> LinkRefresher { get; set; }
+
+    private readonly object _linkRefreshGate = new object();
+    private string _cachedFreshLink;
+    private DateTime _cachedFreshAt = DateTime.MinValue;
+
+    /// <summary>
+    /// 取一条新直链；3 秒内复用同一条（512 路同时撞 403 时只取一次），取不到返回 null。
+    /// 异常一律吞掉 —— 换链失败不能让分片崩。
+    /// </summary>
+    public async Task<string> TryRefreshLinkAsync(CancellationToken cancel)
+    {
+        Func<CancellationToken, Task<string>> refresher = LinkRefresher;
+        if (refresher == null) return null;
+
+        lock (_linkRefreshGate)
+        {
+            if (!string.IsNullOrEmpty(_cachedFreshLink)
+                && (DateTime.UtcNow - _cachedFreshAt).TotalSeconds < 3.0)
+                return _cachedFreshLink;
+        }
+
+        string fresh = null;
+        try
+        {
+            fresh = await refresher(cancel).ConfigureAwait(false);
+        }
+        catch
+        {
+            fresh = null;
+        }
+
+        if (!string.IsNullOrEmpty(fresh))
+        {
+            lock (_linkRefreshGate)
+            {
+                _cachedFreshLink = fresh;
+                _cachedFreshAt = DateTime.UtcNow;
+            }
+        }
+        return fresh;
+    }
+
     public GeZi.Core.Support.RangeDowngradeGate RangeDowngrade
     {
         get { return _rangeDowngrade; }
@@ -758,6 +885,30 @@ public class DownloadConfiguration : ICloneable, INotifyPropertyChanged
     }
 
     /// <summary>
+    /// 顺序写是否用「分片独立落盘 + 流式按序合并」（默认 true，2026-11-22）。
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// false 时退回旧实现 <see cref="GeZi.DownloadEngine.Storage.SequentialFileStorage"/>
+    /// （内存重排窗口 + 严格按序追加）。留这个开关是为了出问题能一键回退，
+    /// 不是因为旧实现还有场景更优。
+    /// </para>
+    /// <para>
+    /// ⚠️ 只影响顺序写。共写走 <see cref="GeZi.DownloadEngine.Storage.SharedFileStorage"/>，
+    /// 这条开关对它没有任何作用。
+    /// </para>
+    /// </remarks>
+    public bool SequentialFragmentMerge
+    {
+        get { return _sequentialFragmentMerge; }
+        set
+        {
+            _sequentialFragmentMerge = value;
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>
     /// 是否启用「moov 优先」（默认 true）。仅对 MP4/M4V/MOV 生效。
     ///
     /// <para>
@@ -856,6 +1007,18 @@ public class DownloadConfiguration : ICloneable, INotifyPropertyChanged
     }
 
     /// <summary>
+    /// 慢连接换连接之前的等待毫秒数（默认 0 = 零退避）。
+    /// </summary>
+    /// <remarks>
+    /// 🚨 2026-11-22：零退避的前提是「换一条新连接可能落到别的快节点」。当所有直链
+    /// 都在同一个主机上时这个前提不成立 —— 换连接只是对同一台机器重新握手；
+    /// 而慢连接判据是相对的（全局平均 × 比例），高并发下每路本来就低于判据线，
+    /// 于是全体被判慢、全体立刻重连，形成重连风暴（实测一轮 706 次）。
+    /// 上层在多链只有一个主机时把这里设成 1~2 秒，把风暴降下来。
+    /// </remarks>
+    public int SlowReconnectDelayMs { get; set; }
+
+    /// <summary>
     /// Stream buffer size which is used for size of blocks
     /// </summary>
     public int BufferBlockSize
@@ -883,6 +1046,18 @@ public class DownloadConfiguration : ICloneable, INotifyPropertyChanged
     /// <summary>
     /// Check disk available size for download file before starting the download.
     /// </summary>
+    /// <summary>
+    /// 备用直链列表。非空且元素多于一个时，分片按 <c>Chunk.Start % Count</c> 分配到不同直链，
+    /// 每条直链独立享受服务端额度。空 = 只用请求本身的主地址（原行为）。
+    /// </summary>
+    public IList<string> AlternateUrls { get; set; }
+
+    /// <summary>
+    /// 分链字节计数器（可为 null = 不统计）。由调用方创建并注入，
+    /// 引擎每读一块就往对应链上记账，供上层差分出「每条直链多少速度」。
+    /// </summary>
+    public LinkByteCounter LinkCounter { get; set; }
+
     public bool CheckDiskSizeBeforeDownload
     {
         get => _checkDiskSizeBeforeDownload;
@@ -954,6 +1129,10 @@ public class DownloadConfiguration : ICloneable, INotifyPropertyChanged
     /// 取值理由：一轮重试的退避是 150ms→5s 指数增长，30 轮约等于「连续十几分钟毫无进展」，
     /// 正常网络抖动绝不可能连续 30 轮零字节。设 0 或负数表示关闭熔断（退回旧行为）。
     /// </para>
+    /// <para>
+    /// 🚨 2026-11-22：达到本阈值后**不再判死整个任务**，只让这一片歇
+    /// <see cref="StalledChunkCooldownSeconds"/> 秒、把连接让给别的分片，到点自动重试。
+    /// </para>
     /// </summary>
     public int StalledChunkRounds
     {
@@ -961,6 +1140,28 @@ public class DownloadConfiguration : ICloneable, INotifyPropertyChanged
         set
         {
             _stalledChunkRounds = value;
+            OnPropertyChanged();
+        }
+    }
+
+    private int _stalledChunkCooldownSeconds = 30;
+
+    /// <summary>
+    /// 一片连续无进展被熔断后，让路歇多少秒再自动重试（2026-11-22）。
+    /// <para>
+    /// 背景：迅雷按并发数限流时，个别分片会被持续回 503，而其余分片照常下、总进度在涨。
+    /// 原来这种「一片被限流」会直接抛出 <c>ChunkStalledException</c> 把整个任务判死，
+    /// 用户看到的就是进度归零、重新开始（实测 12:31~12:45 连续九次）。
+    /// 现在只让这一片退场，冷却到点由 worker 自动放回队列，任务继续推进。
+    /// </para>
+    /// <para>设 0 或负数表示冷却即刻结束（下一轮 worker 立刻重试它）。</para>
+    /// </summary>
+    public int StalledChunkCooldownSeconds
+    {
+        get => _stalledChunkCooldownSeconds;
+        set
+        {
+            _stalledChunkCooldownSeconds = value;
             OnPropertyChanged();
         }
     }

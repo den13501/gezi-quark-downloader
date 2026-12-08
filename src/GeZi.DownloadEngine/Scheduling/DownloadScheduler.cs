@@ -39,6 +39,16 @@ namespace GeZi.DownloadEngine
         Cancelled,
 
         /// <summary>
+        /// 任务被**主动跳过**，不是失败。
+        ///
+        /// 目前只有一种情况：同一落盘路径已经有任务在跑（去重命中）。
+        /// 原来这里报的是 <see cref="Failed"/>，于是任务卡显示「失败」、
+        /// 「重试下载」菜单亮起、历史记录记一条失败 —— 用户以为下载出错了，
+        /// 其实只是同一个文件被点了两次。跳过不是错误，也不该占用失败统计。
+        /// </summary>
+        Skipped,
+
+        /// <summary>
         /// 「已请求取消，但下载器还没真正退出」的中间态。
         ///
         /// 为什么需要它：<see cref="DownloadJob.CancelJob"/> 只是发一个取消信号，
@@ -163,6 +173,51 @@ namespace GeZi.DownloadEngine
         private static SemaphoreSlim LeaseOf(int panKind)
         {
             return PanConnLease[GeZi.Core.Support.PanConnBudget.NormalizePanKind(panKind)];
+        }
+
+        /// <summary>用户显式并发档位（0 = 自动，按机器资源推导）；由宿主在策略重建时注入。</summary>
+        public static int ExplicitTier { get; set; }
+
+        /// <summary>同时下载任务数（由宿主注入，用来算全局池容量）。</summary>
+        public static int PlannedTasks { get; set; } = 3;
+
+        private static readonly object GlobalLeaseLock = new object();
+        private static SemaphoreSlim _globalLease;
+        private static int _globalLeaseSize;
+
+        /// <summary>当前全局池容量（0 表示还没建）。</summary>
+        private static int GlobalLeaseSize()
+        {
+            lock (GlobalLeaseLock) return _globalLeaseSize;
+        }
+
+        /// <summary>
+        /// 取全局在飞池。容量变了就换一个新池：旧池里还挂着的任务照旧归还到旧池，
+        /// 新任务用新池 —— 切换窗口内可能短暂超出新上限，但绝不会永久泄漏。
+        /// </summary>
+        private static SemaphoreSlim GlobalLease()
+        {
+            // 显式档位：容量 = 档位 × 计划任务数 —— 单任务永远能拿满档位，
+            // 不再被自动推导的 256 夹成 256（2026-12-05 真机反馈后修正）。
+            int budget = GeZi.Core.Support.ConcurrencyBudget.ForExplicit(ExplicitTier, PlannedTasks);
+            if (budget <= 0)
+            {
+                budget = GeZi.Core.Support.ConcurrencyBudget.GlobalFor(
+                    GeZi.Core.Support.ConcurrencyBudget.AvailableMemoryBytes(),
+                    GeZi.Core.Support.ConcurrencyBudget.CpuCount(),
+                    0);
+            }
+            if (budget < 1) budget = 1;
+
+            lock (GlobalLeaseLock)
+            {
+                if (_globalLease == null || _globalLeaseSize != budget)
+                {
+                    _globalLease = new SemaphoreSlim(budget, budget);
+                    _globalLeaseSize = budget;
+                }
+                return _globalLease;
+            }
         }
 
         /// <summary>登记一个任务进入本网盘（返回进入后的在跑数，供算份额）。</summary>
@@ -306,19 +361,32 @@ namespace GeZi.DownloadEngine
         /// 压到每批 2~4 段，不再需要按磁盘类型退回顺序写。
         /// <see cref="SequentialFileStorage"/> 实现保留作兜底，但不再自动选用。</para>
         /// <para>磁盘类型仍然探测，但只用于日志（让用户知道探测到了什么）。</para>
+        /// <para>2026-11-22：顺序写已下架，恒走共写（见 <see cref="DiskMedia.StorageModeForPath"/>）。</para>
         /// </summary>
         private StorageMode ResolveStorageMode(DownloadJob job)
         {
-            if (FusionStorageMode.HasValue) return FusionStorageMode.Value;
-
             DiskMediaKind kind = DiskMedia.DetectForPath(job.Dest);
+            // 探测仍然做，只用于日志与并发上限（HddMaxConcurrency）。
+            bool usb = DiskMedia.IsUsbAttached(job.Dest);
+
+            // 🚨 2026-11-22：顺序写已下架（用户拍板），落盘方式恒为共写。
+            //   统一走 DiskMedia.StorageModeForPath（当前恒返回 Shared）：
+            //   要重新启用顺序写，只改那一个函数 + 恢复设置页单选即可。
+            //   ⚠️ FusionStorageMode 属性保留但不再参考 —— 恢复时在这里加回
+            //   `if (FusionStorageMode.HasValue) mode = FusionStorageMode.Value;`。
+            StorageMode mode = DiskMedia.StorageModeForPath(job.Dest);
+
+            // 给 UI 用（TaskItem.CanPlay）。顺序写已下架 → 恒为 1（共写），播放不受限。
+            job.ResolvedStorageMode = (int)mode;
+
             char drive;
             if (DiskMedia.TryConsumeFirstProbeForPath(job.Dest, out drive))
             {
                 Log?.Invoke("[落盘] " + drive + ": 判定为 " + DiskMedia.Describe(kind)
-                    + "，统一走 共写（预分配 + 16 MB 写合并，无合并阶段）");
+                    + (usb ? "，走 USB 总线" : "")
+                    + "，本次走共写（预分配 + 写合并，可边下边看）");
             }
-            return StorageMode.Shared;
+            return mode;
         }
 
         /// <summary>
@@ -371,7 +439,34 @@ namespace GeZi.DownloadEngine
 
         private async Task RunOneAsync(DownloadJob job, SemaphoreSlim sem, int plannedConcurrency, IProgress<JobUpdate> progress, CancellationToken globalCancel)
         {
-            await sem.WaitAsync(globalCancel).ConfigureAwait(false);
+            // 🚨 2026-11-22：排队等并发槽时也必须能被**单任务取消**打断。
+            //   原来这里只等 globalCancel —— 一个排在第 5 位的任务被用户删掉之后，
+            //   要等前面 4 个跑完才肯退出，界面上「正在删除…」能挂好几分钟。
+            //   现在两条信号赛跑：先拿到槽位就正常开始，先被取消就立刻上报终态。
+            Task waitSlot = sem.WaitAsync(globalCancel);
+            bool cancelledWhileQueued = false;
+            using (var slotWatch = CancellationTokenSource.CreateLinkedTokenSource(job.Cancel.Token))
+            {
+                Task cancelSignal = Task.Delay(Timeout.Infinite, slotWatch.Token);
+                cancelledWhileQueued = await Task.WhenAny(waitSlot, cancelSignal).ConfigureAwait(false) != waitSlot;
+
+                // 拆掉那个无限等待的定时器，并把它抛出的 TaskCanceledException 观察掉
+                slotWatch.Cancel();
+                try { await cancelSignal.ConfigureAwait(false); } catch { /* 这是我们自己取消的无限等待定时器，TaskCanceledException 是预期结果，只需 observe 掉避免未观察异常。 */ }
+            }
+
+            if (cancelledWhileQueued)
+            {
+                // 槽位如果后来还是给了，必须还回去 —— 否则并发槽永久泄漏，
+                // 后面的任务会一直排在这一格后面（表现为「明明没任务在跑却排不进」）。
+                _ = waitSlot.ContinueWith(
+                    t => { if (t.Status == TaskStatus.RanToCompletion) sem.Release(); },
+                    TaskScheduler.Default);
+                Report(progress, job, JobState.Cancelled, "已取消（尚未开始下载）");
+                return;
+            }
+
+            await waitSlot.ConfigureAwait(false);
 
             // 同路径互斥：抢不到就跳过（不排队），避免两个下载器同时写同一个文件。
             //
@@ -381,6 +476,9 @@ namespace GeZi.DownloadEngine
             string destKey = DestKey(job.Dest);
             bool owned = false;
             int leased = 0;
+            // 全局在飞额度（T09）：与网盘租约分开记，finally 里逐份归还。
+            SemaphoreSlim glease = null;
+            int leasedGlobal = 0;
             // 进/出本网盘的「在跑任务数」必须成对：进入时在并发槽之后立刻登记，
             // 离开时无论如何都要减回去，否则该网盘的在跑数只增不减，
             // 后续任务的份额会被越摊越小（假死在跑数）。
@@ -393,7 +491,7 @@ namespace GeZi.DownloadEngine
             {
                 if (!_activeDests.TryAdd(destKey, 0))
                 {
-                    Report(progress, job, JobState.Failed, "已跳过：同一文件正在下载中");
+                    Report(progress, job, JobState.Skipped, "已跳过：同一文件正在下载中");
                     return;
                 }
                 owned = true;
@@ -431,7 +529,7 @@ namespace GeZi.DownloadEngine
                 //   比单任务 512 路还糟（三个任务各有各的 16MB 写合并窗口，磁头在三套偏移间跳）。
                 //   现在按盘符聚合：单任务软上限 = min(盘配额 ÷ 本盘任务数 × 2, 盘配额)。
                 //   本盘只有 1 个任务时算出 = 盘配额，**与改造前逐字等价**。
-                if (DiskMedia.DetectForPath(job.Dest) == DiskMediaKind.Hdd)
+                if (DiskMedia.TreatsAsHdd(job.Dest))
                 {
                     int diskCap = GeZi.Core.Support.DiskConnBudget.DiskCapFor(true, HddMaxConcurrency);
                     int diskRunning = RunningOnDisk(job.Dest);
@@ -527,6 +625,32 @@ namespace GeZi.DownloadEngine
                     leased++;
                 }
 
+                // ---- 全局在飞额度（T09）----
+                // 网盘租约只管「这一家」，四家各开 4096 时整机仍会被挂满。
+                // 这里再套一层全局池：至少拿 1 条（保证任务能开始），其余能拿多少拿多少；
+                // 拿不满就把多出来的网盘租约**立刻还回去**，免得占着额度不用。
+                glease = GlobalLease();
+                for (int i = 0; i < leased; i++)
+                {
+                    if (i == 0)
+                    {
+                        await glease.WaitAsync(globalCancel).ConfigureAwait(false);
+                        leasedGlobal++;
+                        continue;
+                    }
+                    if (!await glease.WaitAsync(0, globalCancel).ConfigureAwait(false))
+                        break;
+                    leasedGlobal++;
+                }
+                if (leasedGlobal < leased)
+                {
+                    if (Log != null)
+                        Log("[并发] 全局预算只给得出 " + leasedGlobal + " 条，本任务 " + leased
+                        + " -> " + leasedGlobal + "（全局上限 " + GlobalLeaseSize() + "）");
+                    lease.Release(leased - leasedGlobal);
+                    leased = leasedGlobal;
+                }
+
                 if (Log != null)
                     Log("[并发] 连接租约：申请 " + wantedLease + "，实得 " + leased
                         + "（本网盘预算 " + panBudget + "，本网盘在跑 " + running
@@ -612,6 +736,9 @@ namespace GeZi.DownloadEngine
             finally
             {
                 // 先还连接额度，再放并发槽：下一个任务一进来就能拿到刚释放的额度。
+                // 全局额度也必须还 —— 漏一份就是永久泄漏，后面的任务会慢慢排死。
+                if (leasedGlobal > 0 && glease != null)
+                    glease.Release(leasedGlobal);
                 if (leased > 0)
                     LeaseOf(job.PanKind).Release(leased);
                 // 退出本网盘的「在跑任务数」。必须在算份额的信号量归还之后再减，
@@ -670,8 +797,23 @@ namespace GeZi.DownloadEngine
 
         private sealed class JobProgressAdapter : IProgress<DownloadProgress>
         {
+            /// <summary>进度帧的合并窗口（毫秒）。10 帧/秒对界面已经完全够用。</summary>
+            /// <remarks>
+            /// 🚨 2026-11-22：引擎每读一个 64KB 就抛一次进度，25 MB/s 下是每秒 400 帧、
+            /// 多任务叠加轻松破千。原来这里原样转给 <see cref="IProgress{T}"/>，
+            /// 而这个 <c>Progress&lt;JobUpdate&gt;</c> 会逐帧 Dispatcher 投递到 UI 线程，
+            /// 每一帧还要走 <c>FindTaskRow</c> + 十几次属性变更 —— 用户实测
+            /// 「下载时整个窗口点不动、CPU 80%」（issue #31/#32）就是这个原因。
+            /// 同文件里 diagnostics 那条路反而有 2 秒节流，UI 这条当初漏了。
+            /// </remarks>
+            private const int ReportIntervalMs = 100;
+
             private readonly DownloadJob _job;
             private readonly IProgress<JobUpdate> _outer;
+
+            private long _lastReportTicks;
+            private string _lastPhase;
+            private long _lastTotal;
 
             public JobProgressAdapter(DownloadJob job, IProgress<JobUpdate> outer)
             {
@@ -681,6 +823,32 @@ namespace GeZi.DownloadEngine
 
             public void Report(DownloadProgress value)
             {
+                if (value == null)
+                {
+                    return;
+                }
+
+                // 这两类帧无论多密都必须原样透传，合并掉会直接毁掉既有修复：
+                //   ① 阶段变了 —— 「正在合并分片」是保活唯一的兜底信号
+                //      （MainWindow.Browse.cs 的 RefreshSleepGuard 读 item.Phase），吞掉就会在
+                //      合并期间提前释放保活，电脑睡过去。
+                //   ② 总长从 0 变正 —— MainWindow.OnJobUpdate 靠这一刻把 Size 落盘，
+                //      吞掉就是 11-02 修过的「重启后大小未知」。
+                // 已下字节的变化不需要单独透传：合并窗口本身就有 10 帧/秒，
+                // Done 一定会在窗口到点时被带出去，LastProgressUtc 不会被饿着。
+                bool mustPass = !string.Equals(value.Phase ?? "", _lastPhase ?? "", StringComparison.Ordinal)
+                    || (_lastTotal <= 0 && value.Total > 0);
+
+                long now = Environment.TickCount;
+                if (!mustPass && now - _lastReportTicks < ReportIntervalMs)
+                {
+                    return;
+                }
+
+                _lastPhase = value.Phase;
+                _lastTotal = value.Total;
+                _lastReportTicks = now;
+
                 _outer?.Report(new JobUpdate { Job = _job, State = JobState.Downloading, Progress = value });
             }
         }

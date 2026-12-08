@@ -97,7 +97,7 @@ namespace GeZi
                 || ReferenceEquals(control, OutDirBox)
                 || ReferenceEquals(control, AutoCleanCheck)
                 || ReferenceEquals(control, UseSystemProxyCheck)
-                || ReferenceEquals(control, PerPanThreadsButton);
+                || ReferenceEquals(control, PanThreadQuarkRadio);
         }
 
         /// <summary>
@@ -120,7 +120,7 @@ namespace GeZi
                 {
                     int conc = _settings.ConcurrentTasks;
                     if (conc < 1) conc = 1;
-                    if (conc > 6) conc = 6;
+                    if (conc > 3) conc = 3;
                     ConcurrentBox.SelectedIndex = conc - 1;
                 }
                 else if (ReferenceEquals(origin, HddThreadsBox))
@@ -142,6 +142,7 @@ namespace GeZi
                 // 其它 sender（「四家网盘分别设置」「浏览…」）在弹窗前就被拦，
                 // 界面状态根本没变，无需回滚。
             }
+            // 回滚界面控件失败就跳过：设置值本身已在 _applyingSettings 保护下，界面残留由下次刷新纠正
             catch { }
             finally
             {
@@ -159,6 +160,26 @@ namespace GeZi
         {
             if (_applyingSettings) return;
             if (BlockSettingsWhenBusy(sender)) return;
+
+            // 2026-12-05 用户要求：机械盘上允许展开下拉看选项，
+            // 但真选了别的值就立刻改回 1，并用灵动岛告知原因。
+            // （比禁用下拉更诚实：禁用会让人以为界面坏了。）
+            if (ReferenceEquals(sender, ConcurrentBox) && IsConcurrentLockedToHdd())
+            {
+                _applyingSettings = true;
+                try
+                {
+                    if (ConcurrentBox.SelectedIndex != 0) ConcurrentBox.SelectedIndex = 0;
+                }
+                finally
+                {
+                    _applyingSettings = false;
+                }
+                ShowIslandNotice(UiText.Get("String.Code.MainWindow.SettingsGuard.a53776e187"));
+                Log(UiText.Get("String.Code.MainWindow.SettingsGuard.0cc3007ffc"));
+                return;
+            }
+
             ApplySettings();
         }
 
@@ -170,6 +191,8 @@ namespace GeZi
             if (_applyingSettings) return;
             if (BlockSettingsWhenBusy(sender)) return;
             ApplySettings();
+            // 目录真变了 → 告诉用户这块盘是什么、落盘方式选了哪个
+            HintDiskMediaIfOutDirChanged();
             e.Handled = true;
         }
 
@@ -192,19 +215,20 @@ namespace GeZi
         }
 
 
-        /// <summary>「四家网盘分别设置」按钮 —— 弹窗前就拦，别让用户白开一个弹窗。</summary>
-        private void OnGuardedPerPanThreadsClick(object sender, RoutedEventArgs e)
+        /// <summary>下载目录输入框失焦：先按普通设置项应用，再补一次磁盘检测提示。</summary>
+        private void OnGuardedOutDirLostFocus(object sender, RoutedEventArgs e)
         {
-            if (BlockSettingsWhenBusy(sender)) return;
-            OnPerPanThreadsClick(sender, e);
+            OnGuardedSettingChanged(sender, e);
+            HintDiskMediaIfOutDirChanged();
         }
-
 
         /// <summary>「浏览…」按钮 —— 选完目录才会 ApplySettings，但开了对话框才发现不让改很气人。</summary>
         private void OnGuardedBrowseOutDir(object sender, RoutedEventArgs e)
         {
             if (BlockSettingsWhenBusy(sender)) return;
             OnBrowseOutDir(sender, e);
+            // 选完目录、ApplySettings 已经跑过 → 再告诉用户这块盘是什么
+            HintDiskMediaIfOutDirChanged();
         }
     }
 }

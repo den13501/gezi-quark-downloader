@@ -34,4 +34,29 @@ namespace GeZi.Core.Api
             HttpStatus = httpStatus;
         }
     }
+
+    /// <summary>
+    /// 分享需要提取码（夸克 <c>code=41008</c>）。
+    /// <para>
+    /// 这是**正常业务分支**，不是故障：用户粘了一个需要提取码的分享链接、
+    /// 但提取码框是空的，服务端就会这么回。上层应当提示用户填提取码并重试，
+    /// 而不是把它记成「解析失败」让人以为链接坏了。
+    /// </para>
+    /// <para>
+    /// 继承 <see cref="QuarkApiException"/> 是为了让所有已有的 catch 分支继续工作；
+    /// 需要专门处理的调用方在前面加一个 <c>catch (PasscodeRequiredException)</c> 即可。
+    /// </para>
+    /// </summary>
+    public class PasscodeRequiredException : QuarkApiException
+    {
+        /// <summary>服务端在 <c>data</c> 里顺带返回的分享标题（可能为空）。</summary>
+        public string ShareTitle { get; }
+
+        public PasscodeRequiredException(string message, string shareTitle = null,
+            object code = null, object status = null)
+            : base(message, code, status)
+        {
+            ShareTitle = shareTitle;
+        }
+    }
 }

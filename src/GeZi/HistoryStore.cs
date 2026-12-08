@@ -17,6 +17,7 @@ using System.IO;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
 using System.Text;
+using GeZi.Core.Api;
 using GeZi.Core.Support;
 using GeZi.Providers;
 using GeZi.Providers.Quark;
@@ -98,6 +99,16 @@ namespace GeZi
 
         /// <summary>上面那次结论的时刻（"yyyy-MM-dd HH:mm:ss"），用来做跨会话的缓存有效期。</summary>
         [DataMember(Order = 10)] public string ValidityAt { get; set; }
+
+        /// <summary>
+        /// 解析时用户粘的**原始链接**。
+        /// <para>
+        /// 2026-12-05：这是分享记录的唯一事实源。原来只存 PwdId + PanKind，
+        /// 打开时靠 BuildShareUrl 重新拼 —— 一旦 ID 被污染或 kind 存错，
+        /// 拼出来的就是「看着对、打不开」的链接。现在优先用它。
+        /// </para>
+        /// </summary>
+        [DataMember(Order = 11)] public string Url { get; set; }
     }
 
     /// <summary>
@@ -189,6 +200,9 @@ namespace GeZi
                 if (s.Records == null) s.Records = new List<HistoryRecord>();
                 if (s.Pending == null) s.Pending = new List<PendingTask>();
                 if (s.Shares == null) s.Shares = new List<ShareHistoryEntry>();
+                // 2026-12-05：清洗旧版分享 ID 解析 bug 留下的脏数据
+                // （如 `aqzecRA1FGBhttps`），并把能推断的 PanKind 修正过来。
+                SanitizeShares(s.Shares);
                 // 状态文件里存的 Url/Token/Stoken/Passcode 是 DPAPI 密文；
                 // 内存中恢复成明文，UI 与续传逻辑无需感知加密细节。
                 DecryptSecrets(s);
@@ -216,6 +230,7 @@ namespace GeZi
                 }
                 catch
                 {
+                    // 備份檔同樣無法讀取時降級為空記錄，損毀主檔已留檔
                 }
             }
             return new State
@@ -225,6 +240,56 @@ namespace GeZi
                 Shares = new List<ShareHistoryEntry>(),
             };
         }
+
+        /// <summary>
+        /// 清洗解析历史里的脏数据。
+        /// <para>
+        /// 2026-12-05：旧版 <c>ShareUrlParser</c> 在连着粘两条链接时，会把后一条的
+        /// <c>https</c> 吞进分享 ID（用户收藏里就有 `aqzecRA1FGBhttps`）。
+        /// 这种 ID 拼出来的链接必定解析不了，而且对应的 PanKind 也可能是错的（阿里分享被当成夸克）。
+        /// 这里把尾巴切掉，并按 ID 形状推断真正的网盘。
+        /// </para>
+        /// </summary>
+        private static void SanitizeShares(List<ShareHistoryEntry> shares)
+        {
+            if (shares == null) return;
+            foreach (var it in shares)
+            {
+                if (it == null || string.IsNullOrEmpty(it.PwdId)) continue;
+
+                int cut = it.PwdId.IndexOf("http", StringComparison.OrdinalIgnoreCase);
+                if (cut > 0) it.PwdId = it.PwdId.Substring(0, cut);
+
+                // 只有当录入值不合法（默认 0 = 夸克）且 ID 形状指向其它一家时才推断，
+                // 正常写入的 PanKind 不动。
+                if (it.PanKind <= 0)
+                {
+                    int guessed = GuessPanKind(it.PwdId);
+                    if (guessed != 0) it.PanKind = guessed;
+                }
+            }
+        }
+
+        /// <summary>
+        /// 按分享 ID 的形状推断它属于哪家（仅用于修复老脏数据）：
+        /// · 阿里：11 位 base62，含大写字母（aqzecRA1FGB）
+        /// · 迅雷：纯数字
+        /// · 夸克/UC：12 位小写十六进制 —— 与默认 0 一致，不用改
+        /// </summary>
+        private static int GuessPanKind(string shareId)
+        {
+            if (string.IsNullOrEmpty(shareId)) return 0;
+            bool hasUpper = false, allDigit = true;
+            foreach (char c in shareId)
+            {
+                if (char.IsUpper(c)) hasUpper = true;
+                if (!char.IsDigit(c)) allDigit = false;
+            }
+            if (allDigit) return (int)PanKind.Xunlei;
+            if (hasUpper && shareId.Length == 11) return (int)PanKind.Aliyun;
+            return 0;
+        }
+
 
         /// <summary>
         /// 把读不动的 <c>GeZi.state.json</c> 改名留档（<c>.broken-yyyyMMddHHmmss</c>）。
@@ -260,7 +325,15 @@ namespace GeZi
             }
         }
 
-        private static void Save(State s)
+        /// <summary>
+        /// 保存状态。返回 false = 没写进磁盘（已记日志）。
+        /// <para>
+        /// 🚨 2026-12-04（T27）：原来这里是裸 catch，写盘失败完全静默 ——
+        /// 用户关掉软件再打开，任务列表和续传记录就凭空消失，日志里一个字都没有。
+        /// 现在失败必须留痕，并把结果返回给调用方。
+        /// </para>
+        /// </summary>
+        private static bool Save(State s)
         {
             string tmp = null;
             Action restore = null;
@@ -283,17 +356,20 @@ namespace GeZi
                 else
                     File.Move(tmp, path);
             }
-            catch
+            catch (Exception ex)
             {
-                try { if (!string.IsNullOrEmpty(tmp)) File.Delete(tmp); } catch { }
+                try { if (!string.IsNullOrEmpty(tmp)) File.Delete(tmp); } catch { /* 删不掉临时文件只会留下一个 .tmp 残片；state.json 未被覆盖（Replace/Move 之前失败才会进这里） */ }
+                try { FileLog.Write(LogLevel.Detail, "[state] 保存失败: " + ex.GetType().Name + " " + ex.Message); } catch { /* 保存失败已返回 false 交给调用方，连日志都写不进时无处可写，不能反过来抛 */ }
+                return false;
             }
             finally
             {
                 if (restore != null)
                 {
-                    try { restore(); } catch { }
+                    try { restore(); } catch { /* finally 里把临时密文字段还原成明文；还原失败时 ProtectField 对已加密值原样返回，下次 Save 不会二次加密 */ }
                 }
             }
+            return true;
         }
 
         // ---------------- 敏感字段加解密 ----------------
@@ -374,7 +450,7 @@ namespace GeZi
             {
                 foreach (var r in restore)
                 {
-                    try { r(); } catch { }
+                    try { r(); } catch { /* 每个字段的还原互相独立，某个失败不影响其它字段；未还原的那个保持密文，重新加密时原样返回 */ }
                 }
             };
         }
@@ -452,7 +528,7 @@ namespace GeZi
         ///    不能因为他又点了一次这条链接就悄悄取消。
         /// </summary>
         public static void AddShareHistory(string pwdId, string passcode, string startFid,
-            string name, bool isFolder, int panKind = 0)
+            string name, bool isFolder, int panKind = 0, string url = null)
         {
             if (string.IsNullOrEmpty(pwdId)) return;
             try
@@ -478,6 +554,7 @@ namespace GeZi
                     IsFolder = isFolder,
                     Pinned = wasPinned,
                     PanKind = panKind,
+                    Url = url ?? "",
                     Time = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
                 });
                 if (s.Shares.Count > MaxShareHistory)
@@ -485,7 +562,10 @@ namespace GeZi
                 Save(s);
                 }
             }
-            catch { }
+            catch
+            {
+                // Load 读坏会先留档成空状态、Save 失败自己记 Detail，这里没有需要再处理的异常
+            }
         }
 
         /// <summary>置顶 / 取消置顶某条解析历史。</summary>
@@ -505,7 +585,10 @@ namespace GeZi
                     Save(s);
                 }
             }
-            catch { }
+            catch
+            {
+                // 置顶只改内存加一次 Save；Save 失败已在内部记 Detail，最坏是这次置顶重启后回退
+            }
         }
 
         /// <summary>
@@ -539,7 +622,10 @@ namespace GeZi
                 if (changed) Save(s);
                 }
             }
-            catch { }
+            catch
+            {
+                // 批量结论一次写盘，Save 失败已在内部记 Detail；下次打开面板会重新校验
+            }
         }
 
         /// <summary>删掉某条解析历史（按 pwd_id）。</summary>
@@ -559,7 +645,10 @@ namespace GeZi
                     Save(s);
                 }
             }
-            catch { }
+            catch
+            {
+                // 删除同样走 Load 改 Save；Save 失败已在内部记 Detail，最坏是这条记录下次还在
+            }
         }
 
         /// <summary>
@@ -644,41 +733,6 @@ namespace GeZi
     /// 新增字段一律用 <c>Order &gt; 9</c>，且旧文件没有这些字段时反序列化为默认值
     /// （DataContractJsonSerializer 允许缺字段），保证向后兼容。
     /// </summary>
-    /// <summary>
-    /// 一条未完成任务的**来源类型** —— 决定续传时该怎么重新取直链。
-    /// <para>
-    /// 🚨 2026-11-03 新增：原来只有 FromShare 一个 bool，却要表达三种语义，
-    /// 结果阿里/迅雷分享被当成「需要分享凭证」，续传必然失败（用户实测）。
-    /// 拆成枚举后，每个分支的取链方式一目了然。
-    /// </para>
-    /// </summary>
-    public enum PendingSource
-    {
-        /// <summary>我的网盘里的自有文件：按 Fid 走 OwnDownloadLinks，不需要任何分享凭证。</summary>
-        OwnDrive = 0,
-
-        /// <summary>
-        /// 分享免转存（不写入网盘，直接从分享取链）。
-        /// <para>夸克/UC 需要 pwd_id + stoken + share_fid_token 三件套。</para>
-        /// </summary>
-        ShareNoSave = 1,
-
-        /// <summary>
-        /// 分享已转存到自己网盘（夸克/UC 的「转存→取直链」）。
-        /// <para>文件在网盘里，取链用 SavedFid（没有则退回 Fid），不需要 stoken。</para>
-        /// </summary>
-        ShareSaved = 2,
-
-        /// <summary>
-        /// 阿里/迅雷分享：provider 内部自己完成「转存→取直链」。
-        /// <para>
-        /// 🚨 这一类的记录里 PwdId/Stoken **天然为空**，
-        /// 所以判据**绝不能**要求它们 —— 这是 2026-11-02 那批续传失败的根因。
-        /// </para>
-        /// </summary>
-        ShareProvider = 3,
-    }
-
     [DataContract]
     public class PendingTask
     {
@@ -817,6 +871,21 @@ namespace GeZi
         /// </summary>
         [DataMember(Order = 26)] public string AccountTag { get; set; }
 
+        /// <summary>
+        /// 上次下载用的直链 + 请求头的**加密快照**（见 <c>LinkSnapshot</c>）。
+        /// <para>
+        /// 续传时一律重新取链，可取链要网盘接口可用 —— 断网、维护、分享失效、账号被切，
+        /// 任何一条都会让已下 90% 的任务彻底动不了，而直链和头当时就在手上。
+        /// 存下来之后这些情况能先用存量链把剩下的下完；链过期会如实 403，不判死。
+        /// </para>
+        /// <para>
+        /// 存的是凭证（Cookie），所以**必须**是 <see cref="GeZi.Core.Support.SecretProtector"/>
+        /// 的密文；解不开（换机器/换用户）就当没有，不影响正常取链。
+        /// 旧记录缺这个字段 → 空串，行为与以前一致。
+        /// </para>
+        /// </summary>
+        [DataMember(Order = 27)] public string LinkSnapshot { get; set; }
+
         /// <summary>按本地日期返回分组标签。判据只在 Core 的 PendingDateGroup 里有一份。</summary>
         public string DateGroupLabel()
         {
@@ -847,15 +916,10 @@ namespace GeZi
             if (Source > 0)
                 return (PendingSource)Source;
 
-            if (!FromShare)
-                return PendingSource.OwnDrive;
-
-            if (PanKindValue == 2 || PanKindValue == 3)
-                return PendingSource.ShareProvider;
-
-            return string.IsNullOrEmpty(SavedFid)
-                ? PendingSource.ShareNoSave
-                : PendingSource.ShareSaved;
+            // 2026-12-05：判据合一到 PendingSourceRules（写侧 MainWindow.ResolvePendingSource
+            // 与读侧这里原来是两份实现，注释都写着「必须一致」，但一份用魔数 2/3、
+            // 一份用 LinkRoutePolicy —— 同一个事实的两份拷贝，迟早分叉）。
+            return PendingSourceRules.From(FromShare, PanKindValue, SavedFid);
         }
 
         /// <summary>

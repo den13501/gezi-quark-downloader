@@ -24,6 +24,7 @@ using System.Threading.Tasks;
 using GeZi.Core.Models;
 using GeZi.Core.Support;
 using GeZi.Core.Api;
+using GeZi.Providers.Shared;
 
 namespace GeZi.Providers.Aliyun
 {
@@ -46,11 +47,14 @@ namespace GeZi.Providers.Aliyun
     /// 这里会明确抛错而不是静默失败 —— 宁可见到"该网盘暂不可用"，也不要拿到坏链接。
     /// </para>
     /// </summary>
-    public sealed class AliyunClient : IPanProvider
+    public sealed class AliyunClient : IPanProvider, IPanLoginStateSource
     {
         private readonly HttpClient _http;
         private readonly HttpClientHandler _handler;
         private readonly string _apiBase;
+
+        /// <summary>阿里的区域标识（user/get 的 domain_id，如 bj29）。PDS 取链域名用它拼。</summary>
+        private string _domainId;
         private readonly string _authBase;
 
         private string _refreshToken;
@@ -116,6 +120,26 @@ namespace GeZi.Providers.Aliyun
         /// </para>
         /// </summary>
         private string _lastSaveError = "";
+
+        /// <summary>
+        /// <c>GeZi</c> 中转根目录的 file_id 缓存（2026-12-04）。
+        /// <para>
+        /// 🚨 原来每个文件都要「列根目录找 GeZi」一次（找不到再建）—— 20 个文件就是
+        /// 20 次列表请求。而我们刚把取链改成 4 路并发，这些请求会一起打出去，
+        /// 正好撞在阿里的限流上：越优化越容易触发 429。
+        /// 缓存之后整批只解析一次；任何异常（目录被用户删掉、权限变化）都清空缓存，
+        /// 下一个文件重新解析，不会拿着死 id 反复失败。
+        /// </para>
+        /// </summary>
+        private string _rootFolderCacheName = "";
+
+        private string _rootFolderCacheId = "";
+
+        private void InvalidateRootFolderCache()
+        {
+            _rootFolderCacheName = "";
+            _rootFolderCacheId = "";
+        }
 
         /// <summary>最近一次转存失败的原因（空 = 没有失败记录）。</summary>
         public string LastSaveError
@@ -230,9 +254,33 @@ namespace GeZi.Providers.Aliyun
             }
         }
 
+        /// <summary>
+        /// 转存/列目录/删除前的统一挡板用的判据：比 <see cref="IsLoggedIn"/> 多算上
+        /// 短命 access_token（它也在时先去换/续，不该被本地挡掉）。
+        /// </summary>
+        private bool HasLoginCredential
+        {
+            get
+            {
+                return !string.IsNullOrEmpty(_refreshToken)
+                    || !string.IsNullOrEmpty(_webAccessToken)
+                    || !string.IsNullOrEmpty(_accessToken);
+            }
+        }
+
         public string AccountName
         {
             get { return _accountName ?? ""; }
+        }
+
+        /// <summary>
+        /// 账号的稳定 id（<c>/v2/user/get</c> 的 <c>user_id</c>）。
+        /// 设备签名本来就要用它，这里只是**暴露**出来给账号档案做身份 ——
+        /// 昵称会重名、会被改，user_id 不会。
+        /// </summary>
+        public string AccountId
+        {
+            get { return _userId ?? ""; }
         }
 
         /// <summary>
@@ -262,6 +310,9 @@ namespace GeZi.Providers.Aliyun
         {
             get { return _lastError ?? ""; }
         }
+
+        /// <summary>最近一次校验的统一结论（见 <see cref="PanLoginState"/>）。</summary>
+        public PanLoginState LoginState { get; private set; } = PanLoginState.Unknown("尚未校验登录态");
 
         public string RefreshToken
         {
@@ -444,8 +495,13 @@ namespace GeZi.Providers.Aliyun
                         ? (lastError ?? "换 token 请求失败")
                         : (PanJson.AsString(PanJson.Get(res, "message"))
                            ?? PanJson.AsString(PanJson.Get(res, "error_description")) ?? "未知错误");
+                    string errCode = res == null ? null
+                        : (PanJson.AsString(PanJson.Get(res, "code"))
+                           ?? PanJson.AsString(PanJson.Get(res, "error")));
+                    // 带上 OAuth 错误码（invalid_grant 等）：上层据此判定"必须重登"，
+                    // 而不是把一次网络失败也当成令牌过期。
                     throw new QuarkApiException("阿里云盘刷新登录态失败：" + msg
-                        + "（refresh_token 可能已过期，需重新登录）。");
+                        + "（refresh_token 可能已过期，需重新登录）。", errCode);
                 }
 
                 _accessToken = newAccess;
@@ -469,7 +525,7 @@ namespace GeZi.Providers.Aliyun
             {
                 if (entered)
                 {
-                    try { _tokenGate.Release(); } catch { }
+                    try { _tokenGate.Release(); } catch { /* 取 token 的并发闸门：Release 失败（已满 / 已释放）不能覆盖 token 已刷新成功的结果。 */ }
                 }
             }
         }
@@ -477,6 +533,7 @@ namespace GeZi.Providers.Aliyun
         /// <summary>校验登录态并取昵称。</summary>
         public async Task<(bool ok, string nick)> ValidateAsync(CancellationToken cancel = default)
         {
+            LoginState = PanLoginState.Unknown("正在校验登录态");
             try
             {
                 await EnsureAccessTokenAsync(cancel).ConfigureAwait(false);
@@ -504,6 +561,11 @@ namespace GeZi.Providers.Aliyun
                 string did = PanJson.AsString(PanJson.Get(res, "default_drive_id")) ?? "";
                 if (!string.IsNullOrEmpty(did))
                     _driveId = did;
+
+                // 2026-12-05：取链韠 PDS 域名需要区域标识（如 bj29）
+                string dom = PanJson.AsString(PanJson.Get(res, "domain_id")) ?? "";
+                if (!string.IsNullOrEmpty(dom))
+                    _domainId = dom;
 
                 // 阿里改版后 default_drive_id 指向「备份盘」，用户「全部文件」在「资源盘」。
                 // 照官方 fetchUser 的兜底：user/get 没给 resource_drive_id 就调 driveMigrate 补拿。
@@ -547,6 +609,7 @@ namespace GeZi.Providers.Aliyun
                 }
 
                 _lastError = "";
+                LoginState = PanLoginState.Ok(nick);
                 return (true, nick);
             }
             catch (OperationCanceledException) when (cancel.IsCancellationRequested)
@@ -560,6 +623,7 @@ namespace GeZi.Providers.Aliyun
                 // TaskCanceledException，消息是中文的"已取消一个任务。"）。
                 // 这是网络问题，不是令牌失效。
                 _lastError = "校验超时（网络慢或连不上阿里云盘接口），请稍后重试";
+                LoginState = PanLoginState.NetworkUnreachable(_lastError);
                 return (false, "");
             }
             catch (Exception ex)
@@ -567,6 +631,7 @@ namespace GeZi.Providers.Aliyun
                 // 不再静默：失败原因留给界面显示（此前 catch {} 吞掉一切，
                 // 用户点「验证登录态」只会看到界面毫无反应）。
                 _lastError = ex.Message ?? "";
+                LoginState = PanLoginClassifier.FromAliyunException(ex);
                 return (false, "");
             }
         }
@@ -801,21 +866,23 @@ namespace GeZi.Providers.Aliyun
                     .ConfigureAwait(false);
                 if (string.IsNullOrEmpty(token))
                 {
+                    // 2026-12-04：换不到凭证**不能**直接判「链接已失效」——
+                    // 限流/风控/服务端抖动都可能返回空。错标失效会让用户白重找一遍链接。
                     return new ShareProbeResult
                     {
-                        Status = ShareProbeStatus.Invalid,
-                        Reason = "链接已失效，或提取码不对",
+                        Status = ShareProbeStatus.Unknown,
+                        Reason = "阿里云盘暂时判断不了（换不到分享凭证），过会儿再试",
                     };
                 }
                 return new ShareProbeResult { Status = ShareProbeStatus.Alive };
             }
             catch (QuarkApiException ex)
             {
-                return new ShareProbeResult
-                {
-                    Status = ShareProbeStatus.Invalid,
-                    Reason = DescribeProbeError(ex),
-                };
+                // 2026-12-04：原来这里**任何** QuarkApiException 都判「已失效」——
+                // 而它同时带着 429 限流、5xx、超时、401 这些临时错误，
+                // 一次限流就把好好的分享写进 state.json 当「已失效」。
+                // 现在只认「确定失效」的措辞，其余一律 Unknown。
+                return GeZi.Core.Support.ShareProbeClassifier.FromApiException(ex, "阿里云盘");
             }
             catch (Exception)
             {
@@ -863,6 +930,9 @@ namespace GeZi.Providers.Aliyun
 
             foreach (var f in files)
             {
+                // 转存出来的目录 id（本文件私有）。声明在 try 之外，catch 里才能清掉
+                // 「转存成功、但后面抛异常」留下的副本（2026-12-04，与迅雷那处同一类泄漏）。
+                string storedFolder = null;
                 try
                 {
                     // 🚨 顺序（2026-10-25 用户实测后调整）：**先转存，再免转存**。
@@ -874,7 +944,6 @@ namespace GeZi.Providers.Aliyun
                     //
                     //    现在的策略与夸克/UC 对齐：默认真转存到自己网盘再取直链（稳定），
                     //    只有转存失败（容量不足 / 无写权限 / 接口异常）才退回免转存。
-                    string storedFolder = null;
                     string url = null;
                     // 免转存分支的原始响应，后面拼错误文案 / 兜底字段还要用（作用域要覆盖整个 try）。
                     object res = null;
@@ -933,7 +1002,7 @@ namespace GeZi.Providers.Aliyun
                                 await CleanupStoredAsync(new List<string> { storedFolder }, cancel)
                                     .ConfigureAwait(false);
                             }
-                            catch { }
+                            catch { /* 转存副本的清理失败不改变本条「没拿到直链」的结论，但临时目录会留在用户网盘；线索只在 _lastError，下次登录校验就会清空它。 */ }
                         }
 
                         string msg = PanJson.AsString(PanJson.Get(res, "message")) ?? "未返回下载地址";
@@ -972,6 +1041,18 @@ namespace GeZi.Providers.Aliyun
                 }
                 catch (Exception ex)
                 {
+                    // 本文件没产出 DownloadLink，转存副本就没有任何人接手 —— 当场删掉。
+                    // 用 None 而不是 cancel：取消时 cancel 已置位，拿它去删只会立刻抛取消，
+                    // 而这份副本恰恰是取消时最该清的（否则永久留在用户网盘里）。
+                    if (!string.IsNullOrEmpty(storedFolder))
+                    {
+                        try
+                        {
+                            await CleanupStoredAsync(new List<string> { storedFolder },
+                                CancellationToken.None).ConfigureAwait(false);
+                        }
+                        catch { /* 同上：用 None 取消标记清理，失败只让副本留在用户网盘；本条文件的失败文案里看不到「清理也失败了」。 */ }
+                    }
                     lastErr = string.Format("「{0}」取直链失败：{1}", f.Name, ex.Message);
                 }
             }
@@ -1040,11 +1121,22 @@ namespace GeZi.Providers.Aliyun
         private async Task<string> EnsureRootFolderAsync(string name, CancellationToken cancel)
         {
             if (string.IsNullOrEmpty(name)) return null;
+
+            if (string.Equals(name, _rootFolderCacheName, StringComparison.Ordinal)
+                && !string.IsNullOrEmpty(_rootFolderCacheId))
+            {
+                return _rootFolderCacheId;
+            }
+
             try
             {
                 string found = await FindRootFolderAsync(name, cancel).ConfigureAwait(false);
                 if (!string.IsNullOrEmpty(found))
+                {
+                    _rootFolderCacheName = name;
+                    _rootFolderCacheId = found;
                     return found;
+                }
 
                 var mkBody = new Dictionary<string, object>
                 {
@@ -1058,10 +1150,20 @@ namespace GeZi.Providers.Aliyun
                     _accessToken, cancel, null, _deviceId, _deviceSignature).ConfigureAwait(false);
                 string fid = PanJson.AsString(PanJson.Get(mkRes, "file_id"));
                 if (!string.IsNullOrEmpty(fid))
+                {
+                    _rootFolderCacheName = name;
+                    _rootFolderCacheId = fid;
                     return fid;
+                }
 
                 // 创建失败可能是「同名已存在」（并发）→ 再找一次。
-                return await FindRootFolderAsync(name, cancel).ConfigureAwait(false);
+                string again = await FindRootFolderAsync(name, cancel).ConfigureAwait(false);
+                if (!string.IsNullOrEmpty(again))
+                {
+                    _rootFolderCacheName = name;
+                    _rootFolderCacheId = again;
+                }
+                return again;
             }
             catch (Exception ex)
             {
@@ -1106,6 +1208,19 @@ namespace GeZi.Providers.Aliyun
         }
 
         /// <returns>失败返回 <c>(null, null)</c> 或 <c>(null, folderId)</c>，不抛异常 —— 它只是兜底路径。</returns>
+        /// <summary>
+        /// 自适应轮询的下一档等待：120 → 240 → 480 → 960 → 1000（封顶）。
+        /// <para>
+        /// 抽成纯函数只为能被自检锁住：这条曲线决定「转存看起来快不快」，
+        /// 一旦有人改回固定 1 秒，20 个文件一批的耗时立刻从几秒回到几分钟。
+        /// </para>
+        /// </summary>
+        internal static int NextPollDelayMs(int current)
+        {
+            if (current <= 0) return 120;
+            return current < 1000 ? Math.Min(current * 2, 1000) : 1000;
+        }
+
         private async Task<(string url, string folderId)> SaveShareFileAsync(
             PanShareRef shareRef, PanFileEntry file, string shareToken, CancellationToken cancel)
         {
@@ -1122,7 +1237,7 @@ namespace GeZi.Providers.Aliyun
                 if (string.IsNullOrEmpty(OwnDriveId))
                 {
                     try { await ValidateAsync(cancel).ConfigureAwait(false); }
-                    catch { }
+                    catch { /* 补取 drive_id 只是尽力：失败（含已取消）不抛，由下面的空值判断给出确定结论；原因留在 LoginState / LastError。 */ }
                 }
 
                 if (string.IsNullOrEmpty(OwnDriveId))
@@ -1180,64 +1295,102 @@ namespace GeZi.Providers.Aliyun
                     { "to_parent_file_id", folderId },
                     { "auto_rename", true },
                 };
+                // 2026-12-05（用户真机查证：「根本没转存成功」）：
+                //   copy 前先快照一次目录里已有的文件 id，之后**只认新增的 id**——
+                //   原来那个「目录里唯一的文件就是它」的兜底会把上次残留的文件当成本次成果，
+                //   于是「没转存却拿不相干的 file_id 去取链」，报出来还是「转存成功但取直链失败」。
+                var beforeIds = new HashSet<string>(StringComparer.Ordinal);
+                try
+                {
+                    var before = await ListOwnDirAsync(folderId, cancel).ConfigureAwait(false);
+                    foreach (var e in before)
+                        if (!e.IsDir) beforeIds.Add(e.Fid);
+                }
+                catch
+                {
+                    // 快照失败不影响主流程：下面的判据退化成名字匹配
+                }
+
                 var cpRes = await PostBatchAsync(AliyunConstants.FileCopyPath, cpBody, shareToken, cancel)
                     .ConfigureAwait(false);
                 string savedId = PanJson.AsString(PanJson.Get(cpRes, "file_id"));
 
-                // ③ 轮询：等文件真的出现在临时目录里（最多约 15 秒）
+                // ③ 轮询：等文件真的出现在临时目录里（总上限仍是 15 秒，行为不变）。
+                //
+                // 🚨 2026-12-04（优化，四网盘等价）：原来固定 1 秒一次、最多 15 次 ——
+                //    实测转存通常 0.3~1 秒就可见，于是平均白等半秒、最坏白等 15 秒；
+                //    一批 20 个文件最坏就是 5 分钟（用户看到的「阿里转存特别慢」）。
+                //    改成自适应：120ms 起、每次翻倍、封顶 1 秒 —— 快的第一次就命中，
+                //    慢的仍然能等到 15 秒，**超时语义完全不变**。
                 string finalId = null;
-                for (int attempt = 0; attempt < 15 && string.IsNullOrEmpty(finalId); attempt++)
+                int pollDelayMs = 120;
+                bool firstPoll = true;
+                var pollClock = System.Diagnostics.Stopwatch.StartNew();
+                while (string.IsNullOrEmpty(finalId) && pollClock.ElapsedMilliseconds < 15000)
                 {
-                    if (attempt > 0)
-                        await Task.Delay(1000, cancel).ConfigureAwait(false);
+                    if (!firstPoll)
+                        await Task.Delay(pollDelayMs, cancel).ConfigureAwait(false);
+                    firstPoll = false;
 
                     var entries = await ListOwnDirAsync(folderId, cancel).ConfigureAwait(false);
                     foreach (var e in entries)
                     {
                         if (e.IsDir) continue;
-                        if (!string.IsNullOrEmpty(savedId))
+                        // 新增的才算本次转存的成果（快照拿不到时 beforeIds 为空，等于旧行为）
+                        if (beforeIds.Count > 0 && beforeIds.Contains(e.Fid)) continue;
+                        if (!string.IsNullOrEmpty(savedId)
+                            && string.Equals(e.Fid, savedId, StringComparison.Ordinal))
                         {
-                            if (string.Equals(e.Fid, savedId, StringComparison.Ordinal))
-                            {
-                                finalId = e.Fid;
-                                break;
-                            }
+                            finalId = e.Fid;
+                            break;
                         }
-                        else if (string.Equals(e.Name, file.Name, StringComparison.Ordinal))
+                        if (string.Equals(e.Name, file.Name, StringComparison.Ordinal))
                         {
                             finalId = e.Fid;
                             break;
                         }
                     }
+
+                    pollDelayMs = NextPollDelayMs(pollDelayMs);
                 }
 
-                // 兜底：copy 没回 file_id 且名字对不上时，目录里唯一的文件就是它。
+                // 兜底：只认「新增的那一个」。一个新增文件都没有，就是转存没成功 ——
+                // 原来这里把「目录里唯一/第一个文件」当成果，会把上次残留的文件拿去取链，
+                // 报出来还是「转存成功但取直链失败」，把用户往错的方向带（2026-12-05 用户查证）。
                 if (string.IsNullOrEmpty(finalId))
                 {
                     var entries = await ListOwnDirAsync(folderId, cancel).ConfigureAwait(false);
+                    string freshId = null;
+                    string freshName = null;
+                    int freshCount = 0;
                     foreach (var e in entries)
                     {
                         if (e.IsDir) continue;
-                        finalId = e.Fid;
-                        break;
+                        if (beforeIds.Count > 0 && beforeIds.Contains(e.Fid)) continue;
+                        freshId = e.Fid;
+                        freshName = e.Name;
+                        freshCount++;
+                    }
+
+                    // 2026-12-05（用户第三次强调「根本没转存」）：兜底**只接受名字完全匹配**的新文件。
+                    // 原来「唯一新增就是它」仍会把不相干的文件当成转存结果，
+                    // 拿它去取链又拿不到，最后报「转存成功但取直链失败」—— 这句话误导了用户三次。
+                    if (freshCount >= 1 && string.Equals(freshName, file.Name, StringComparison.Ordinal))
+                        finalId = freshId;
+                    else
+                    {
+                        _lastSaveError = "阿里转存没成功：中转目录里没有出现与源文件同名的新文件"
+                            + "（share_id " + shareRef.ShareId + "，源 file_id " + file.Fid
+                            + "，目录里新增 " + freshCount + " 个）";
+                        return (null, folderId);
                     }
                 }
 
                 if (string.IsNullOrEmpty(finalId))
                     return (null, folderId);   // 目录已建出来，交给上层按终态清理
 
-                // ④ 取自有盘直链
-                var dlBody = new Dictionary<string, object>
-                {
-                    { "drive_id", RequireOwnDriveId() },
-                    { "file_id", finalId },
-                    { "expire_sec", AliyunConstants.DownloadUrlExpireSec },
-                };
-                var dlRes = await PostJsonAsync(_apiBase + AliyunConstants.OwnDownloadUrlPath, dlBody,
-                    _accessToken, cancel, null, _deviceId, _deviceSignature).ConfigureAwait(false);
-                string url = PanJson.AsString(PanJson.Get(dlRes, "url"));
-                if (string.IsNullOrEmpty(url))
-                    _lastSaveError = "阿里转存成功但取自有盘直链失败：" + DescribeError(dlRes);
+                // ④ 取自有盘直链（三代接口依次尝试，见 FetchOwnDownloadUrlAsync）
+                string url = await FetchOwnDownloadUrlAsync(finalId, cancel).ConfigureAwait(false);
                 return (url, folderId);
             }
             catch (OperationCanceledException)
@@ -1250,6 +1403,9 @@ namespace GeZi.Providers.Aliyun
                 // 🚨 但异常文本**必须留痕**，否则界面只会显示一句误导性的
                 //    「没有取得直链（分享者可能关闭直链或游客额度限制）」。
                 _lastSaveError = "阿里转存异常：" + ex.Message;
+                // 缓存的 GeZi 目录 id 可能已经失效（被用户删掉/换了账号）：
+                // 清掉，让下一个文件重新解析，而不是拿死 id 继续失败。
+                InvalidateRootFolderCache();
                 return (null, folderId);
             }
         }
@@ -1354,45 +1510,166 @@ namespace GeZi.Providers.Aliyun
             }
             catch { return "无响应"; }
         }
+        /// <summary>
+        /// 诊断出口（取链部分失败等），由上层挂到日志（只进 GeZi.log 与诊断包）。
+        /// <para>
+        /// 🚨 2026-12-04：批量取链改成并发后，失败会被隔离成「这一个文件没拿到」，
+        /// 而原来是整批作废 —— 隔离是好事，但**不能变成静默**：
+        /// 用户看到「只下了一半」时，日志里必须能查到哪几个文件、为什么。
+        /// </para>
+        /// </summary>
+        public static Action<string> DiagSink { get; set; }
+
+        private static void Report(string msg)
+        {
+            try
+            {
+                Action<string> sink = DiagSink;
+                if (sink != null)
+                    sink(msg);
+            }
+            catch
+            {
+                // 诊断通道坏了不能影响取链
+            }
+        }
+
 
         /// <summary>取自己网盘内文件的直链。</summary>
+        /// <summary>
+        /// 从 <c>get_download_url</c> 的响应里取直链。
+        /// <para>
+        /// 2026-12-05：用户实测 1.9GB 的文件响应里 <c>url</c> 是空串但字段齐全
+        /// （size / expiration / crc64_hash 都在）。这是阿里的服务端策略，不是签名问题。
+        /// 响应里另有 <c>internal_url</c>（备用直链），能拿到就先用它 —— 比直接失败强。
+        /// </para>
+        /// </summary>
+        private static string PickDownloadUrl(object res)
+        {
+            // 2026-12-05（参考 aliyunpan / alist）：PDS 与 OpenAPI 返回的是 `cdn_url`，
+            // 老接口只有 `url`/`internal_url`。三个字段都认，避免"有链但当成空"。
+            string url = PanJson.AsString(PanJson.Get(res, "cdn_url"));
+            if (!string.IsNullOrEmpty(url)) return url;
+            url = PanJson.AsString(PanJson.Get(res, "url"));
+            if (!string.IsNullOrEmpty(url)) return url;
+            return PanJson.AsString(PanJson.Get(res, "internal_url"));
+        }
+
+
+        /// <summary>
+        /// 取自有盘文件的直链，按三代接口依次尝试。
+        ///
+        /// <para>
+        /// 2026-12-05（用户三次实测 + 上网核实）：阿里对 <b>&gt;100MB</b> 的文件在
+        /// 老接口 <c>/v2/file/get_download_url</c> 上会返回 200 但 <c>url</c> 为空 ——
+        /// 这是官方限制，不是签名/参数错。已有的两个绕过方案：
+        /// </para>
+        /// <list type="number">
+        /// <item><b>PDS 域名</b>（alist 实践）：<c>https://{domain_id}.api.aliyunpds.com/v2/file/get_download_url</c>，
+        /// 同一套参数，返回里有 <c>cdn_url</c>。</item>
+        /// <item><b>OpenAPI</b>（aliyunpan v0.3.0 起）：<c>/adrive/v1.0/openFile/getDownloadUrl</c>，同样返回 <c>cdn_url</c>。</item>
+        /// </list>
+        /// <para>
+        /// 三个都拿不到才返回 null，并把每一次的原因写进 <c>_lastSaveError</c>。
+        /// </para>
+        /// </summary>
+        private async Task<string> FetchOwnDownloadUrlAsync(string fileId, CancellationToken cancel)
+        {
+            var body = new Dictionary<string, object>
+            {
+                { "drive_id", RequireOwnDriveId() },
+                { "file_id", fileId },
+                { "expire_sec", AliyunConstants.DownloadUrlExpireSec },
+            };
+
+            string lastErr = null;
+
+            // ① 老接口（小文件一直可用）
+            try
+            {
+                var res = await PostJsonAsync(_apiBase + AliyunConstants.OwnDownloadUrlPath, body,
+                    _accessToken, cancel, null, _deviceId, _deviceSignature).ConfigureAwait(false);
+                string url = PickDownloadUrl(res);
+                if (!string.IsNullOrEmpty(url)) return url;
+                lastErr = DescribeError(res);
+            }
+            catch (Exception ex) { lastErr = ex.Message; }
+
+            // ② PDS 域名（domain_id 从 user/get 取；拿不到就跳过）
+            try
+            {
+                if (!string.IsNullOrEmpty(_domainId))
+                {
+                    string pds = "https://" + _domainId + ".api.aliyunpds.com/v2/file/get_download_url";
+                    var res = await PostJsonAsync(pds, body, _accessToken, cancel, null,
+                        _deviceId, _deviceSignature).ConfigureAwait(false);
+                    string url = PickDownloadUrl(res);
+                    if (!string.IsNullOrEmpty(url)) return url;
+                    lastErr = lastErr ?? DescribeError(res);
+                }
+            }
+            catch (Exception ex) { lastErr = lastErr ?? ex.Message; }
+
+            // ③ OpenAPI（需要 openapi 权限的 token；拿不到时不影响前两条的结果）
+            try
+            {
+                var res = await PostJsonAsync(_apiBase + "/adrive/v1.0/openFile/getDownloadUrl", body,
+                    _accessToken, cancel, null, _deviceId, _deviceSignature).ConfigureAwait(false);
+                string url = PickDownloadUrl(res);
+                if (!string.IsNullOrEmpty(url)) return url;
+                lastErr = lastErr ?? DescribeError(res);
+            }
+            catch (Exception ex) { lastErr = lastErr ?? ex.Message; }
+
+            _lastSaveError = "阿里三种取链接口都没返回直链"
+                + "（老接口/阿里 PDS/OpenAPI 均失败；文件 file_id " + fileId
+                + "）：" + (lastErr ?? "空响应");
+            return null;
+        }
+
+
         public async Task<IReadOnlyList<DownloadLink>> GetOwnDownloadLinksAsync(
             IList<PanFileEntry> files, CancellationToken cancel = default)
         {
             if (files == null || files.Count == 0)
                 return new List<DownloadLink>();
 
+            PanLoginGuard.RequireLogin(PanKind.Aliyun, HasLoginCredential, "获取自有文件直链");
             await EnsureAccessTokenAsync(cancel).ConfigureAwait(false);
 
-            var result = new List<DownloadLink>();
-            foreach (var f in files)
-            {
-                var body = new Dictionary<string, object>
+            // 2026-12-04：串行 → 有限并发（4 路），并让每个文件独立成败。
+            // 阿里只能一个 file_id 一发（没有批量取直链的接口），见 LinkFetchFanout 的说明。
+            string lastErr = null;
+            var links = await LinkFetchFanout.RunAsync(files,
+                async f =>
                 {
-                    { "drive_id", RequireOwnDriveId() },
-                    { "file_id", f.Fid },
-                    { "expire_sec", AliyunConstants.DownloadUrlExpireSec },
-                };
+                    string url = await FetchOwnDownloadUrlAsync(f.Fid, cancel).ConfigureAwait(false);
+                    if (string.IsNullOrEmpty(url))
+                        return null;
 
-                var res = await PostJsonAsync(_apiBase + "/v2/file/get_download_url",
-                    body, _accessToken, cancel).ConfigureAwait(false);
-
-                string url = PanJson.AsString(PanJson.Get(res, "url"));
-                if (string.IsNullOrEmpty(url))
-                    continue;
-
-                result.Add(new DownloadLink
+                    return new DownloadLink
+                    {
+                        Fid = f.Fid,
+                        DownloadUrl = url,
+                        Name = f.Name,
+                        Size = f.Size,
+                        Md5 = f.Md5,
+                        Sha1 = f.Sha1,
+                        Sha256 = f.Sha256,
+                    };
+                },
+                (f, ex) =>
                 {
-                    Fid = f.Fid,
-                    DownloadUrl = url,
-                    Name = f.Name,
-                    Size = f.Size,
-                    Md5 = f.Md5,
-                    Sha1 = f.Sha1,
-                    Sha256 = f.Sha256,
-                });
-            }
-            return result;
+                    // 只留第一条：失败原因通常完全相同（风控/过期），全拼上去界面放不下
+                    if (lastErr == null)
+                        lastErr = string.Format("「{0}」取直链失败：{1}", f.Name, ex.Message);
+                },
+                cancel).ConfigureAwait(false);
+
+            // 部分失败必须留痕：原来串行版是静默 continue，用户看到「只下了一半」却不知道为什么。
+            if (links.Count < files.Count && lastErr != null)
+                Report("[取链] 阿里 " + (files.Count - links.Count) + "/" + files.Count + " 个文件没拿到直链：" + lastErr);
+            return links;
         }
 
         /// <summary>
@@ -1418,6 +1695,7 @@ namespace GeZi.Providers.Aliyun
             if (fileIds == null || fileIds.Count == 0)
                 return;
 
+            PanLoginGuard.RequireLogin(PanKind.Aliyun, HasLoginCredential, "删除网盘文件");
             await EnsureAccessTokenAsync(cancel).ConfigureAwait(false);
 
             // 先删一遍；失败的收集起来，最后统一抛 —— 不能删一半就静默返回。
@@ -1503,6 +1781,7 @@ namespace GeZi.Providers.Aliyun
         public async Task<IReadOnlyList<QuarkFileEntry>> ListOwnDirAsync(
             string parentId, CancellationToken cancel = default)
         {
+            PanLoginGuard.RequireLogin(PanKind.Aliyun, HasLoginCredential, "读取网盘目录");
             await EnsureDeviceSessionAsync(cancel).ConfigureAwait(false);
 
             if (string.IsNullOrEmpty(OwnDriveId))
@@ -1618,6 +1897,8 @@ namespace GeZi.Providers.Aliyun
 
             for (int attempt = 1; ; attempt++)
             {
+                try
+                {
                 using (var req = new HttpRequestMessage(HttpMethod.Post, url))
                 {
                     req.Content = new StringContent(payload, Encoding.UTF8, "application/json");
@@ -1694,21 +1975,27 @@ namespace GeZi.Providers.Aliyun
                                 continue;
                             }
 
+                            // 把 HTTP 状态与业务码一并带上：上层要据此区分
+                            // 「401 = 凭据被拒」和「429/5xx = 稍后重试」，
+                            // 只留一句 message 就只能靠文本猜（T66）。
                             if (retriable)
                             {
                                 throw new QuarkApiException(string.Format(
                                     "阿里云盘限流（{0}）：{1}。稍等一会儿再试，或减少同时进行的操作。",
-                                    ecode, string.IsNullOrEmpty(emsg) ? "请求过于频繁" : emsg));
+                                    ecode, string.IsNullOrEmpty(emsg) ? "请求过于频繁" : emsg),
+                                    ecode, null, (int)resp.StatusCode);
                             }
 
                             if (!string.IsNullOrEmpty(emsg))
                             {
                                 throw new QuarkApiException(string.Format(
-                                    "阿里云盘返回错误（{0}）：{1}", ecode, emsg));
+                                    "阿里云盘返回错误（{0}）：{1}", ecode, emsg),
+                                    ecode, null, (int)resp.StatusCode);
                             }
                             throw new QuarkApiException(string.Format(
                                 "阿里云盘接口返回 HTTP {0}：{1}",
-                                (int)resp.StatusCode, Truncate(text, 200)));
+                                (int)resp.StatusCode, Truncate(text, 200)),
+                                ecode, null, (int)resp.StatusCode);
                         }
 
                         var obj = PanJson.Deserialize(text);
@@ -1716,6 +2003,27 @@ namespace GeZi.Providers.Aliyun
                             throw new QuarkApiException("阿里云盘接口返回无法解析：" + Truncate(text, 200));
                         return obj;
                     }
+                }
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (QuarkApiException)
+                {
+                    throw;
+                }
+                catch (Exception ex) when (GeZi.Core.Support.RetryPolicy.IsTransportIo(ex))
+                {
+                    // 2026-12-04（四网盘对齐）：原来只对 429/5xx **状态码**退避，
+                    // 连接层抖动（DNS、连接被重置、TLS 失败）直接抛给用户 ——
+                    // 那是「阿里今天又出问题了」里最容易被忽略的一类：等 1 秒就好。
+                    if (attempt >= maxAttempts)
+                        throw;
+
+                    Report(string.Format("阿里接口网络异常（{0}），第 {1}/{2} 次失败，退避后重试",
+                        ex.GetType().Name, attempt, maxAttempts));
+                    await GeZi.Core.Support.RetryPolicy.BackoffAsync(attempt, cancel).ConfigureAwait(false);
                 }
             }
         }
@@ -1751,8 +2059,8 @@ namespace GeZi.Providers.Aliyun
             if (_disposed)
                 return;
             _disposed = true;
-            try { _http.Dispose(); } catch { }
-            try { _handler.Dispose(); } catch { }
+            try { _http.Dispose(); } catch { /* Client / Handler 释放失败没有补救动作，且连接已不再使用，Dispose 不应抛。 */ }
+            try { _handler.Dispose(); } catch { /* 同上：Handler 释放失败无补救。 */ }
         }
     }
 }

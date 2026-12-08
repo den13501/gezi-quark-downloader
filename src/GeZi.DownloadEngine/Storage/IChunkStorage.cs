@@ -73,7 +73,16 @@ public interface IChunkStorage : IDisposable
     /// true = 收尾/取消场景，必须真正落盘（暂停中也要放行）；
     /// false = 周期刷盘，暂停时直接跳过。
     /// </param>
-    Task FlushAsync(bool force = false);
+    /// <summary>
+    /// 把已接收的数据刷到磁盘。
+    /// <para>
+    /// 🚨 返回值必须诚实（2026-12-04）：<c>true</c> = **能确认**这些字节已经在磁盘上；
+    /// <c>false</c> = 没排空（暂停时跳过、或等待超时被强制放行）。
+    /// 续传快照必须据此决定存不存 —— 把「已入队但没落盘」的字节记成「已下载」，
+    /// 下次续传就会跳过这段从没写过的区间，产出「长度对、内容坏」的文件。
+    /// </para>
+    /// </summary>
+    Task<bool> FlushAsync(bool force = false);
 
     /// <summary>打开一个只读流用于校验/读取。</summary>
     Stream OpenRead();

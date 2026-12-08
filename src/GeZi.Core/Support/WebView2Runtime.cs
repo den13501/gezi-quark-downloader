@@ -205,6 +205,7 @@ namespace GeZi.Core.Support
                     Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "GeZi", "webview2", suffix));
             }
+            // 这个候选拼不出来就跳过：后面还有 temp 与 exe 目录两个候选，最终能回退默认目录。
             catch { }
 
             try
@@ -212,6 +213,7 @@ namespace GeZi.Core.Support
                 candidates.Add(System.IO.Path.Combine(
                     System.IO.Path.GetTempPath(), "GeZi-webview2", suffix));
             }
+            // 同上：单个候选构造失败不影响其余候选。
             catch { }
 
             try
@@ -220,6 +222,7 @@ namespace GeZi.Core.Support
                 if (!string.IsNullOrEmpty(baseDir))
                     candidates.Add(System.IO.Path.Combine(baseDir, "webview2-data", suffix));
             }
+            // 同上：exe 目录拿不到就少一个候选，不是失败路径。
             catch { }
 
             foreach (var dir in candidates)
@@ -251,6 +254,7 @@ namespace GeZi.Core.Support
                 if (System.IO.Directory.Exists(dir))
                     System.IO.Directory.Delete(dir, true);
             }
+            // 登录窗口已关，隔离目录是「清理更好」的残留物；删不掉只多占磁盘，不能让关闭流程失败。
             catch { }
         }
     }

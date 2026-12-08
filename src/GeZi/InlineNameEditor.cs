@@ -189,7 +189,10 @@ namespace GeZi
                     _box.CaretIndex = _box.Text.Length;
                     _box.Select(0, _box.Text.Length);
                 }
-                catch { }
+                catch
+                {
+                    // 延迟一拍聚焦时控件可能已卸载或编辑已结束（上面已判 _editing），失败不影响提交
+                }
             }));
         }
 
@@ -281,7 +284,7 @@ namespace GeZi
             if (!_editing) return;
             EndEdit();
             _box.Text = _origin;
-            try { _onCancel?.Invoke(); } catch { }
+            try { _onCancel?.Invoke(); } catch { /* 名字已还原成 _origin，_onCancel 只用于通知宿主刷新，失败不影响取消结果 */ }
         }
 
         /// <summary>退出编辑态：输入框收起、名字显示出来。</summary>

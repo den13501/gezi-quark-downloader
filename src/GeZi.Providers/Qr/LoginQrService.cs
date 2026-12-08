@@ -64,6 +64,7 @@ namespace GeZi.Providers.Qr
                 AllowAutoRedirect = true,
                 AutomaticDecompression = DecompressionMethods.None,
             };
+            NetworkOptions.ApplyTo(handler);
             _http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
         }
 
@@ -188,48 +189,55 @@ namespace GeZi.Providers.Qr
         private static void Report(IProgress<QrPollResult> onState, QrPollResult r)
         {
             if (onState == null) return;
-            try { onState.Report(r); } catch { }
+            try { onState.Report(r); } catch { /* 进度上报是旁路：UI 回调抛异常不能打断轮询；该状态的这次展示会丢，下一次状态变化仍会再报。 */ }
         }
 
         /// <summary>
         /// 用 service_ticket 换取登录 Cookie（<c>__pus</c> / <c>__puus</c>）。
         /// <para></para>
         /// <list type="number">
-        /// <item><b>首选：Python 桥</b>。登录态只能由 <c>pan.quark.cn/account/info?st=</c> 下发，
+        /// <item><b>首选：OpenSSL 桥</b>（<see cref="PanAccountBridge"/>，P/Invoke 项目自带的
+        ///       OpenSSL 3.5.7）。登录态只能由 <c>pan.quark.cn/account/info?st=</c> 下发，
         ///       而该域把 .NET 的 SChannel 全部 RST 掉（按 ClientHello 指纹过滤）。
-        ///       本机若存在"较新 OpenSSL"的 Python，就借它跑这一步 —— 这是唯一能真正拿到
-        ///       <c>__pus</c> 的正路。详见 <see cref="PanAccountBridge"/>。</item>
-        /// <item><b>回退：纯 .NET</b>。没有可用 Python 时，退到 uop 域尝试（只能拿到
+        ///       这是唯一能真正拿到 <c>__pus</c> 的正路。**软件里没有 Python 进程**，
+        ///       通道不可用时是 OpenSSL 的两个 DLL 没加载起来（见 <see cref="OpenSslTls"/>）。</item>
+        /// <item><b>回退：纯 .NET</b>。OpenSSL 通道不可用时，退到 uop 域尝试（只能拿到
         ///       <c>_UP_*</c> 系列，通常无法完成登录），并如实说明原因。</item>
         /// </list>
         /// </summary>
         public async Task<(bool ok, string cookie, string error)> ExchangeTicketAsync(string ticket)
         {
-            // ---- 路径 1：Python 桥（正路） ----
-            var viaPython = await ExchangeViaPythonAsync(ticket).ConfigureAwait(false);
-            if (viaPython.HasValue)
+            // ---- 路径 1：OpenSSL 桥（正路） ----
+            var viaBridge = await ExchangeViaBridgeAsync(ticket).ConfigureAwait(false);
+            if (viaBridge.HasValue)
             {
-                var r = viaPython.Value;
+                var r = viaBridge.Value;
                 if (r.Ok) return (true, r.Cookie, "");
                 // 桥可用但换失败 → 带上原因继续走回退，让错误信息更完整
-                _pythonFailure = r.Error + (string.IsNullOrEmpty(r.Detail) ? "" : "（" + r.Detail + "）");
+                _bridgeFailure = r.Error + (string.IsNullOrEmpty(r.Detail) ? "" : "（" + r.Detail + "）");
             }
             else
             {
-                _pythonFailure = "本机未找到可用的 Python（需要自带 OpenSSL 3.2+ 的解释器）";
+                // 2026-12-06（用户要求）：这里原来写「本机未找到可用的 Python」——
+                // 软件早就没有 Python 了，真实原因是 libssl/libcrypto 没加载起来。
+                // 直接把探测原因带出来，用户才知道是缺 DLL 还是缺 VC++ 运行库。
+                _bridgeFailure = "OpenSSL 通道不可用（缺 libssl-3-x64.dll / libcrypto-3-x64.dll，"
+                    + "或缺 VC++ 2015-2022 运行库）：" + OpenSslTls.ProbeError;
             }
 
             // ---- 路径 2：纯 .NET 回退 ----
             try
             {
                 var jar = new CookieContainer { Capacity = 500, PerDomainCapacity = 200 };
-                using (var handler = new HttpClientHandler
+                var handler = new HttpClientHandler
                 {
                     CookieContainer = jar,
                     UseCookies = true,
                     AllowAutoRedirect = true,
                     AutomaticDecompression = DecompressionMethods.None,
-                })
+                };
+                NetworkOptions.ApplyTo(handler);
+                using (handler)
                 using (var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan })
                 {
                     // 收集每一步的失败原因，最终拼进错误信息 —— 不再笼统报"发送请求时出错"。
@@ -308,7 +316,7 @@ namespace GeZi.Providers.Qr
                             foreach (Cookie c in jar.GetCookies(new Uri(d)))
                                 dict[c.Name] = c.Value;
                         }
-                        catch { }
+                        catch { /* 这几个域名是写死的，GetCookies 正常只返回子集；这里兜 URI/容器异常，跳过该域不影响 __puus 判据。 */ }
                     }
                     string cookie = JoinCookies(dict);
 
@@ -336,11 +344,11 @@ namespace GeZi.Providers.Qr
             }
         }
 
-        // 上一次 Python 桥的失败原因（无 Python 时也会填）。用于拼装最终错误文案。
-        private string _pythonFailure;
+        // 上一次 OpenSSL 桥的失败原因（通道不可用时也会填）。用于拼装最终错误文案。
+        private string _bridgeFailure;
 
-        /// <summary>调用 Python 桥换 Cookie。返回 null 表示"本机没有可用 Python，此路不通"。</summary>
-        private static Task<PanAccountBridge.ExchangeOutcome?> ExchangeViaPythonAsync(string ticket)
+        /// <summary>调用 OpenSSL 桥换 Cookie。返回 null 表示"通道不可用，此路不通"。</summary>
+        private static Task<PanAccountBridge.ExchangeOutcome?> ExchangeViaBridgeAsync(string ticket)
         {
             // 探测 + 进程调用都是阻塞式的，放到线程池跑，避免卡住 UI。
             return Task.Run<PanAccountBridge.ExchangeOutcome?>(() =>
@@ -354,7 +362,7 @@ namespace GeZi.Providers.Qr
                     return new PanAccountBridge.ExchangeOutcome
                     {
                         Ok = false,
-                        Error = "Python 桥调用异常: " + ex.Message,
+                        Error = "OpenSSL 桥调用异常: " + ex.Message,
                     };
                 }
             });
@@ -365,10 +373,11 @@ namespace GeZi.Providers.Qr
         {
             var sb = new System.Text.StringBuilder();
             sb.Append("扫码登录未能取回登录态");
-            if (!string.IsNullOrEmpty(_pythonFailure))
-                sb.Append("；Python 通道: ").Append(_pythonFailure);
+            if (!string.IsNullOrEmpty(_bridgeFailure))
+                sb.Append("；OpenSSL 通道: ").Append(_bridgeFailure);
             sb.Append("；.NET 通道: 未取回 ")
-              .Append(QuarkConstants.LoginCookieKey).Append(netDetail);
+              .Append(QuarkConstants.LoginCookieKey).Append(netDetail)
+              .Append("。可到「登录」页用「导入并登录」手动粘贴 Cookie。");
             return sb.ToString();
         }
 

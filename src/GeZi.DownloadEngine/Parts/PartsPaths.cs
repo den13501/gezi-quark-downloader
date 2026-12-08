@@ -161,7 +161,7 @@ public static class PartsPaths
             foreach (string f in files)
             {
                 try { File.Delete(f); removed++; }
-                catch { }
+                catch { /* 删不掉（被占用 / 权限）就留到下次启动再扫，本轮不因此中断。 */ }
             }
         }
         return removed;

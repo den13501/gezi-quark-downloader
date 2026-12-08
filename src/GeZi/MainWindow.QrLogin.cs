@@ -345,7 +345,7 @@ namespace GeZi
                 var action = it.Item2;
                 btn.Click += (s2, e2) =>
                 {
-                    try { pop.IsOpen = false; } catch { }
+                    try { pop.IsOpen = false; } catch { /* 关菜单失败只是 Popup 留在原地；下一行 action 照常执行，再点一次会重开/关闭。 */ }
                     try { action(); } catch (Exception ex) { Log(UiText.Get("String.Code.MainWindow.QrLogin.d63111b150") + ex.Message); }
                 };
                 panel.Children.Add(btn);
@@ -393,7 +393,7 @@ namespace GeZi
                 var win = new WebLoginWindow(kind,
                     captured =>
                     {
-                        if (kind == PanKind.Quark || kind == PanKind.Uc)
+                        if (LinkRoutePolicy.ChannelOf(kind) == LinkChannel.QuarkLike)
                         {
                             _ = ApplyLoginAsync(captured, kind);
                             Log(PanUrlParser.DisplayNameOf(kind) + UiText.Get("String.Code.MainWindow.QrLogin.5a7283dd4e"));
@@ -594,7 +594,7 @@ namespace GeZi
         /// <summary>换目录时重置：停掉上一轮、清空待办、重置预算。</summary>
         private void ResetDirSizeScan()
         {
-            try { _dirSizeCts?.Cancel(); } catch { }
+            try { _dirSizeCts?.Cancel(); } catch { /* Cancel 可能撞上已 Dispose 的令牌源；紧接着就 new 一个新的 CTS 并换代，旧一轮靠 _dirSizeGen 序号作废。 */ }
             _dirSizeCts = new CancellationTokenSource();
             _dirSizeQueue.Clear();
             _dirSizeBudget = DirSizeRequestBudget;
@@ -612,9 +612,9 @@ namespace GeZi
             {
                 Gen = _dirSizeGen,
                 ShareMode = ShareMode,
-                Kind = _activeKind,
-                PwdId = ShareMode ? (_pwdId ?? "") : "",
-                Stoken = ShareMode ? (_stoken ?? "") : "",
+                Kind = _panAccount.ActiveKind,
+                PwdId = ShareMode ? (_share.PwdId ?? "") : "",
+                Stoken = ShareMode ? (_share.Stoken ?? "") : "",
                 AccountTag = ShareMode ? "" : DirCacheAccountTag,
             };
         }
@@ -627,10 +627,10 @@ namespace GeZi
             if (ctx.ShareMode != ShareMode) return false;
             if (ctx.ShareMode)
             {
-                return string.Equals(ctx.PwdId, _pwdId ?? "", StringComparison.Ordinal)
-                    && string.Equals(ctx.Stoken, _stoken ?? "", StringComparison.Ordinal);
+                return string.Equals(ctx.PwdId, _share.PwdId ?? "", StringComparison.Ordinal)
+                    && string.Equals(ctx.Stoken, _share.Stoken ?? "", StringComparison.Ordinal);
             }
-            return ctx.Kind == _activeKind
+            return ctx.Kind == _panAccount.ActiveKind
                 && string.Equals(ctx.AccountTag, DirCacheAccountTag, StringComparison.Ordinal);
         }
 
@@ -803,7 +803,7 @@ namespace GeZi
                         SetQrStatus(cerr, "#C0392B");
                         return;
                     }
-                    // 这个页面就是夸克扫码页 —— 恒为 Quark，不能跟着 _activeKind 走
+                    // 这个页面就是夸克扫码页 —— 恒为 Quark，不能跟着 _panAccount.ActiveKind 走
                     await ApplyLoginAsync(cookie, PanKind.Quark);
                     SetQrStatus(UiText.Get("String.Code.MainWindow.QrLogin.5af97920bb"), "#2E7D32");
                     HideQrImage();

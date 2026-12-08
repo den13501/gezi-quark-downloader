@@ -109,31 +109,41 @@ namespace GeZi
                 LogSink?.Invoke("风控参谋数据读不动（" + cause.GetType().Name +
                                 "），已留档为 " + Path.GetFileName(target) + "，本次重新开始采集。");
             }
-            catch { }
-        }
-
-        private static void Save(State s)
-        {
-            string tmp = null;
-            try
-            {
-                string path = StatePath;
-                tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                {
-                    var ser = new DataContractJsonSerializer(typeof(State));
-                    ser.WriteObject(fs, s);
-                    fs.Flush(true);
-                }
-                if (File.Exists(path))
-                    File.Replace(tmp, path, null);
-                else
-                    File.Move(tmp, path);
-            }
             catch
             {
-                try { if (!string.IsNullOrEmpty(tmp)) File.Delete(tmp); } catch { }
+                // 留档失败（被占用或无权限）时仍按空数据继续；原文件没删，下次启动再留档
             }
+        }
+
+        /// <summary>
+        /// 保存样本。返回 false = 没写成功（只读目录/磁盘满/权限）。
+        /// <para>
+        /// 🚨 2026-12-04（T27）：原来失败是**完全静默**的 —— 界面上显示「已采纳」，重启后样本没了，参谋建议又回到初始值。
+        /// 现在失败写 LogStore，返回值交给调用方，不再假装成功。
+        /// </para>
+        /// </summary>
+        private static bool Save(State s)
+        {
+            Exception err;
+            bool ok = GeZi.Core.Storage.AtomicFile.Write(StatePath, fs =>
+            {
+                var ser = new DataContractJsonSerializer(typeof(State));
+                ser.WriteObject(fs, s);
+            }, out err);
+
+            if (!ok)
+            {
+                try
+                {
+                    FileLog.Write(GeZi.Core.Support.LogLevel.Detail, "[advisor] 保存失败: "
+                        + (err == null ? "未知原因" : err.GetType().Name + " " + err.Message));
+                }
+                catch
+                {
+                    // 保存失败已由返回值告诉调用方，连日志都写不进时无处可写
+                }
+            }
+            return ok;
         }
 
         /// <summary>读取全部样本（按时间正序，参谋时再按网盘+保质期过滤）。</summary>

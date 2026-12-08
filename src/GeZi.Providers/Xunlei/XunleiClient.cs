@@ -23,6 +23,7 @@ using System.Threading.Tasks;
 using GeZi.Core.Models;
 using GeZi.Core.Support;
 using GeZi.Core.Api;
+using GeZi.Providers.Shared;
 
 namespace GeZi.Providers.Xunlei
 {
@@ -52,7 +53,7 @@ namespace GeZi.Providers.Xunlei
     /// 一旦服务端改了签名或验证码策略，这里会明确报错，而不是返回坏链接。
     /// </para>
     /// </summary>
-    public sealed class XunleiClient : IPanProvider
+    public sealed class XunleiClient : IPanProvider, IPanLoginStateSource
     {
         private readonly HttpClient _http;
         private readonly HttpClientHandler _handler;
@@ -213,6 +214,15 @@ namespace GeZi.Providers.Xunlei
         public string AccountName
         {
             get { return _accountName ?? ""; }
+        }
+
+        /// <summary>
+        /// 迅雷的账号 id（OAuth 的 sub）在**凭证串**里，不在客户端实例上 ——
+        /// 由 <c>AccountIdentity.AccountIdFrom</c> 从 <c>xlrec:at|rt|sub|dev|cap</c> 解析。
+        /// </summary>
+        public string AccountId
+        {
+            get { return ""; }
         }
 
         /// <summary>
@@ -421,7 +431,9 @@ namespace GeZi.Providers.Xunlei
                     };
                 }
 
-                // 服务端明确给了错误描述（分享被取消 / 不存在）⇒ 确定失效。
+                // 服务端给了错误描述、又没有文件列表 ⇒ 要么真失效，要么是限流/风控。
+                // 2026-12-04：原来「有 error_description 就算失效」，限流一回来就把
+                // 好分享写成「已失效」；现在交给同一份措辞判据裁决。
                 string err = PanJson.AsString(PanJson.Get(res, "error_description"))
                              ?? PanJson.AsString(PanJson.Get(res, "message"))
                              ?? PanJson.AsString(PanJson.Get(res, "error")) ?? "";
@@ -429,10 +441,18 @@ namespace GeZi.Providers.Xunlei
                     && PanJson.AsArray(PanJson.Get(res, "files")) == null
                     && PanJson.AsArray(PanJson.Get(res, "list")) == null)
                 {
+                    if (GeZi.Core.Support.ShareProbeClassifier.LooksInvalidByWording(err))
+                    {
+                        return new ShareProbeResult
+                        {
+                            Status = ShareProbeStatus.Invalid,
+                            Reason = "链接已失效",
+                        };
+                    }
                     return new ShareProbeResult
                     {
-                        Status = ShareProbeStatus.Invalid,
-                        Reason = "链接已失效",
+                        Status = ShareProbeStatus.Unknown,
+                        Reason = "迅雷云盘暂时判断不了，过会儿再试",
                     };
                 }
 
@@ -440,31 +460,11 @@ namespace GeZi.Providers.Xunlei
             }
             catch (QuarkApiException ex)
             {
-                string msg = ex != null && ex.Message != null ? ex.Message : "";
-                if (msg.IndexOf("提取码", StringComparison.Ordinal) >= 0
-                    || msg.IndexOf("pass_code", StringComparison.OrdinalIgnoreCase) >= 0)
-                {
-                    return new ShareProbeResult
-                    {
-                        Status = ShareProbeStatus.Invalid,
-                        Reason = "提取码不对",
-                    };
-                }
-                if (msg.IndexOf("失效", StringComparison.Ordinal) >= 0
-                    || msg.IndexOf("不存在", StringComparison.Ordinal) >= 0
-                    || msg.IndexOf("取消", StringComparison.Ordinal) >= 0)
-                {
-                    return new ShareProbeResult
-                    {
-                        Status = ShareProbeStatus.Invalid,
-                        Reason = "链接已失效",
-                    };
-                }
-                return new ShareProbeResult
-                {
-                    Status = ShareProbeStatus.Unknown,
-                    Reason = "网络没通，暂时判断不了",
-                };
+                // 2026-12-04：这里原来手写了一套措辞判据 —— 与夸克/UC/阿里同源的问题：
+                // `msg.Contains("失效")` 会把「登录态已失效」判成「链接已失效」，
+                // 而 429 限流、5xx、超时又完全没有对应分支（落到「网络没通」，结论对但文案误导）。
+                // 四家统一走 ShareProbeClassifier，判据只有一份。
+                return GeZi.Core.Support.ShareProbeClassifier.FromApiException(ex, "迅雷云盘");
             }
             catch (Exception)
             {
@@ -551,17 +551,51 @@ namespace GeZi.Providers.Xunlei
             }
 
             var result = new List<DownloadLink>();
-            var trash = new List<string>();     // 本次转存出来的文件 id（交给调用方延迟清理）
+
+            // 🚨 2026-12-04（免转存）：迅雷分享列表里**部分文件自带直链** ——
+            //    分享方允许直链时，条目里有 web_content_link 或 link.url。
+            //    这类文件根本不需要转存：不占用户网盘、也不用等 restore + 轮询。
+            //    没带直链的普通文件仍走下面的转存流程（迅雷没有通用免转存接口，
+            //    这一点与夸克/UC/阿里不同，见 docs/MULTI-PAN.md）。
+            var pending = new List<PanFileEntry>(files.Count);
+            foreach (var f in files)
+            {
+                if (!string.IsNullOrEmpty(f.DirectUrl)
+                    && GeZi.Core.Support.LinkQuality.HasAdequateLifetime(f.DirectUrl))
+                {
+                    result.Add(new DownloadLink
+                    {
+                        Fid = f.Fid,
+                        DownloadUrl = f.DirectUrl,
+                        Name = f.Name,
+                        Size = f.Size,
+                        Md5 = f.Md5,
+                        Sha1 = f.Sha1,
+                        Sha256 = f.Sha256,
+                    });
+                }
+                else
+                {
+                    pending.Add(f);
+                }
+            }
+            if (pending.Count == 0)
+            {
+                // 全部命中分享直链：一次转存都不做，直接返回。
+                return result;
+            }
+
+            var trash = new List<string>();     // 本次转存出来的文件 id（清理时逐个对账）
             string tempFolderId = null;
             string lastErr = null;
-            // 是否已把 trash 的所有权交给调用方。为 false 时 finally 才当场删。
-            bool handedOff = false;
+            // 已经通过 DownloadLink.StoredId 交给调用方的 id —— 只有这些该留着给下载用。
+            var handedOffIds = new HashSet<string>(StringComparer.Ordinal);
 
             try
             {
                 tempFolderId = await EnsureTempFolderAsync(cancel).ConfigureAwait(false);
 
-                foreach (var f in files)
+                foreach (var f in pending)
                 {
                     try
                     {
@@ -595,7 +629,7 @@ namespace GeZi.Providers.Xunlei
                             // 这个 id 从此刻起归调用方管：下载结束由它调 CleanupStoredAsync 删。
                             StoredId = storedId,
                         });
-                        handedOff = true;
+                        handedOffIds.Add(storedId);
                     }
                     catch (OperationCanceledException)
                     {
@@ -609,22 +643,32 @@ namespace GeZi.Providers.Xunlei
             }
             finally
             {
-                // 🚨 只有「一个直链都没拿到」时才当场清理：那种情况没有任何东西要下载，
-                //    留着就是纯垃圾。只要有结果，trash 已经通过 DownloadLink.StoredId
-                //    交给调用方，由它在下载任务终态时统一清理。
+                // 🚨 2026-12-04 修的真泄漏：原来这里的条件是一轮里「有没有任何一个直链成功」
+                //    （bool handedOff）。于是「第一个文件拿到链、第二个文件取链失败」时，
+                //    第二个文件的转存副本**永远不会被删** —— 每失败一个文件，
+                //    用户的迅雷网盘里就多留一份完整副本，多文件分享里尤其明显。
+                //    现在按 id 逐个对账：只有出现在 DownloadLink.StoredId 里的才归调用方，
+                //    其余当场删。
                 //
-                //    ⚠️ 别改回「取完链就删」：直链走 CDN 回源，源文件一删，
-                //    在途分片全部回源失败 → 服务端 503 洪泛 + 速度掉到 1 MB/s 以下。
-                //
-                //    临时文件夹（tempFolderId）**不删**：它按固定名字复用，是并发下载
-                //    共用的中转目录；删了会踩到别的正在下载的任务。
-                if (!handedOff && trash.Count > 0)
+                //    ⚠️ 1. 别改回「取完链就删」：直链走 CDN 回源，源文件一删，
+                //          在途分片全部回源失败 → 服务端 503 洪泛 + 速度掉到 1 MB/s 以下。
+                //    ⚠️ 2. 临时文件夹（tempFolderId）**不删**：它按固定名字复用，
+                //          是并发下载共用的中转目录；删了会踩到别的正在下载的任务。
+                //    ⚠️ 3. 清理用 None 而不是 cancel：用户取消时 cancel 已置位，
+                //          拿它去删等于立刻抛取消 —— 而这些副本恰恰是取消时最该清掉的。
+                var orphans = new List<string>();
+                foreach (string id in trash)
+                {
+                    if (!handedOffIds.Contains(id))
+                        orphans.Add(id);
+                }
+                if (orphans.Count > 0)
                 {
                     try
                     {
-                        await BatchDeleteAsync(trash, cancel).ConfigureAwait(false);
+                        await BatchDeleteAsync(orphans, CancellationToken.None).ConfigureAwait(false);
                     }
-                    catch { }
+                    catch { /* 这些是没人接手的转存副本，删不掉就永久留在用户网盘里；清理失败不该盖住取链结果，但必须留痕。 */ }
                 }
             }
 
@@ -733,7 +777,7 @@ namespace GeZi.Providers.Xunlei
                     if (!string.IsNullOrEmpty(mapped))
                         return mapped;
                 }
-                catch { }
+                catch { /* trace_file_ids 只是第一种线索：解析失败当作没有，后面还有数组形态与单值兜底。 */ }
             }
 
             // ② 再试各种数组形态（不同版本/不同接口回得不一样）
@@ -793,6 +837,7 @@ namespace GeZi.Providers.Xunlei
         {
             if (fileIds == null || fileIds.Count == 0)
                 return;
+            PanLoginGuard.RequireLogin(PanKind.Xunlei, !string.IsNullOrEmpty(_panToken), "删除网盘文件");
             await BatchDeleteAsync(fileIds, cancel).ConfigureAwait(false);
         }
 
@@ -815,6 +860,30 @@ namespace GeZi.Providers.Xunlei
                 _lastError = "清理转存临时文件失败：" + ex.Message;
             }
         }
+        /// <summary>
+        /// 诊断出口（取链部分失败等），由上层挂到日志（只进 GeZi.log 与诊断包）。
+        /// <para>
+        /// 🚨 2026-12-04：批量取链改成并发后，失败会被隔离成「这一个文件没拿到」，
+        /// 而原来是整批作废 —— 隔离是好事，但**不能变成静默**：
+        /// 用户看到「只下了一半」时，日志里必须能查到哪几个文件、为什么。
+        /// </para>
+        /// </summary>
+        public static Action<string> DiagSink { get; set; }
+
+        private static void Report(string msg)
+        {
+            try
+            {
+                Action<string> sink = DiagSink;
+                if (sink != null)
+                    sink(msg);
+            }
+            catch
+            {
+                // 诊断通道坏了不能影响取链
+            }
+        }
+
 
         /// <summary>取自己网盘内文件的直链。</summary>
         public async Task<IReadOnlyList<DownloadLink>> GetOwnDownloadLinksAsync(
@@ -823,27 +892,44 @@ namespace GeZi.Providers.Xunlei
             if (files == null || files.Count == 0)
                 return new List<DownloadLink>();
 
-            var result = new List<DownloadLink>();
-            foreach (var f in files)
-            {
-                var res = await FetchFileDetailAsync(f.Fid, cancel).ConfigureAwait(false);
+            PanLoginGuard.RequireLogin(PanKind.Xunlei, !string.IsNullOrEmpty(_panToken), "获取自有文件直链");
 
-                string url = ExtractDownloadUrl(res);
-                if (string.IsNullOrEmpty(url))
-                    continue;
-
-                result.Add(new DownloadLink
+            // 2026-12-04：串行 → 有限并发（4 路），每个文件独立成败。
+            // 迅雷同样只有单文件详情接口（files/{id}），并发化是唯一能做的优化。
+            string firstErr = null;
+            var links = await LinkFetchFanout.RunAsync(files,
+                async f =>
                 {
-                    Fid = f.Fid,
-                    DownloadUrl = url,
-                    Name = f.Name,
-                    Size = f.Size,
-                    Md5 = f.Md5,
-                    Sha1 = f.Sha1,
-                    Sha256 = f.Sha256,
-                });
-            }
-            return result;
+                    var res = await FetchFileDetailAsync(f.Fid, cancel).ConfigureAwait(false);
+
+                    string url = ExtractDownloadUrl(res);
+                    if (string.IsNullOrEmpty(url))
+                        return null;
+
+                    return new DownloadLink
+                    {
+                        Fid = f.Fid,
+                        DownloadUrl = url,
+                        Name = f.Name,
+                        Size = f.Size,
+                        Md5 = f.Md5,
+                        Sha1 = f.Sha1,
+                        Sha256 = f.Sha256,
+                    };
+                },
+                (f, ex) =>
+                {
+                    // ⚠️ 别写 LastError：那是「登录态校验失败原因」，混进取链错误会让
+                    // 界面把「某个文件 404」误报成「账号失效」。走诊断通道。
+                    if (firstErr == null)
+                        firstErr = string.Format("「{0}」取直链失败：{1}", f.Name, ex.Message);
+                },
+                cancel).ConfigureAwait(false);
+
+            // 部分失败必须留痕：原来串行版是静默 continue，用户看到「只下了一半」却不知道为什么。
+            if (links.Count < files.Count && firstErr != null)
+                Report("[取链] 迅雷 " + (files.Count - links.Count) + "/" + files.Count + " 个文件没拿到直链：" + firstErr);
+            return links;
         }
 
         /// <summary>
@@ -899,13 +985,18 @@ namespace GeZi.Providers.Xunlei
             get { return _lastError ?? ""; }
         }
 
+        /// <summary>最近一次校验的统一结论（见 <see cref="PanLoginState"/>）。</summary>
+        public PanLoginState LoginState { get; private set; } = PanLoginState.Unknown("尚未校验登录态");
+
         public async Task<(bool ok, string nick)> ValidateAsync(CancellationToken cancel = default)
         {
             if (string.IsNullOrEmpty(_panToken))
             {
                 _lastError = "缺少 pan_token（网页里没读到，或粘贴为空）";
+                LoginState = PanLoginState.Expired(_lastError);
                 return (false, "");
             }
+            LoginState = PanLoginState.Unknown("正在校验登录态");
             try
             {
                 var res = await GetJsonAsync(_apiBase + "/drive/v1/about",
@@ -935,7 +1026,9 @@ namespace GeZi.Providers.Xunlei
                             ?? PanJson.AsString(PanJson.Get(user, "portrait"));
                 _avatarUrl = av ?? "";
                 _lastError = "";
-                return (true, string.IsNullOrEmpty(name) ? "迅雷用户" : name);
+                string display = string.IsNullOrEmpty(name) ? "迅雷用户" : name;
+                LoginState = PanLoginState.Ok(display);
+                return (true, display);
             }
             catch (OperationCanceledException) when (cancel.IsCancellationRequested)
             {
@@ -950,11 +1043,13 @@ namespace GeZi.Providers.Xunlei
                 // TaskCanceledException，消息是中文的"已取消一个任务。"）。
                 // 这是网络问题，不是令牌失效，必须说清楚。
                 _lastError = "校验超时（网络慢或连不上 pan.xunlei.com），请稍后重试";
+                LoginState = PanLoginState.NetworkUnreachable(_lastError);
                 return (false, "");
             }
             catch (Exception ex)
             {
                 string msg = ex.Message ?? "";
+                LoginState = PanLoginClassifier.FromXunleiException(ex);
 
                 // 🚨 验证码类失败 ≠ 令牌失效（2026-10-25 用户实测确认）。
                 //
@@ -978,6 +1073,7 @@ namespace GeZi.Providers.Xunlei
                         _lastError = "";
                         if (string.IsNullOrEmpty(_accountName))
                             _accountName = "迅雷用户";
+                        LoginState = PanLoginState.Ok(_accountName);
                         return (true, _accountName);
                     }
                     catch (OperationCanceledException) when (cancel.IsCancellationRequested)
@@ -987,6 +1083,8 @@ namespace GeZi.Providers.Xunlei
                     catch (Exception ex2)
                     {
                         _lastError = "验证码申请失败，且列目录也不通：" + (ex2.Message ?? "");
+                        // 风控/验证码分支明确不判失效：列目录失败也可能是网络问题。
+                        LoginState = PanLoginState.Unknown(_lastError);
                         return (false, "");
                     }
                 }
@@ -1240,7 +1338,7 @@ namespace GeZi.Providers.Xunlei
                     if (!string.IsNullOrEmpty(got0.captcha))
                         _captchaToken = got0.captcha;
                 }
-                catch { }
+                catch { /* 预取设备号 / 验证码失败就按空值继续：第一发会以服务端的 device_id 错误失败，进不了换盾流程。 */ }
                 SyncDeviceIdInQuery(query, _deviceId);
             }
 
@@ -1285,7 +1383,7 @@ namespace GeZi.Providers.Xunlei
                         altDeviceId = string.IsNullOrEmpty(got.altDeviceId) ? null : got.altDeviceId;
                     }
                 }
-                catch { }
+                catch { /* 网页路线刷新验证码失败就继续用旧值：下面 fresh 为空会退回 InitCaptcha 并带出失败原因。 */ }
             }
 
             // 另一条体系兜底（网页 token 落到这里说明网页 captcha 取不到，死马当活马医）
@@ -1341,8 +1439,59 @@ namespace GeZi.Providers.Xunlei
             return SendOnceAsync(full, HttpMethod.Get, null, cancel);
         }
 
-        /// <summary>发一次请求（GET，或带 JSON body 的 POST）并判定结果。</summary>
+        /// <summary>
+        /// 发请求并判定结果：对 429 / 5xx / 网络抖动做有限退避重试。
+        /// <para>
+        /// 🚨 2026-12-04（四网盘对齐）：在这之前迅雷是四家里**唯一没有重试**的一家 ——
+        /// 夸克/UC 走 <c>QuarkSession.SendWithRetryAsync</c>（节流 + 5xx/429 退避），
+        /// 阿里在 <c>PostJsonAsync</c> 里有 429/BlockException 退避，
+        /// 而迅雷只要服务端回一次 503 或连接抖一下，就直接把异常甩给用户。
+        /// 用户反馈里「迅雷老报错」有相当一部分是这一类：本来等 1 秒就好。
+        /// </para>
+        /// <para>
+        /// ⚠️ 401/403 不重试：那是凭据问题，重试只会把用户多晾几秒；
+        /// captcha 相关的结果也不在这里重试（由 <see cref="SendWithCaptchaAsync"/> 换盾）。
+        /// </para>
+        /// </summary>
         private async Task<SendOutcome> SendOnceAsync(string full, HttpMethod method, string jsonBody,
+            CancellationToken cancel)
+        {
+            const int MaxAttempts = 3;
+
+            for (int attempt = 1; ; attempt++)
+            {
+                cancel.ThrowIfCancellationRequested();
+                try
+                {
+                    return await SendRawAsync(full, method, jsonBody, cancel).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (QuarkApiException ex)
+                {
+                    int status = ex.HttpStatus ?? 0;
+                    if (!GeZi.Core.Support.RetryPolicy.IsRetryableHttpStatus(status) || attempt >= MaxAttempts)
+                        throw;
+
+                    Report(string.Format("迅雷接口 HTTP {0}，第 {1}/{2} 次失败，退避后重试", status, attempt, MaxAttempts));
+                    await GeZi.Core.Support.RetryPolicy.BackoffAsync(attempt, cancel).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (GeZi.Core.Support.RetryPolicy.IsTransportIo(ex))
+                {
+                    if (attempt >= MaxAttempts)
+                        throw;
+
+                    Report(string.Format("迅雷接口网络异常（{0}），第 {1}/{2} 次失败，退避后重试",
+                        ex.GetType().Name, attempt, MaxAttempts));
+                    await GeZi.Core.Support.RetryPolicy.BackoffAsync(attempt, cancel).ConfigureAwait(false);
+                }
+            }
+        }
+
+        /// <summary>真正发一次请求（不含重试）。</summary>
+        private async Task<SendOutcome> SendRawAsync(string full, HttpMethod method, string jsonBody,
             CancellationToken cancel)
         {
             using (var req = new HttpRequestMessage(method, full))
@@ -1389,9 +1538,12 @@ namespace GeZi.Providers.Xunlei
 
                     if (!resp.IsSuccessStatusCode)
                     {
+                        // 带上 HTTP 状态：401 是"凭据被拒"，5xx/429 只是"稍后重试"，
+                        // 上层不能再靠文本猜（T66）。
                         throw new QuarkApiException(string.Format(
                             "迅雷云盘接口返回 HTTP {0}：{1}",
-                            (int)resp.StatusCode, Truncate(text, 200)));
+                            (int)resp.StatusCode, Truncate(text, 200)),
+                            null, null, (int)resp.StatusCode);
                     }
 
                     if (obj == null)
@@ -1482,7 +1634,7 @@ namespace GeZi.Providers.Xunlei
             }
             finally
             {
-                try { _captchaGate.Release(); } catch { }
+                try { _captchaGate.Release(); } catch { /* 验证码请求的并发闸门：Release 失败不能覆盖本次申请结果（成功或 _lastCaptchaError 已写好）。 */ }
             }
         }
 
@@ -1682,6 +1834,10 @@ namespace GeZi.Providers.Xunlei
                         || string.Equals(kind, "folder", StringComparison.OrdinalIgnoreCase),
                 Token = PanJson.AsString(PanJson.Get(d, "id")) ?? "",
                 Md5 = PanJson.AsString(PanJson.Get(d, "hash")),
+                // 2026-12-04（免转存）：分享条目里可能直接带直链。
+                // 只认这两个明确是「文件地址」的位置，媒体转码链不认。
+                DirectUrl = PanJson.AsString(PanJson.Get(d, "web_content_link"))
+                            ?? PanJson.AsString(PanJson.GetPath(d, "link", "url")),
             };
         }
 
@@ -1697,8 +1853,8 @@ namespace GeZi.Providers.Xunlei
             if (_disposed)
                 return;
             _disposed = true;
-            try { _http.Dispose(); } catch { }
-            try { _handler.Dispose(); } catch { }
+            try { _http.Dispose(); } catch { /* Client / Handler 释放失败没有补救动作，Dispose 不应抛。 */ }
+            try { _handler.Dispose(); } catch { /* 同上：Handler 释放失败无补救。 */ }
         }
     }
 }
